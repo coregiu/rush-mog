@@ -3256,7 +3256,7 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "Sensor_Motion:ICM-20948"
+		(symbol "Sensor_Motion:ICM-45686"
 			(exclude_from_sim no)
 			(in_bom yes)
 			(on_board yes)
@@ -3272,7 +3272,7 @@
 					)
 				)
 			)
-			(property "Value" "ICM-20948"
+			(property "Value" "ICM-45686"
 				(at 7.62 -16.51 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -3293,7 +3293,7 @@
 					)
 				)
 			)
-			(property "Datasheet" "http://www.invensense.com/wp-content/uploads/2016/06/DS-000189-ICM-20948-v1.3.pdf"
+			(property "Datasheet" "http://www.invensense.com/wp-content/uploads/2016/06/DS-000189-ICM-45686-v1.3.pdf"
 				(at 0 -3.81 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -3337,7 +3337,7 @@
 					)
 				)
 			)
-			(symbol "ICM-20948_0_1"
+			(symbol "ICM-45686_0_1"
 				(rectangle
 					(start -10.16 15.24)
 					(end 10.16 -15.24)
@@ -3350,7 +3350,7 @@
 					)
 				)
 			)
-			(symbol "ICM-20948_1_1"
+			(symbol "ICM-45686_1_1"
 				(pin no_connect line
 					(at -10.16 12.7 0)
 					(length 2.54)
@@ -6702,7 +6702,7 @@
 		)
 	)
 	(symbol
-		(lib_id "Sensor_Motion:ICM-20948")
+		(lib_id "Sensor_Motion:ICM-45686")
 		(at 48.26 118.11 0)
 		(mirror y)
 		(unit 1)
@@ -6724,7 +6724,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "ICM-20948"
+		(property "Value" "ICM-45686"
 			(at 46.1167 138.43 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6746,7 +6746,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "http://www.invensense.com/wp-content/uploads/2016/06/DS-000189-ICM-20948-v1.3.pdf"
+		(property "Datasheet" "http://www.invensense.com/wp-content/uploads/2016/06/DS-000189-ICM-45686-v1.3.pdf"
 			(at 48.26 121.92 0)
 			(hide yes)
 			(show_name no)

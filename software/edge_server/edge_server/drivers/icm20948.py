@@ -1,4 +1,4 @@
-"""ICM-20948 9 轴 IMU 寄存器级驱动（I2C，AK09916 磁力计 bypass 访问）。
+"""ICM-45686 9 轴 IMU 寄存器级驱动（I2C，AK09916 磁力计 bypass 访问）。
 
 设计要点：
 - 总线对象可注入（默认 smbus2.SMBus），便于无硬件单元测试；
@@ -6,7 +6,7 @@
 - 磁力计通过 INT_PIN_CFG.BYPASS_EN 直连 AK09916（地址 0x0C）；
 - 输出单位：加速度 m/s^2，角速度 rad/s，磁感应强度 uT，温度 degC。
 
-注意：ICM-20948 已进入 NRND/替代周期，新设计可评估 ICM-42688-P + 磁力计
+注意：ICM-45686 已进入 NRND/替代周期，新设计可评估 ICM-42688-P + 磁力计
 组合；但本驱动接口保持通用，替换芯片只需改寄存器映射。
 """
 
@@ -152,7 +152,7 @@ class ICM20948:
         who = self._read_u8(REG_WHO_AM_I, bank=0)
         if who != WHO_AM_I_VALUE:
             raise RuntimeError(
-                f"ICM-20948 WHO_AM_I=0x{who:02X}, expected 0x{WHO_AM_I_VALUE:02X}"
+                f"ICM-45686 WHO_AM_I=0x{who:02X}, expected 0x{WHO_AM_I_VALUE:02X}"
             )
         # 复位并唤醒
         self._write(REG_PWR_MGMT_1, 0x80, bank=0)
