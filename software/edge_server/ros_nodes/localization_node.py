@@ -8,8 +8,8 @@
 - 发布 /center/localization_status，导航节点据此门控 map 系目标；
 - 提供 /center/set_initial_pose，转发到 AMCL 的 /initialpose。
 
-ICM-45686 的磁力计只在“可信”时参与航向校正；电机电流/电池磁场会让磁航向
-漂移，因此默认不用磁力计硬切航向，只做慢速互补。
+ICM-45686 是 6 轴 IMU（无磁力计），航向由陀螺积分 + EKF/AMCL 校正；
+如未来外接磁力计，可通过 imu.has_magnetometer=true 启用可选磁航向互补。
 """
 
 from __future__ import annotations
@@ -52,9 +52,9 @@ class LocalizationNode(Node):
         self.min_quality = float(loc_cfg.get("min_quality", 0.35))
         self.base_frame = str(loc_cfg.get("base_frame", "base_link"))
         self.map_frame = str(loc_cfg.get("map_frame", "map"))
-        self.imu_monitor = ImuMonitor(
-            self.cfg.get("imu", {}) if isinstance(self.cfg.get("imu"), dict) else {}
-        )
+        imu_cfg = self.cfg.get("imu", {}) if isinstance(self.cfg.get("imu"), dict) else {}
+        self.has_magnetometer = bool(imu_cfg.get("has_magnetometer", False))
+        self.imu_monitor = ImuMonitor(imu_cfg)
 
         self.pub_pose = self.create_publisher(
             PoseWithCovarianceStamped, "/center/pose", 10
@@ -104,11 +104,17 @@ class LocalizationNode(Node):
     def on_imu(self, msg: Imu):
         self.last_imu = msg
         self.last_imu_time = time.monotonic()
-        mag = msg.magnetic_field
+        mag = None
+        if self.has_magnetometer:
+            mag = (
+                msg.magnetic_field.x * 1e6,
+                msg.magnetic_field.y * 1e6,
+                msg.magnetic_field.z * 1e6,
+            )
         self.imu_monitor.update(
             (msg.linear_acceleration.x, msg.linear_acceleration.y, msg.linear_acceleration.z),
             (msg.angular_velocity.x, msg.angular_velocity.y, msg.angular_velocity.z),
-            (mag.x * 1e6, mag.y * 1e6, mag.z * 1e6),
+            mag,
             self.last_imu_time,
         )
 
@@ -231,9 +237,9 @@ class LocalizationNode(Node):
         parts = [f"source={self._source}", f"quality={getattr(self, '_quality', 0.0):.2f}"]
         if now - self.last_imu_time > self.imu_timeout:
             parts.append("imu_stale")
-        if imu_status.mag_ok:
+        if imu_status.mag_present and imu_status.mag_ok:
             parts.append("mag_ok")
-        elif imu_status.online:
+        elif imu_status.mag_present and imu_status.online:
             parts.append("mag_untrusted")
         if not getattr(self, "_tf_ok", False):
             parts.append("tf_unavailable")

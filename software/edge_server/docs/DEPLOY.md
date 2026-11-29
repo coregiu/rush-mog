@@ -1410,7 +1410,7 @@ ros2 topic hz /imu/data        # ≈100 Hz
 ros2 topic echo /imu/data --once
 ros2 run tf2_ros tf2_echo base_link imu_link
 ```
-`imu_node` 启动失败不会退出，会按 `retry_sec` 重试，传感器接好后无需重启节点；想临时关闭用 `imu.enabled=false` 或 `start_imu:=false`。标定：静止采集陀螺零偏填 `imu.calibration.gyro_bias`；加速度计六面校准填 `accel_bias`；磁力计 8 字校准填 `mag_bias`/`mag_scale`，并设置 `mag_declination_rad`。磁场受电机干扰时 `imu_node` 只慢速融合，不会硬切航向。
+`imu_node` 启动失败不会退出，会按 `retry_sec` 重试，传感器接好后无需重启节点；想临时关闭用 `imu.enabled=false` 或 `start_imu:=false`。标定：静止采集陀螺零偏填 `imu.calibration.gyro_bias`；加速度计六面校准填 `accel_bias`。ICM-45686 无磁力计，不需要磁校准；航向由陀螺积分 + EKF/AMCL 提供。
 
 本机 I2C1 扫描为空（没有 0x68/0x69），说明 ICM-45686 还没接好或未上电；`imu_node` 已部署并每 2s 重试。接好后看：
 ```bash

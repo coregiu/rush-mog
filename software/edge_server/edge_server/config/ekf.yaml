@@ -34,7 +34,7 @@ ekf_filter_node:
     odom0_differential: false
     odom0_relative: false
 
-    # ICM-45686：yaw + yaw rate（磁力计受电机干扰时不建议融合 mag）
+    # ICM-45686：yaw + yaw rate（6 轴，无磁力计；不使用 mag）
     imu0: /imu/data
     imu0_config: [false, false, false,
                   false, false, true,

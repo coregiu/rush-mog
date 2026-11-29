@@ -168,7 +168,7 @@ class FakeSlamRobot(Node):
         loc.imu_rate_hz = 100.0
         loc.odom_rate_hz = 30.0
         loc.imu_online = True
-        loc.mag_ok = True
+        loc.mag_ok = False  # ICM-45686: no magnetometer
         loc.tf_ok = True
         loc.source = "tf"
         loc.detail = "fake"
