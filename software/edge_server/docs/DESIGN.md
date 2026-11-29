@@ -1336,6 +1336,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 - **急停优先级最高**：安全覆盖 > 反向 > 遥控 > 导航 > VLA。
 - **超时**：每个速度源 0.5–0.6s 超时；STM32 自 0.5s 看门狗。
 - **QoS**：状态用 TRANSIENT_LOCAL；传感器用 best effort；地图发布 TRANSIENT_LOCAL。
+- **dashboard 底盘实时性**：STM32 20Hz 遥测经 `/api/body/stream`（SSE）直推浏览器；页面按帧刷新轮速/车速/里程，孪生图限 4Hz。SSE 不可用时自动降级为 250ms `/api/body` 轮询，再退化为 1s 安全轮询。
 - **不要在 Wi-Fi 上跑底盘闭环**：Nav2 建议在 Pi/Orin 上运行，edge_server 远程只做高层任务。
 - **硬件急停**：软件之外必须有常闭急停切断电机驱动。
 
@@ -1345,7 +1346,8 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | 端到端控制延迟 | < 200 ms（车上闭环） |
 | 激光 | ≥ 10 Hz，360° |
 | IMU | 100 Hz |
-| 编码器/里程计 | 30–50 Hz |
+| 编码器/里程计 | 30–50 Hz（当前 STM32 固件 20Hz） |
+| dashboard 底盘遥测 | SSE 20Hz；断线回退 4Hz 轮询 |
 | 建图 | 室内 30 m²，5–10 分钟 |
 | 导航到点 | 1–5 m，误差 < 0.2 m |
 | 目标检测 | 5–10 Hz（颜色/YOLO-lite） |

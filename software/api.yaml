@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Rush-MOG 模块接口
-  version: 1.3.1
+  version: 1.3.2
   description: |
     Rush-MOG 各模块接口归档，按模块分组：
 
@@ -1011,7 +1011,7 @@ paths:
                       valid: {type: boolean}
                       stale: {type: boolean}
                       source: {type: string, example: stm32}
-                      rate_hz: {type: number, example: 10}
+                      rate_hz: {type: number, example: 20}
                       seq: {type: integer}
                       uptime_ms: {type: integer}
                       age_ms: {type: integer}
@@ -1021,6 +1021,30 @@ paths:
                         minItems: 4
                         maxItems: 4
                       distance_mm: {type: integer}
+
+  /api/body/stream:
+    get:
+      tags: [Edge Server]
+      summary: STM32 编码器遥测 SSE 实时推送
+      description: |
+        `text/event-stream` 长连接，约 20Hz 推送与 `GET /api/body` 同构的 JSON
+        （每个 `data:` 行一帧，含 `body` 与 `motion`）。dashboard 的
+        「底盘电机与速度里程」面板优先使用该端点，实现实时轮速/车速/里程刷新；
+        浏览器不支持 EventSource、端点缺失或连续失败时自动回退到 250ms
+        `/api/body` 轮询。服务端每帧间隔 50ms，写入超时 10s，页面关闭即释放连接。
+      operationId: edgeBodyStream
+      responses:
+        '200':
+          description: |
+            SSE 流；每帧为 JSON，首行 `retry: 1000` 指定重连间隔。
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                example: |
+                  retry: 1000
+
+                  data: {"ok":true,"body":{"valid":true,"seq":123,"rate_hz":20,"wheel_mm_s":[0,0,0,0],"distance_mm":60722},"motion":{"active":false,"source":"idle"}}
 
   /api/radar:
     get:

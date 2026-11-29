@@ -474,6 +474,40 @@ def test_body_and_modules(web_server):
     assert json.loads(body)["params"][0]["key"] == "stream_fps"
 
 
+def test_body_stream_sse(web_server):
+    port, _ = web_server
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+    try:
+        conn.request("GET", "/api/body/stream", headers={"Accept": "text/event-stream"})
+        response = conn.getresponse()
+        assert response.status == 200
+        assert response.getheader("Content-Type", "").startswith("text/event-stream")
+        lines = []
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            line = response.readline()
+            if not line:
+                break
+            text = line.decode("utf-8").strip()
+            if text:
+                lines.append(text)
+            if text.startswith("data:") and any(
+                item.startswith("retry:") for item in lines
+            ):
+                break
+        data = [
+            line[len("data:"):].strip()
+            for line in lines
+            if line.startswith("data:")
+        ]
+        assert data, lines
+        payload = json.loads(data[0])
+        assert payload["body"]["wheel_mm_s"] == [10, 20, 30, 40]
+        assert payload["motion"]["source"] == "idle"
+    finally:
+        conn.close()
+
+
 def test_commands_and_stop(web_server):
     port, runtime = web_server
     status, _, _ = request(

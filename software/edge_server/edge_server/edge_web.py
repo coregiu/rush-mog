@@ -38,6 +38,11 @@ _MODULE_STALE_SEC = 15.0
 _MAX_FORM_BYTES = 8192
 _MAX_PARAM_BYTES = 65536
 
+# dashboard 底盘面板走 SSE 推送：STM32 每 50ms 一帧，服务端按同样节奏转发。
+_BODY_STREAM_INTERVAL_SEC = 0.05
+_BODY_STREAM_RETRY_MS = 1000
+_BODY_STREAM_WRITE_TIMEOUT_SEC = 10.0
+
 _CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -201,6 +206,14 @@ class EdgeHttpApp:
         if started is None:
             return _now_ms()
         return int(max(0.0, time.monotonic() - float(started)) * 1000.0)
+
+    def body_payload(self) -> dict:
+        """``/api/body`` 与 SSE 推送共用同一份快照结构。"""
+        payload = {"ok": True, "body": self.runtime.body()}
+        motion = getattr(self.runtime, "motion_snapshot", None)
+        if motion is not None:
+            payload["motion"] = motion()
+        return payload
 
     # ------------------------------------------------------------- registry
     def report_module(self, fields: Mapping[str, Any], remote_ip: str) -> dict:
@@ -603,14 +616,18 @@ class EdgeHttpServer:
         self._thread: Optional[threading.Thread] = None
         self._bound_port = 0
         self._error = ""
+        # SSE 长连接在 stop() 时退出循环，避免测试/重启后残留 handler 线程。
+        self._stop_event = threading.Event()
 
     def start(self) -> bool:
         if self._server is not None:
             return True
         server = None
         try:
+            self._stop_event.clear()
             server = _EdgeHTTPServer((self.host, self.port), _EdgeRequestHandler)
             server.edge_app = self.app
+            server.stop_event = self._stop_event
             self._server = server
             self._bound_port = int(server.server_address[1])
             self._thread = threading.Thread(
@@ -634,6 +651,7 @@ class EdgeHttpServer:
             return False
 
     def stop(self) -> None:
+        self._stop_event.set()
         server = self._server
         self._server = None
         if server is not None:
@@ -665,6 +683,7 @@ class _EdgeHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     edge_app: EdgeHttpApp
+    stop_event: threading.Event
 
 
 class _EdgeRequestHandler(BaseHTTPRequestHandler):
@@ -1012,11 +1031,11 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/body":
-            payload = {"ok": True, "body": app.runtime.body()}
-            motion = getattr(app.runtime, "motion_snapshot", None)
-            if motion is not None:
-                payload["motion"] = motion()
-            self._send_json(200, payload, head_only=head_only)
+            self._send_json(200, app.body_payload(), head_only=head_only)
+            return
+
+        if path == "/api/body/stream":
+            self._stream_body(head_only=head_only)
             return
 
         if path == "/api/radar":
@@ -1381,6 +1400,38 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
 
     def _app(self) -> EdgeHttpApp:
         return self.server.edge_app  # type: ignore[attr-defined]
+
+    # ------------------------------------------------------------- SSE
+    def _stream_body(self, *, head_only: bool) -> None:
+        """SSE 推送 STM32 遥测；前端 EventSource 直接按帧刷新底盘面板。"""
+        app = self._app()
+        # SSE 无 Content-Length，响应由连接关闭界定。
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        if head_only:
+            return
+        try:
+            self.connection.settimeout(_BODY_STREAM_WRITE_TIMEOUT_SEC)
+            self.wfile.write(
+                f"retry: {_BODY_STREAM_RETRY_MS}\n\n".encode("ascii")
+            )
+            self.wfile.flush()
+            stop_event = getattr(self.server, "stop_event", None)
+            while stop_event is None or not stop_event.is_set():
+                self.wfile.write(b"data: " + _json_bytes(app.body_payload()) + b"\n\n")
+                self.wfile.flush()
+                time.sleep(_BODY_STREAM_INTERVAL_SEC)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            # 浏览器关闭页面/切换 Wi-Fi 时立即退出，不占用 Pi 的 handler 线程。
+            return
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("body stream failed")
 
     # ------------------------------------------------------------- response
     def _send_json(

@@ -425,7 +425,8 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 | `POST /cmd` | 统一控制入口：`button:` / `stick:` / `raw:` |
 | `GET/POST /cmd-button`、`/cmd-stick`、`/stop` | 旧页面兼容接口 |
 | `GET /status` | Pi 运行状态、串口/ROS/相机/运动状态（含当前指令 `motion`） |
-| `GET /api/body` | STM32 编码器遥测快照 + 当前指令/来源/持续时长 |
+| `GET /api/body` | STM32 编码器遥测快照 + 当前指令/来源/持续时长（轮询/兜底） |
+| `GET /api/body/stream` | SSE 实时推送 `/api/body` 同构数据（约 20Hz，`text/event-stream`）；dashboard 优先使用，失败自动回退 250ms 轮询 |
 | `GET /api/radar` | dashboard 雷达地图：降采样 `/map` + `/scan` + `/center/pose` 快照 |
 | `GET /api/events?limit=N` | 最近 N 条运行事件（命令、串口连接、急停、租约超时） |
 | `GET /api/speaker` | 蓝牙音箱连接/A2DP sink/TTS/播放队列状态 |
