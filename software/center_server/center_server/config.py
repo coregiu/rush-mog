@@ -38,6 +38,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "require_processors": True,
         "apply_postprocessor": True,
         "preload": False,
+        # 启动后在后台自动调用一次 /v1/warmup（异步，不阻塞端口绑定）；
+        # 避免懒加载期间 /v1/health 一直是 degraded。stub 后端自动跳过。
+        "warmup_on_start": True,
         "reload_interval_sec": 10.0,
         "image_keys": ["camera1", "camera2", "camera3"],
         # 请求里的相机名 -> 模型相机名，例如 {front: camera1, wrist: camera2}
@@ -269,6 +272,7 @@ def _validate(cfg: dict) -> None:
         "require_processors",
         "apply_postprocessor",
         "preload",
+        "warmup_on_start",
         "require_images",
         "require_state",
         "pad_state",

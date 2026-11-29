@@ -35,7 +35,9 @@ Stop-ScheduledTask -TaskName rush-mog-center
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\stop_center.ps1
 Start-ScheduledTask -TaskName rush-mog-center
 
-# 5) 首次预热（会下载基座 SmolVLM2，可能数分钟）
+# 5) 预热：服务启动后会自动后台调用一次 /v1/warmup（model.warmup_on_start，
+#    默认 true），一般无需手动；首次会下载基座 SmolVLM2，可能数分钟。
+#    想立即确认/排障时再手动调：
 Invoke-RestMethod -Method Post http://127.0.0.1:8000/v1/warmup
 ```
 

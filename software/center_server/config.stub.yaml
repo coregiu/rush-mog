@@ -13,6 +13,7 @@ handshake:
 
 model:
   backend: "stub"
+  warmup_on_start: false         # stub 本来 ready，无需预热
   stub_action: [0.2, 0.0, 0.0]   # 归一化 vx=0.2 -> 0.1 m/s
   image_keys: ["camera1"]
   image_aliases:
