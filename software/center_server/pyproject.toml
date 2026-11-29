@@ -16,12 +16,10 @@ dependencies = [
 
 [project.optional-dependencies]
 vla = [
-    "torch>=2.2",
-    "torchvision>=0.17",
-    "lerobot[smolvla]>=0.4.0",
-    "huggingface_hub>=0.24",
-    "safetensors>=0.4",
-    "accelerate>=0.30",
+    "torch==2.6.0",
+    "torchvision==0.21.0",
+    "lerobot[smolvla]==0.4.4",
+    "gymnasium==1.1.1",
 ]
 dev = ["pytest>=7.0"]
 

@@ -1,0 +1,51 @@
+# Rush-MOG Center Server —— CPU/stub 冒烟测试（不装 torch、不加载模型、不握手）
+#
+# 用途：验证镜像、HTTP 路由、/v1/infer 协议和 Edge→Center 连通性，
+#       不需要 GPU，也不需要 900MB 的 SmolVLA 权重。
+#
+#   docker compose -f deploy/docker-compose.stub.yml up -d --build
+#   curl -s http://127.0.0.1:8000/v1/health
+#   curl -s -X POST http://127.0.0.1:8000/v1/infer \
+#        -H 'Content-Type: application/json' \
+#        -d '{"instruction":"go","state":[0,0,0,0,0,0],"images":{}}'
+#   docker compose -f deploy/docker-compose.stub.yml down
+#
+# 与生产 compose 的区别：INSTALL_VLA=0、挂 config.stub.yaml、CENTER_SERVER_HOST=0.0.0.0。
+
+name: rush-mog-center-stub
+
+services:
+  center:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        INSTALL_VLA: "0"
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+    image: rush-mog/center-server:stub
+    container_name: rush-mog-center-stub
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    ports:
+      - "${CENTER_PORT:-8000}:8000"
+    environment:
+      # config.stub.yaml 默认监听 127.0.0.1，容器内必须改成 0.0.0.0 才能端口映射
+      CENTER_SERVER_CONFIG: /app/config.stub.yaml
+      CENTER_SERVER_HOST: 0.0.0.0
+      CENTER_SERVER_BACKEND: stub
+      CENTER_SERVER_HANDSHAKE_ENABLED: "0"
+    volumes:
+      - ../config.stub.yaml:/app/config.stub.yaml:ro
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 15s

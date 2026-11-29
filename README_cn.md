@@ -71,6 +71,34 @@ Rush Mog是一款致敬Unimog的VLA控制的智能万向轮小车。基于树莓
 
 详细参照：[软件设计说明和代码](software/README.md)
 
+## Docker 部署 Center Server
+
+Center Server（SmolVLA 推理）已提供 Dockerfile 与 Compose，分两种镜像：
+
+- **CPU/stub**（约 320 MB，不装 torch）：验证 HTTP/握手/`/v1/infer` 协议；
+- **GPU**（torch + lerobot，约 17 GB 未压缩）：加载真实 SmolVLA，`/v1/ready` 返回 200。
+
+模型权重不打进镜像，运行时把仓库根目录 `models/` 挂到 `/models:ro`。
+
+```bash
+cd software/center_server
+
+# 1) 一分钟冒烟（无需 GPU/模型）
+docker compose -f deploy/docker-compose.stub.yml up -d --build
+curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool | head -20
+
+# 2) GPU 生产镜像（先装 NVIDIA Container Toolkit）
+cp deploy/.env.example deploy/.env    # 改 EDGE_URL / CENTER_DEVICE
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.gpu.yml up -d --build
+
+# 3) 验证
+curl -s http://127.0.0.1:8000/v1/ready
+curl -s http://192.168.3.26/api/center | python3 -m json.tool   # Edge 侧应出现 CENTER
+```
+
+完整参数、离线 `docker save/load`、GPU/显存、故障排查见
+[Center Server Docker 部署说明](software/center_server/deploy/README.md)。
+
 ## 手柄使用办法
 ![](software/edge_server/ps2.png)
 

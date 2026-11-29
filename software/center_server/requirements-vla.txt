@@ -1,14 +1,16 @@
 # SmolVLA 真实推理依赖（Linux + NVIDIA GPU 推荐）
-# 先按 PyTorch 官网选择 CUDA 版本安装 torch，再安装本文件：
+#
+# 版本与 center_server 0.2.0 联调环境保持一致（lerobot 0.4.4 + torch 2.6 cu124）：
 #   pip install -r requirements-vla.txt
+#
+# 需要别的 CUDA 版本时，先按 https://pytorch.org 单独装匹配的 torch/torchvision，
+# 再装本文件（pip 会复用已装的 torch）。升级 lerobot 前先跑 tests/ 和真实模型回归，
+# 0.5+ 的 policy/processor 导入路径有变化（engine.py 有兼容分支，但未逐一验证）。
 -r requirements.txt
 
-torch>=2.2
-torchvision>=0.17
+torch==2.6.0
+torchvision==0.21.0
 # LeRobot 的 SmolVLA policy、processor pipeline 与模型加载
-lerobot[smolvla]>=0.4.0
-# Hugging Face 模型下载/缓存
-huggingface_hub>=0.24
-safetensors>=0.4
-accelerate>=0.30
-gymnasium==1.1.1  # Python 3.10：1.4.x 的 typing 在 Windows/3.10 上导入失败
+lerobot[smolvla]==0.4.4
+# gymnasium 1.4.x 的 typing 在 Python 3.10 上导入失败
+gymnasium==1.1.1
