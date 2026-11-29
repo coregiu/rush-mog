@@ -4,12 +4,12 @@
 > 相关文档：[../README.md](../README.md)、[../DESIGN.md](../DESIGN.md)、
 > 机载侧 [../../edge_server/README.md](../../edge_server/README.md)
 
-本目录提供三种部署方式，代码与 API 完全一致，只改监听地址/设备：
+本目录提供四种部署方式，代码与 API 完全一致，只改监听地址/设备：
 
 | 方式 | 适用 | 握手目标 |
 |---|---|---|
 | A. venv + systemd | GPU 工作站/笔记本长期运行（推荐） | `CENTER_SERVER_EDGE_URL` |
-| B. Docker Compose（CPU） | 快速联调、stub 链路、无 GPU | compose `.env` 的 `EDGE_URL` |
+| B. Docker Compose（CPU/stub） | 快速联调、stub 链路、无 GPU | compose `.env` 的 `EDGE_URL` |
 | C. Docker Compose + GPU | 已有 NVIDIA Container Toolkit 的服务器 | 同上 |
 | D. Windows 计划任务 | **本现场 Center（192.168.3.25）** | `start_center.ps1` 环境变量 |
 
@@ -50,18 +50,18 @@ Center Server                          Edge Server（Pi）                 VLA �
 ```bash
 cd software/center_server
 
-# 联网机器下载到本地目录（推荐离线部署）
-./scripts/download_model.sh lerobot/smolvla_base ./models/smolvla_base
+# 联网机器下载到本地目录（推荐离线部署）；默认落仓库根目录 models/
+./scripts/download_model.sh lerobot/smolvla_base
 
 # 或使用本车微调后的 checkpoint（发布到 HF 私有仓库或直接拷贝）
-./scripts/download_model.sh my-org/rush-mog-smolvla ./models/rush-mog-smolvla
+./scripts/download_model.sh my-org/rush-mog-smolvla ../../models/rush-mog-smolvla
 ```
 
 然后修改 `config.yaml`（或环境变量）：
 
 ```yaml
 model:
-  path: "/opt/models/smolvla_base"   # 绝对路径或 HF repo id
+  path: "/models/smolvla_base"       # 容器内路径；裸机用绝对路径或 HF repo id
   device: "cuda"                     # 无 GPU 用 cpu（延迟高）
   dtype: "float16"
   local_files_only: true
@@ -115,33 +115,148 @@ curl -s http://192.168.3.26/api/center | python3 -m json.tool
 
 ---
 
-## 4. 方式 B/C：Docker Compose
+## 4. 方式 B/C：Docker 镜像与 Compose
+
+Center Server 是纯 Python HTTP 服务，镜像按用途分两种：
+
+| 镜像 | 构建参数 | 体积 | 能做什么 |
+|---|---|---|---|
+| `center-server:stub` | `INSTALL_VLA=0`（Dockerfile 默认） | ~320 MB | `/v1/health`、stub `/v1/infer`、握手联调 |
+| `center-server:0.2.0-gpu` | `BASE_IMAGE=nvidia/cuda...` + `INSTALL_VLA=1` | ~17 GB（未压缩） | 加载真实 SmolVLA，`/v1/ready` 200、GPU 推理 |
+
+模型权重**不打进镜像**：运行时把宿主机 `models/` 挂到 `/models:ro`。
+
+### 4.1 前置条件
+
+- Docker Engine 24+ / Docker Desktop，`docker compose version` ≥ v2；
+- Linux x86_64（GPU 镜像）；GPU 主机需 NVIDIA 驱动 + NVIDIA Container Toolkit；
+- 模型已下载：`./scripts/download_model.sh lerobot/smolvla_base`
+  （默认落仓库根目录 `models/smolvla_base`，gitignored）。
+
+### 4.2 一分钟冒烟（CPU/stub，不需要 GPU/模型）
 
 ```bash
 cd software/center_server
-cp deploy/.env.example .env            # EDGE_URL / CENTER_MODEL_PATH / CENTER_DEVICE
+docker compose -f deploy/docker-compose.stub.yml up -d --build
+docker compose -f deploy/docker-compose.stub.yml ps
 
-# 先准备模型（容器不联网也能跑离线权重）
-./scripts/download_model.sh lerobot/smolvla_base ./models/smolvla_base
+curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool | head -20
+curl -s -X POST http://127.0.0.1:8000/v1/infer \
+  -H 'Content-Type: application/json' \
+  -d '{"instruction":"go","state":[0,0,0,0,0,0],"images":{}}' | python3 -m json.tool
 
-# CPU（INSTALL_VLA=0 时镜像小，只能跑 stub/无 torch）
-INSTALL_VLA=0 docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.stub.yml logs -f center
+docker compose -f deploy/docker-compose.stub.yml down
+```
 
-# GPU 主机（构建 torch/lerobot，需要 NVIDIA Container Toolkit）
+预期：`/v1/health` 返回 `status=ok`、`model.backend=stub`；`/v1/infer` 返回
+`base_cmd.linear.x=0.1`（`stub_action 0.2 × max_linear_x 0.5`）。
+stub 端口默认 8000，可用 `CENTER_PORT=8001` 避开已占用的服务。
+
+### 4.3 构建生产镜像
+
+```bash
+cd software/center_server
+
+# CPU（只装 numpy/Pillow/PyYAML，不装 torch；只能 stub）
+docker build -f deploy/Dockerfile -t rush-mog/center-server:0.2.0 .
+
+# GPU（Ubuntu 22.04 + Python 3.10 + torch/lerobot）
+docker build -f deploy/Dockerfile \
+  --build-arg BASE_IMAGE=nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04 \
+  --build-arg INSTALL_VLA=1 \
+  -t rush-mog/center-server:0.2.0-gpu .
+
+# 国内网络：加 PyPI 镜像
+docker build -f deploy/Dockerfile \
+  --build-arg BASE_IMAGE=nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04 \
+  --build-arg INSTALL_VLA=1 \
+  --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+  -t rush-mog/center-server:0.2.0-gpu .
+```
+
+> 镜像按 `requirements-vla.txt` 的 pin 安装 `torch 2.6.0 / torchvision 0.21.0 /
+> lerobot[smolvla] 0.4.4`（与 0.2.0 联调环境一致）。PyPI 的 torch wheel 自带
+> CUDA 12.x 运行库（约 2 GB+）；主机驱动太旧时，先按
+> [pytorch.org](https://pytorch.org) 选择匹配 CUDA 版本的 torch 装法，
+> 再改 `requirements-vla.txt`，或 `--build-arg BASE_IMAGE=` 换 CUDA 基础镜像。
+
+### 4.4 Compose 启动
+
+```bash
+cp deploy/.env.example deploy/.env    # 按现场改 EDGE_URL/CENTER_DEVICE（.env 放在 compose 同目录）
+docker compose -f deploy/docker-compose.yml up -d --build            # CPU 基础镜像（默认 INSTALL_VLA=0）
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.gpu.yml \
-    up -d --build
+  up -d --build                                                      # GPU 真实推理
+docker compose -f deploy/docker-compose.yml ps
 docker compose -f deploy/docker-compose.yml logs -f center
 ```
 
-默认挂载：
+`.env` 变量（也可直接 `export`）：
 
-| 宿主机 | 容器 | 说明 |
+| 变量 | 默认 | 说明 |
 |---|---|---|
-| `../config.yaml` | `/app/config.yaml` | 可用 `CENTER_CONFIG` 覆盖 |
-| `../models` | `/models:ro` | 离线权重 |
-| named volume | `/home/app/.cache/huggingface` | HF 缓存（在线模式） |
+| `INSTALL_VLA` | `0` | 1=装 torch/lerobot；0=CPU/stub；GPU overlay 会强制 1 |
+| `CENTER_BASE_IMAGE` | `nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04` | GPU 构建基础镜像 |
+| `CENTER_VERSION` | `0.2.0` | 镜像 tag |
+| `CENTER_PORT` | `8000` | 宿主机端口 → 容器 8000 |
+| `EDGE_URL` | `http://192.168.3.26` | 握手目标；不能写 127.0.0.1 |
+| `CENTER_MODEL_PATH` | `/models/smolvla_base` | 容器内权重路径 |
+| `CENTER_DEVICE` | `auto` | `cuda` / `cuda:0` / `cpu` |
+| `CENTER_DTYPE` | `auto` | `float16` 省显存 |
+| `CENTER_CONFIG` | `../config.yaml` | 宿主机配置文件 |
+| `CENTER_MODELS` | `../../../models` | 宿主机权重目录 |
+| `PIP_INDEX_URL` | 空 | 构建时 PyPI 镜像 |
+| `HF_HUB_OFFLINE` | `0` | 1=只读本地权重 |
 
-> 容器内 `127.0.0.1` 指向容器自身，握手地址必须用 `EDGE_URL=http://<Pi IP>`。
+挂载关系：
+
+| 宿主机（相对 `deploy/`） | 容器 | 说明 |
+|---|---|---|
+| `../../../models` | `/models:ro` | 权重，只读 |
+| `../config.yaml` | `/app/config.yaml:ro` | 配置 |
+| named volume `center-hf-cache` | `/home/app/.cache/huggingface` | HF 缓存 |
+
+> 容器用 bridge 网络时，出站连接会 SNAT 成宿主机 IP，Edge 以握手来源 IP 注册；
+> `handshake.public_host` 只用于展示/日志，跨网段时改成宿主机 LAN IP。
+
+### 4.5 验证
+
+```bash
+curl -s http://127.0.0.1:8000/healthz          # 进程存活（Docker healthcheck 用它）
+curl -s http://127.0.0.1:8000/v1/ready         # 模型就绪；preload 或首次推理后 200
+curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool | head -30
+curl -s http://127.0.0.1:8000/v1/handshake | python3 -m json.tool
+curl -s http://192.168.3.26/api/center | python3 -m json.tool   # Edge 侧应出现 CENTER
+docker inspect --format '{{.State.Health.Status}}' rush-mog-center
+```
+
+`/healthz` 只做 liveness；模型加载失败时容器仍是 running，看 `/v1/health` 的
+`model.error` 和 `docker logs`。
+
+### 4.6 离线部署（现场不联网）
+
+```bash
+# 联网机器
+docker save rush-mog/center-server:0.2.0-gpu | gzip > center-server-0.2.0-gpu.tar.gz
+
+# 现场
+gunzip -c center-server-0.2.0-gpu.tar.gz | docker load
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.gpu.yml up -d --no-build
+```
+
+模型目录一起拷到 `models/`；容器内不需要再访问 HuggingFace。
+
+### 4.7 GPU 检查
+
+```bash
+nvidia-smi
+docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
+curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool | grep -E 'device|dtype|loaded'
+```
+
+显存建议 ≥6 GB（float16 权重约 1 GB + 激活/图像编码）；`CENTER_DEVICE=cpu`
+可以无 GPU 跑通协议，但 SmolVLA 单次推理会非常慢，只适合联调。
 
 ---
 
@@ -221,6 +336,11 @@ Edge 响应（字段供 Center 记录，不参与推理）：
 | 启动 503 `model_unavailable` | torch/lerobot 未装、权重路径错、显存不足；`/v1/health` 有 `error` |
 | Docker 容器握手到 127.0.0.1 | 容器网络隔离；`EDGE_URL` 用 Pi 的局域网 IP |
 | GPU 容器看不到显卡 | 未装 NVIDIA Container Toolkit/未加 gpu overlay；先 `nvidia-smi` |
+| `docker build` 卡在 pip/超时 | 加 `--build-arg PIP_INDEX_URL=<国内 PyPI 镜像>`，或先给 Docker 配代理 |
+| 端口映射了但 `curl 127.0.0.1:8000` 拒绝 | stub 的 `config.stub.yaml` 监听 127.0.0.1；compose 已用 `CENTER_SERVER_HOST=0.0.0.0` 覆盖，手写 `docker run` 时要自己加 |
+| 容器 running 但 `/v1/ready` 503 | 模型未加载：看 `/v1/health.model.error`；确认 `CENTER_MODELS` 指向的宿主机目录里有 `model.safetensors` |
+| GPU 镜像太大/构建太慢 | 先用 CPU 镜像 + stub 联调；真实推理再上 GPU 镜像，或把 torch 依赖单独做 base 镜像 |
+| `container name already in use` | 之前用另一个 compose 文件起过同名容器：`docker rm -f rush-mog-center rush-mog-center-stub` |
 
 ---
 

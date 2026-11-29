@@ -72,6 +72,34 @@ For details, see: [Hardware Design Notes](hardware/README.md) and [SLAM/Navigati
 
 For details, see: [Software Design Notes and Code](software/README.md).
 
+## Docker Deployment (Center Server)
+
+The Center Server (SmolVLA inference) ships with a Dockerfile and Compose files in two flavors:
+
+- **CPU/stub** (~320 MB, no torch): verify HTTP, handshake, and the `/v1/infer` protocol;
+- **GPU** (torch + lerobot, ~17 GB uncompressed): load the real SmolVLA model; `/v1/ready` returns 200.
+
+Model weights are not baked into the image; mount the repo-root `models/` at `/models:ro`.
+
+```bash
+cd software/center_server
+
+# 1) One-minute smoke test (no GPU, no model)
+docker compose -f deploy/docker-compose.stub.yml up -d --build
+curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool | head -20
+
+# 2) GPU production image (install NVIDIA Container Toolkit first)
+cp deploy/.env.example deploy/.env    # set EDGE_URL / CENTER_DEVICE
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.gpu.yml up -d --build
+
+# 3) Verify
+curl -s http://127.0.0.1:8000/v1/ready
+curl -s http://192.168.3.26/api/center | python3 -m json.tool   # CENTER should appear on Edge
+```
+
+Full options, offline `docker save/load`, GPU/VRAM notes, and troubleshooting:
+[Center Server Docker deployment guide](software/center_server/deploy/README.md).
+
 ## How to Use the Controller
 ![](software/edge_server/ps2.png)
 

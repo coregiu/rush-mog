@@ -101,9 +101,11 @@ curl -s http://127.0.0.1:8000/v1/model  | python3 -m json.tool
 pip install -r requirements-vla.txt
 ```
 
-`requirements-vla.txt` 包含 `torch`、`torchvision`、`lerobot[smolvla]` 和
-Hugging Face 下载依赖。LeRobot/SmolVLA 迭代较快，建议使用 0.4.0 以上版本；
-若接口有变化，`engine.py` 会给出明确的 503 错误和安装提示，而不是静默降级。
+`requirements-vla.txt` 已 pin 到联调通过的组合
+`torch==2.6.0 / torchvision==0.21.0 / lerobot[smolvla]==0.4.4`（含 Hugging Face
+下载依赖）。LeRobot/SmolVLA 迭代较快，0.5+ 的 policy/processor 导入路径有变化；
+`engine.py` 有兼容分支，但升级前请先跑 `tests/` 和真实模型回归。若加载失败，
+`engine.py` 会给出明确的 503 错误和安装提示，而不是静默降级。
 
 ### 3.3 准备模型
 
@@ -146,6 +148,28 @@ python -m center_server --config config.yaml --check
 
 启动日志会打印监听地址和 `/v1/health`。模型是**懒加载**的：默认第一次
 `/v1/infer` 才加载；`model.preload: true` 或 `--warmup` 可提前加载。
+
+### 3.5 Docker 镜像（推荐复现）
+
+CPU/stub 冒烟（不需要 GPU/权重，约 1 分钟）：
+
+```bash
+cd software/center_server
+docker compose -f deploy/docker-compose.stub.yml up -d --build
+curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool
+```
+
+GPU 生产镜像（torch/lerobot + 挂载仓库根目录 `models/`）：
+
+```bash
+cp deploy/.env.example deploy/.env      # 改 EDGE_URL / CENTER_DEVICE
+docker compose -f deploy/docker-compose.yml \
+  -f deploy/docker-compose.gpu.yml up -d --build
+curl -s http://127.0.0.1:8000/v1/ready
+```
+
+镜像分 CPU/stub 与 GPU 两种，权重不打进镜像；完整构建参数、`docker save/load`
+离线部署、显存与握手排查见 [`deploy/README.md`](deploy/README.md) §4。
 
 ---
 
