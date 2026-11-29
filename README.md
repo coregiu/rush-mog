@@ -4,7 +4,7 @@
 
 <h1 align="center">RUSH-MOG</h1>
 
-<p align="center"><strong>An omnidirectional robot that listens, sees, and finds its way.</strong></p>
+<p align="center"><strong>A VLA-powered omnidirectional robot that listens, sees, finds its target — and gets things done.</strong></p>
 <p align="center">Raspberry Pi 4B · ROS 2 Humble · SmolVLA · 4WD Mecanum · Digital Twin</p>
 
 <p align="center">
@@ -20,7 +20,8 @@ RUSH-MOG is an open-source, Unimog-inspired omnidirectional robot. It is not a
 remote-controlled car with a screen — it connects an **onboard Edge server, ROS 2
 autonomy, a SmolVLA inference center, and a digital twin console** into one
 end-to-end stack: drive it from a phone, ask it to find something, map a room,
-inspect every subsystem, and swap the policy.
+inspect every subsystem, swap the policy — and next, use the arm to pick up what
+it found and hand it to you.
 
 Whether you want a mobile robot that follows instructions or a practical platform
 for VLA / embodied-AI experiments, RUSH-MOG gives you a modular reference
@@ -40,6 +41,9 @@ shows the whole vehicle in real time.
 - **Three ways to drive, one robot**: a phone-based PS2 controller, voice/text
   commands, and a VLA policy. Manual driving works without the Center or even the
   ROS nodes — just open the web UI.
+- **From finding to fetching**: target search + navigation + depth ranging + arm
+  grasp/hand-over are being wired into one pipeline for “bring me the water on the
+  table.”
 - **Edge-native**: the web UI, MJPEG stream, chassis serial bridge, ROS 2 nodes,
   and health monitoring all run on the Raspberry Pi. Mapping, navigation, and
   monitoring still work without a cloud connection.
@@ -65,8 +69,8 @@ shows the whole vehicle in real time.
 |---|---|
 | **Start driving now** | Join Wi-Fi and open the browser: an instant PS2 controller with eight directions, rotation, and live video |
 | **See the world** | Astra Pro RGB-D + MJPEG + color/YOLO detection + LiDAR ranging |
-| **Move autonomously** | 2D LiDAR + wheel encoders + ICM-45686 → SLAM / AMCL / EKF / Nav2 |
-| **Ask it to find something** | Voice or text → scenario layer → explore/confirm/approach → TTS announcement |
+| **Move autonomously** | 2D LiDAR + wheel encoders + ICM-20948 → SLAM / AMCL / EKF / Nav2 |
+| **Find it — and fetch it** | Voice or text → explore/confirm/approach → arm grasp/hand-over → TTS announcement (arm scenario in progress) |
 | **Understand the vehicle** | Digital twin dashboard: chassis, sensors, modules, health, and parameters on one screen |
 | **Swap the brain** | SmolVLA HTTP inference center with automatic discovery; CPU/stub for integration, GPU for real inference |
 
@@ -90,8 +94,8 @@ is displayed right on the controller page.
 
 ### 🗺️ Mapping, localization, and autonomous navigation
 
-RUSH-MOG builds a 2D occupancy grid with a **2D LiDAR + wheel encoders + ICM-45686
-6-axis IMU**, localizes with AMCL/EKF, and reaches goals with Nav2 or the built-in
+RUSH-MOG builds a 2D occupancy grid with a **2D LiDAR + wheel encoders + ICM-20948
+9-axis IMU**, localizes with AMCL/EKF, and reaches goals with Nav2 or the built-in
 direct controller.
 
 - Mapping missions, map save/load, and exploration missions;
@@ -141,12 +145,26 @@ The Center Server is a standalone SmolVLA HTTP inference service:
 - Radar map, MJPEG video, runtime events, and scenario commands;
 - Online module parameter editing, with some parameters applied immediately.
 
-### 🦾 Arm and manipulation (roadmap)
+### 🦾 Scenario: bring the owner a bottle of water
 
-The chassis already exposes PCA9685 arm control and an `/arm/trajectory`
-interface, and the VLA side reserves `arm_cmd` plus a multi-joint action space.
-Grasp/place IK, trajectory planning, and a VLA manipulation policy are still
-being completed — the most anticipated next chapter of RUSH-MOG.
+Imagine saying, “Bring me the water on the table.” The robot drives over, avoids
+the coffee table, finds the bottle, reaches out with its arm, picks it up, returns,
+and hands it to you — not just “I found it,” but “here it is.”
+
+```text
+“Bring me the water on the table”
+  → understand the target: water bottle / table
+  → navigate to the table
+  → depth camera + LiDAR locate the bottle
+  → arm IK, grasp, secure grip
+  → return to the owner, hand over / place down
+  → TTS: “Here's your water.”
+```
+
+Speech, scenario orchestration, SLAM/navigation, visual detection, depth ranging,
+and TTS are already connected. Arm IK, grasp/hand-over control, and the
+return-to-owner approach behavior are still being completed — the most anticipated
+next chapter of RUSH-MOG.
 
 ---
 
@@ -188,7 +206,7 @@ Phone / PC browser
 | Onboard compute | Raspberry Pi 4B / Pi 5 / Jetson Orin Nano | Edge Server, ROS 2, SLAM/navigation |
 | Real-time control | STM32F103C8T6 | Motor PWM, encoders, cliff sensors, serial protocol |
 | Chassis | 4× JGB37-520 + 125 mm mecanum wheels + L298N | 4WD omnidirectional motion |
-| Perception | Astra Pro RGB-D, D6/LD19 2D LiDAR, ICM-45686 | Images, depth, scans, attitude |
+| Perception | Astra Pro RGB-D, D6/LD19 2D LiDAR, ICM-20948 | Images, depth, scans, attitude |
 | Interaction | Phone browser, NewMine / HONOR AM510 Bluetooth speaker/mic | Controller, video, TTS, recording |
 | Arm | PCA9685 + multi-joint arm | Grasping/manipulation extension |
 | Power | 12 V / 5 V / 3.3 V power and conversion board | Vehicle power |
@@ -298,7 +316,7 @@ Deployment and operations: software/center_server/deploy/DEPLOY.md
 **🚧 In progress**
 
 - Fine-tuning SmolVLA on this vehicle so the action space truly matches the base;
-- Arm IK, grasp/place trajectories, and a VLA manipulation policy;
+- Arm IK, grasp-and-hand-over trajectories, and the end-to-end “bring me the water” scenario;
 - Multi-robot/multi-session isolation and an asynchronous inference queue;
 - Stress tests for Wi-Fi jitter, camera dropouts, and GPU throttling.
 
