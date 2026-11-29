@@ -3293,7 +3293,7 @@
 					)
 				)
 			)
-			(property "Datasheet" "http://www.invensense.com/wp-content/uploads/2016/06/DS-000189-ICM-45686-v1.3.pdf"
+			(property "Datasheet" "https://invensense.tdk.com/products/motion-tracking/6-axis/icm-45686/"
 				(at 0 -3.81 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -6746,7 +6746,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "http://www.invensense.com/wp-content/uploads/2016/06/DS-000189-ICM-45686-v1.3.pdf"
+		(property "Datasheet" "https://invensense.tdk.com/products/motion-tracking/6-axis/icm-45686/"
 			(at 48.26 121.92 0)
 			(hide yes)
 			(show_name no)

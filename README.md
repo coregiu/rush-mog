@@ -69,7 +69,7 @@ shows the whole vehicle in real time.
 |---|---|
 | **Start driving now** | Join Wi-Fi and open the browser: an instant PS2 controller with eight directions, rotation, and live video |
 | **See the world** | Astra Pro RGB-D + MJPEG + color/YOLO detection + LiDAR ranging |
-| **Move autonomously** | 2D LiDAR + wheel encoders + ICM-20948 → SLAM / AMCL / EKF / Nav2 |
+| **Move autonomously** | 2D LiDAR + wheel encoders + ICM-45686 → SLAM / AMCL / EKF / Nav2 |
 | **Find it — and fetch it** | Voice or text → explore/confirm/approach → arm grasp/hand-over → TTS announcement (arm scenario in progress) |
 | **Understand the vehicle** | Digital twin dashboard: chassis, sensors, modules, health, and parameters on one screen |
 | **Swap the brain** | SmolVLA HTTP inference center with automatic discovery; CPU/stub for integration, GPU for real inference |
@@ -94,8 +94,8 @@ is displayed right on the controller page.
 
 ### 🗺️ Mapping, localization, and autonomous navigation
 
-RUSH-MOG builds a 2D occupancy grid with a **2D LiDAR + wheel encoders + ICM-20948
-9-axis IMU**, localizes with AMCL/EKF, and reaches goals with Nav2 or the built-in
+RUSH-MOG builds a 2D occupancy grid with a **2D LiDAR + wheel encoders + ICM-45686
+6-axis IMU**, localizes with AMCL/EKF, and reaches goals with Nav2 or the built-in
 direct controller.
 
 - Mapping missions, map save/load, and exploration missions;
@@ -206,7 +206,7 @@ Phone / PC browser
 | Onboard compute | Raspberry Pi 4B / Pi 5 / Jetson Orin Nano | Edge Server, ROS 2, SLAM/navigation |
 | Real-time control | STM32F103C8T6 | Motor PWM, encoders, cliff sensors, serial protocol |
 | Chassis | 4× JGB37-520 + 125 mm mecanum wheels + L298N | 4WD omnidirectional motion |
-| Perception | Astra Pro RGB-D, D6/LD19 2D LiDAR, ICM-20948 | Images, depth, scans, attitude |
+| Perception | Astra Pro RGB-D, D6/LD19 2D LiDAR, ICM-45686 | Images, depth, scans, attitude |
 | Interaction | Phone browser, NewMine / HONOR AM510 Bluetooth speaker/mic | Controller, video, TTS, recording |
 | Arm | PCA9685 + multi-joint arm | Grasping/manipulation extension |
 | Power | 12 V / 5 V / 3.3 V power and conversion board | Vehicle power |

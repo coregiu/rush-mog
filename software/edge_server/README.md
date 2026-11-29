@@ -1000,7 +1000,7 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
 2. **STM32 固件仍为 ASCII**：Pi Edge Server 已直连 ASCII 协议；设计文档 §8.4 的二进制协议尚未在固件实现。
 3. **Nav2 参数起步值**：需实车调 `robot_radius`、速度、膨胀半径、DWB critics。
 4. **深度相机可选**：Astra Pro 接入后优先深度测距；未接入/深度无效时自动回退激光/bbox 高度，遮挡/高度变化精度有限。
-5. **磁力计需校准**：ICM-45686 受电机干扰时只慢速校正，不硬切航向。
+5. **ICM-45686 无磁力计**：航向由陀螺积分 + EKF/AMCL 提供；如未来外接磁力计，再启用 `imu.has_magnetometer` 并校准。
 6. **单地图/单楼层**：未实现多地图切换/电梯/多层。
 7. **动态目标**：搜索假设目标基本静止；移动目标需预测/重规划。
 8. **颜色检测仅演示**：真实场景建议 YOLO/YOLO-World；深度相机已接入 Astra Pro，可在 Pi 4B 上以 640×480@10Hz 运行。

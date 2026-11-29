@@ -334,7 +334,7 @@ software/
 │   │   ├── http_health.py         # 健康接口数据组装
 │   │   ├── core/                  # 业务核心与纯逻辑
 │   │   ├── core/scenarios/        # L3：voice_intent、find_object
-│   │   ├── drivers/icm20948.py    # ICM-45686 寄存器级 I2C 驱动
+│   │   ├── drivers/icm45686.py    # ICM-45686 6 轴寄存器级 I2C 驱动
 │   │   ├── utils/                 # 配置、时钟、日志
 │   │   └── config/                # config.yaml（仿真）、robot.yaml（实车）
 │   ├── ros_nodes/                 # 19 个节点入口（setup.py console_scripts）
@@ -538,26 +538,28 @@ map ──(AMCL / slam_toolbox)──> odom ──(robot_localization EKF)──
 - `two_d_mode: true`，`world_frame: odom`；
 - `odom0`：`x,y,yaw,vx,vy,vyaw`；
 - `imu0`：`yaw,vyaw`，`imu0_relative: true`；
-- 磁力计不直接融合；由 `ImuMonitor` 判断 `mag_ok` 后做慢速互补。
+- ICM-45686 无磁力计；EKF 只使用 yaw + yaw rate，航向由陀螺积分，长期漂移由 AMCL 校正。
 
-#### 5.6.3 ICM-45686 驱动（`drivers/icm20948.py`）
+#### 5.6.3 ICM-45686 驱动（`drivers/icm45686.py`）
 
-- I2C 地址 0x68/0x69，WHO_AM_I=0xEA；
-- Bank2 配置：GYRO_CONFIG_1/ACCEL_CONFIG、采样率、DLPF；
-- Bank0 读 0x2D 起 14 字节（accel+gyro+temp）；
-- AK09916 通过 `INT_PIN_CFG.BYPASS_EN` 直连 0x0C；CNTL2=0x08（100Hz）；
-- 单位：accel m/s²、gyro rad/s、mag µT、temp °C；
-- 校准：`accel_bias/gyro_bias/mag_bias/mag_scale`；
-- 输出 `sensor_msgs/Imu`，`orientation_covariance[0] = -1`（交给 EKF）。
+- I2C 地址 0x68/0x69，WHO_AM_I 在 0x72，ICM-45686 固定 0xE9；
+- 配置寄存器：PWR_MGMT0=0x10（低噪声 0x0F）、ACCEL_CONFIG0=0x1B、
+  GYRO_CONFIG0=0x1C（FS + ODR 位域）；
+- 数据寄存器：加速度 0x00..0x05、陀螺 0x06..0x0B、温度 0x0C/0x0D；16 位 little-endian；
+- 6 轴，无 AK09916 磁力计，不做 bank 切换；
+- 单位：accel m/s²、gyro rad/s、temp °C；
+- 校准：`accel_bias/gyro_bias`；
+- 输出 `sensor_msgs/Imu`，`orientation_covariance[0] = -1`，
+  `magnetic_field_covariance[0] = -1`（交给 EKF）。
 
 #### 5.6.4 定位健康度
 
 `ImuMonitor` 计算：
 
-- 频率/gap、加速度模长、陀螺饱和、磁力计模长与基线偏差；
+- 频率/gap、加速度模长、陀螺饱和；
 - 静止时估计 z 轴零偏；
-- 平面航向：陀螺积分 + 磁航向慢速校正（`mag_blend`）；
-- `quality` 0..1，`mag_ok`、`online`、`yaw_variance`。
+- 平面航向：陀螺积分（可选未来外接磁力计的慢速校正）；
+- `quality` 0..1、`mag_present/mag_ok`、`online`、`yaw_variance`。
 
 `localization_node`：
 
@@ -567,12 +569,13 @@ map ──(AMCL / slam_toolbox)──> odom ──(robot_localization EKF)──
 - 导航 goal 要求 `quality >= navigation.min_localization_quality`（默认 0.35）；
 - `/center/set_initial_pose` → 转发 `/initialpose`，重置航向估计。
 
-#### 5.6.5 磁力计使用原则
+#### 5.6.5 无磁力计与航向策略
 
-- 电机/电池大电流会让磁力计失真；`mag_ok=false` 时不参与校正；
-- 只用慢速互补，不硬切 yaw；
-- 校准硬铁/软铁；安装远离大电流线；
-- ICM-45686 已 NRND，可用 ICM-42688-P + 磁力计替代。
+- ICM-45686 只有陀螺 + 加速度，航向由陀螺积分提供，长期漂移由 EKF/AMCL 校正；
+- 默认不读取 `/imu/data.magnetic_field`，`LocalizationStatus.mag_ok=false`；
+- 如未来外接磁力计，可设置 `imu.has_magnetometer=true`，再由 `ImuMonitor`
+  判断 `mag_ok` 后做慢速互补，不硬切 yaw；
+- 不再使用 AK09916 的 bypass/CNTL2 寄存器，也不做硬铁/软铁校准。
 
 ### 5.7 导航（`navigation_node` + `nav_supervisor.py`）
 
@@ -1299,7 +1302,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | 图像为空/损坏 | 预处理异常 | 停止推理，发布 error |
 | 雷达缺失 | `data_ok=false` / scan 超时 | 停止输出/拒绝运动 |
 | IMU 掉线/跳变 | `ImuMonitor` | 降低定位质量；不阻塞 AMCL |
-| 磁力计受扰 | 模长偏差 >35% | `mag_ok=false`，不参与校正 |
+| 外接磁力计受扰（可选） | 模长偏差 >35% | `mag_ok=false`，不参与校正 |
 | 定位质量低 | `LocalizationStatus.quality` | 拒绝 map 系目标；导航回零 |
 | 目标点被占 | 栅格/代价地图 | 吸附最近自由点或拒绝 |
 | 导航停滞 | 进度监控 | 取消、失败、重新规划 |
@@ -1477,7 +1480,7 @@ python3 tests/voice_scenario_check.py
 2. **STM32 固件未升级**：主机侧二进制协议已实现，固件仍 ASCII；需按 §8 实现编码器/IMU 回传。
 3. **Nav2 参数是起步值**：`robot_radius`、速度、膨胀半径、DWB critics 需实车调参。
 4. **深度相机可选**：接入 Astra Pro 后优先深度测距，未接入/深度无效时回退激光/bbox 高度。
-5. **ICM-45686 磁力计需实测校准**：硬铁/软铁/安装偏航；电机干扰下只慢速校正。
+5. **ICM-45686 为 6 轴无磁力计**：航向靠陀螺 + EKF/AMCL；外接磁力计时再校准硬铁/软铁。
 6. **单地图/单楼层**：未实现多地图切换/电梯/多层。
 7. **动态目标**：搜索假设目标基本静止；移动目标跟踪需扩展预测/重规划。
 8. **目标检测模型**：颜色检测只适合演示；YOLO 需模型/算力；可接 Orin Nano。

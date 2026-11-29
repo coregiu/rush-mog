@@ -114,7 +114,7 @@
 | 控制单板 | **STM32F103C8T6**，FreeRTOS，电机/编码器/串口 | 已有 | 15 |
 | 2D 激光雷达 | **D6**（最终采用）；LD19/LD06/RPLIDAR A1 均可替代 | 已选型 | 300 |
 | 深度相机 | **Astra Pro** RGB-D，USB 接 Pi | 已有 | 139 |
-| 陀螺仪 | **ICM-45686** 9 轴 IMU，I2C1 | 已选型 | 70 |
+| 陀螺仪 | **ICM-45686** 6 轴 IMU，I2C1 | 已选型 | 70 |
 | 悬崖/防跌落 | TCRT5000 + LM393 ×2，接 STM32 PB3/PB4 | 已选型 | 20 |
 | 底盘/电机 | 金属底盘 + **JGB37-520 ×4**（霍尔编码器）+ 125mm 麦克纳姆轮 | 已有 | 350 |
 | 电机驱动 | **L298N 四驱板**（当前；目标升级四路独立驱动） | 已有 | 28 |
@@ -333,19 +333,21 @@ imu:
   i2c_bus: 1
   address: "0x68"
   rate_hz: 100.0
-  mount_yaw_rad: 0.0      # 安装偏航，实测填入
-  mag_declination_rad: 0.0
+  accel_fs: 3              # 3=±4g
+  gyro_fs: 2               # 2=±1000dps
+  has_magnetometer: false  # ICM-45686 为 6 轴，无磁力计
+  mount_yaw_rad: 0.0       # 安装偏航，实测填入
 ```
 
 标定：
 
-- 静止采集 2~3 分钟做零偏；
-- 六面法做加速度计校准；
-- 磁力计做硬铁/软铁校准后填 `imu.calibration.*`；
-- 磁力计受电机干扰时只做慢速校正，不硬切航向。
+- 静止采集 2~3 分钟做陀螺零偏；
+- 六面法做加速度计校准，填 `imu.calibration.accel_bias/gyro_bias`；
+- ICM-45686 无磁力计，不需要硬铁/软铁校准；航向由陀螺积分 + EKF/AMCL 提供；
+- 如未来外接磁力计，再启用 `imu.has_magnetometer` 并单独校准。
 
-> ICM-45686 已进入 NRND/替代周期。新设计可评估 ICM-42688-P + 磁力计
-> （如 MMC5983MA）；驱动接口已封装，替换主要改寄存器映射。
+> ICM-45686 是 6 轴 IMU，寄存器与 ICM-20948 不兼容；本仓库驱动为
+> `drivers/icm45686.py`，WHO_AM_I=0xE9（寄存器 0x72），加速度在 0x00、陀螺在 0x06、温度在 0x0C。
 
 ### 3.6 悬崖/防跌落传感器
 
@@ -546,7 +548,7 @@ PCB 工程：`hardware/pcb_design/ago.kicad_pro` / `.kicad_sch` / `.kicad_pcb`�
 | `wheelbase_x` / `track_y` | 卷尺量；麦轮用 `(L+W)/2` 作旋转半径 |
 | `sign_fl/fr/rl/rr` | 单轮正转，确认计数方向 |
 | `imu.mount_yaw_rad` | 车头对准已知方向，读 yaw 偏差 |
-| IMU 零偏/磁校准 | 静止 2~3min；六面法；硬铁/软铁校准 |
+| IMU 零偏/加速度校准 | 静止 2~3min 做陀螺零偏；六面法做加速度计校准 |
 | 相机内参 | 棋盘格 → `perception.camera.fx/fy/cx/cy` |
 | 激光 TF | 实测 `base_link → laser_link` 的 x/y/z/yaw |
 
@@ -571,7 +573,7 @@ PCB 工程：`hardware/pcb_design/ago.kicad_pro` / `.kicad_sch` / `.kicad_pcb`�
 2. **编码器电平/滤波**：分压或 3.3V 供电；示波器/逻辑分析仪看 A/B 波形干净。
 3. **串口提速（已完成）**：STM32 `BODY_UART_BAUD_RATE` 与 `robot.yaml` 都改 115200，
    确认 `/odom` 20Hz 不掉帧。
-4. **接 IMU**：Pi I2C1 + `start_imu:=true`，`/imu/data` 100Hz；做零偏/磁校准。
+4. **接 IMU**：Pi I2C1 + `start_imu:=true`，`/imu/data` 100Hz；做陀螺零偏/加速度六面校准。
 5. **接激光**：Pi UART4 + 驱动，`/scan` 10Hz；标 `base_link→laser_link`。
 6. **跑 EKF**：`/odom` + `/imu/data` → `odom→base_link`；推车 1m 看轨迹。
 7. **建图**：`slam_toolbox` 推车走一圈，保存地图；检查墙体重影/闭环。
@@ -596,7 +598,7 @@ PCB 工程：`hardware/pcb_design/ago.kicad_pro` / `.kicad_sch` / `.kicad_pcb`�
 | 深度相机 USB 带宽/供电 | 掉帧、掉设备 | 插 USB3 口、不经 Hub、降分辨率 |
 | L298N 压降/发热/只有 2 路 PWM | 速度不准、麦轮全向做不了 | 换 MOSFET 驱动；先关 holonomic |
 | 激光被机械臂遮挡 | 建图固定缺口/重影 | 调整安装高度/位置；机械臂收拢 |
-| IMU 振动/磁干扰 | yaw 跳变、EKF 发散 | 减震柱、远离电机、磁校准、mag 门控 |
+| IMU 振动/安装松动 | yaw 跳变、EKF 发散 | 减震柱、刚性固定、重新标定 |
 | 麦轮打滑 | 里程计漂移 | 激光/AMCL 校正；轮速闭环；清理地面 |
 | 建图时 Wi-Fi 丢包 | 远程看不到地图 | 车上闭环建图；5GHz/有线；DDS 调参 |
 | 地图过大 | 前沿提取慢 | `frontier_max_cells` 下采样；分区建图 |

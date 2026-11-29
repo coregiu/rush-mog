@@ -56,7 +56,7 @@ STM32 实时控制、树莓派 Edge Server、ROS 2 SLAM/导航、远程 VLA 推�
 |---|---|
 | **立刻上手** | 手机连上 Wi-Fi，浏览器打开就是 PS2 手柄；八方向、旋转、实时图传 |
 | **看见世界** | Astra Pro 深度相机 + MJPEG 图传 + 颜色/YOLO 目标检测 + 激光测距 |
-| **自己走** | 2D 激光 + 轮式编码器 + ICM-20948 → SLAM / AMCL / EKF / Nav2 |
+| **自己走** | 2D 激光 + 轮式编码器 + ICM-45686 → SLAM / AMCL / EKF / Nav2 |
 | **找东西，也干活** | 语音/文本 → 探索/确认/接近 → 机械臂抓取/递送 → TTS 播报（机械臂场景完善中） |
 | **看懂整车** | 数字孪生 dashboard：底盘、传感器、模块、健康、参数一屏掌握 |
 | **换大脑** | SmolVLA HTTP 推理中心，机载自动发现；CPU/stub 可先联调，GPU 再上真实模型 |
@@ -80,7 +80,7 @@ STM32 实时控制、树莓派 Edge Server、ROS 2 SLAM/导航、远程 VLA 推�
 
 ### 🗺️ 建图、定位、自主导航
 
-RUSH-MOG 用 **2D 激光雷达 + 轮式编码器 + ICM-20948 九轴 IMU** 建立占据栅格地图，
+RUSH-MOG 用 **2D 激光雷达 + 轮式编码器 + ICM-45686 六轴 IMU** 建立占据栅格地图，
 用 AMCL/EKF 做定位，用 Nav2 或内置直航控制器到达目标点。
 
 - 支持建图任务、地图保存/加载、探索任务；
@@ -184,7 +184,7 @@ Center Server 是一个独立的 SmolVLA HTTP 推理服务：
 | 机载计算 | Raspberry Pi 4B / Pi 5 / Jetson Orin Nano | Edge Server、ROS 2、SLAM/导航 |
 | 实时控制 | STM32F103C8T6 | 电机 PWM、编码器、悬崖传感器、串口协议 |
 | 底盘 | 4× JGB37-520 + 125mm 麦克纳姆轮 + L298N | 四驱全向运动 |
-| 感知 | Astra Pro RGB-D、D6/LD19 2D 激光、ICM-20948 | 图像、深度、扫描、姿态 |
+| 感知 | Astra Pro RGB-D、D6/LD19 2D 激光、ICM-45686 | 图像、深度、扫描、姿态 |
 | 交互 | 手机浏览器、NewMine / HONOR AM510 蓝牙音箱/麦克风 | 手柄、图传、语音播报与录音 |
 | 机械臂 | PCA9685 + 多关节机械臂 | 抓取/搬运扩展 |
 | 电源 | 12V / 5V / 3.3V 电源及转换板 | 整车供电 |

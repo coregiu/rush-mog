@@ -31,7 +31,7 @@ from edge_server.core.target_localizer import (
 from edge_server.core.target_tracker import DetectionInput, TargetTracker, Track
 from edge_server.core.velocity_mux import VelocityMux
 from edge_server.core.vla_engine import VLAEngine
-from edge_server.drivers.icm20948 import Calibration, ICM20948
+from edge_server.drivers.icm45686 import Calibration, ICM45686
 from edge_server.core.data_preprocessor import SyncedDTO
 
 
@@ -345,11 +345,12 @@ def test_imu_monitor_heading_and_quality():
     yaw = 0.0
     for i in range(100):
         status = monitor.update(
-            (0.0, 0.0, 9.81), (0.0, 0.0, 0.1), (30.0, 0.0, 0.0), now=i * 0.01
+            (0.0, 0.0, 9.81), (0.0, 0.0, 0.1), None, now=i * 0.01
         )
         yaw = status.yaw_rad
     assert status.rate_hz > 50.0
     assert status.quality > 0.5
+    assert not status.mag_present
     assert yaw > 0.02
     monitor.mark_stale(now=2.0)
     assert not monitor.status.online
@@ -460,40 +461,31 @@ class FakeBus:
     def __init__(self):
         self.registers = {}
         self.writes = []
-        self.who = 0xEA
-        self.ak_who = 0x09
-        self.imu_data = bytearray(14)
-        # accel x = 8192 (1g @ ±4g), gyro z = 655 (1000dps/32.8 ≈ 30.5? use 32)
-        struct.pack_into(">h", self.imu_data, 0, 8192)
-        struct.pack_into(">h", self.imu_data, 6, 0)      # gyro x
-        struct.pack_into(">h", self.imu_data, 8, 0)      # gyro y
-        struct.pack_into(">h", self.imu_data, 10, 328)   # gyro z -> 10 dps
-        struct.pack_into(">h", self.imu_data, 12, 0)     # temp
-        self.mag_data = bytearray(9)
-        self.mag_data[0] = 0x01
-        self.mag_data[8] = 0x00
-        struct.pack_into(">h", self.mag_data, 1, 100)    # 100 * 0.15 = 15 uT
-        struct.pack_into(">h", self.mag_data, 3, 0)
-        struct.pack_into(">h", self.mag_data, 5, 0)
+        self.who = 0xE9
+        self.imu_data = bytearray(12)
+        # accel x = 8192 (1g @ ±4g), gyro z = 328 (~10.01 dps @ ±1000dps)
+        struct.pack_into("<h", self.imu_data, 0, 8192)
+        struct.pack_into("<h", self.imu_data, 2, 0)      # accel y
+        struct.pack_into("<h", self.imu_data, 4, 0)      # accel z
+        struct.pack_into("<h", self.imu_data, 6, 0)      # gyro x
+        struct.pack_into("<h", self.imu_data, 8, 0)      # gyro y
+        struct.pack_into("<h", self.imu_data, 10, 328)   # gyro z
+        self.temp_data = bytearray(b"\x00\x00")         # 25 degC
 
     def write_byte_data(self, addr, reg, value):
         self.writes.append((addr, reg, value))
         self.registers[(addr, reg)] = value
 
     def read_byte_data(self, addr, reg):
-        if reg == 0x00 and addr == 0x68:
+        if reg == 0x72 and addr == 0x68:
             return self.who
         return self.registers.get((addr, reg), 0)
 
     def read_i2c_block_data(self, addr, reg, length):
-        if addr == 0x68 and reg == 0x00 and length == 1:
-            return [self.who]
-        if addr == 0x0C and reg == 0x01 and length == 1:
-            return [self.ak_who]
-        if addr == 0x68 and reg == 0x2D and length == 14:
+        if addr == 0x68 and reg == 0x00 and length == 12:
             return list(self.imu_data)
-        if addr == 0x0C and reg == 0x10 and length == 9:
-            return list(self.mag_data)
+        if addr == 0x68 and reg == 0x0C and length == 2:
+            return list(self.temp_data)
         return [0] * length
 
     def close(self):
@@ -549,21 +541,27 @@ def test_state_machine_mission_flow():
     assert sm.state == State.IDLE
 
 
-def test_icm20948_driver_scaling_and_bank_switch():
+def test_icm45686_driver_scaling_and_config():
     bus = FakeBus()
-    driver = ICM20948(bus, address=0x68, accel_fs=1, gyro_fs=2, sample_rate_hz=100.0)
+    driver = ICM45686(bus, address=0x68, accel_fs=3, gyro_fs=2, sample_rate_hz=100.0)
     assert driver.begin()
     sample = driver.read_sample()
     assert sample.accel[0] == pytest.approx(9.80665, rel=1e-3)
-    assert sample.gyro[2] == pytest.approx(math.radians(10.0), rel=1e-3)
-    assert sample.mag[0] == pytest.approx(15.0, rel=1e-3)
-    assert sample.mag_valid
-    # Bank select register 0x7F must have been written with bank 2 at least once
-    assert any(reg == 0x7F and (value >> 4) == 2 for _, reg, value in bus.writes)
+    assert sample.gyro[2] == pytest.approx(math.radians(10.0), rel=2e-3)
+    assert sample.temp_c == pytest.approx(25.0, abs=0.1)
+    assert any(reg == 0x10 and value == 0x0F for _, reg, value in bus.writes)
+    assert any(reg == 0x1C and value == 0x29 for _, reg, value in bus.writes)
+    assert any(reg == 0x1B and value == 0x39 for _, reg, value in bus.writes)
 
-    cal = Calibration(gyro_bias=(0.1, 0.0, 0.0), mag_bias=(5.0, 0.0, 0.0))
-    driver2 = ICM20948(bus, address=0x68, calibration=cal)
+    cal = Calibration(gyro_bias=(0.1, 0.0, 0.0))
+    driver2 = ICM45686(bus, address=0x68, accel_fs=3, gyro_fs=2, calibration=cal)
     driver2.begin()
     sample = driver2.read_sample()
-    assert sample.gyro[0] == pytest.approx(-0.1 + math.radians(0.0), abs=0.12)
-    assert sample.mag[0] == pytest.approx(10.0, rel=1e-3)
+    assert sample.gyro[0] == pytest.approx(-0.1, abs=1e-6)
+
+
+def test_icm45686_rejects_wrong_who_am_i():
+    bus = FakeBus()
+    bus.who = 0xEA  # ICM-20948
+    with pytest.raises(RuntimeError, match="WHO_AM_I"):
+        ICM45686(bus, address=0x68).begin()

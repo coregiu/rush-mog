@@ -12,7 +12,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import Imu
 
-from edge_server.drivers.icm20948 import Calibration, ICM20948
+from edge_server.drivers.icm45686 import Calibration, ICM45686
 from edge_server.utils.clock import create_steady_clock
 from edge_server.utils.config import load_config
 
@@ -57,12 +57,11 @@ class ImuNode(Node):
             import smbus2
 
             bus = smbus2.SMBus(int(self.imu_cfg.get("i2c_bus", 1)))
-            driver = ICM20948(
+            driver = ICM45686(
                 bus,
                 address=int(str(self.imu_cfg.get("address", "0x68")), 0),
-                accel_fs=int(self.imu_cfg.get("accel_fs", 1)),
+                accel_fs=int(self.imu_cfg.get("accel_fs", 3)),
                 gyro_fs=int(self.imu_cfg.get("gyro_fs", 2)),
-                dlpf=int(self.imu_cfg.get("dlpf", 3)),
                 sample_rate_hz=self.rate,
                 calibration=Calibration.from_config(
                     self.imu_cfg.get("calibration", {})
@@ -98,7 +97,7 @@ class ImuNode(Node):
         self.driver = driver
         self.get_logger().info(
             f"imu_node started: rate={self.rate:.0f}Hz frame={self.frame_id} "
-            f"mag={'ok' if self.driver.mag_available else 'unavailable'}"
+            "chip=ICM-45686 (6-axis, no magnetometer)"
         )
 
     def on_timer(self):
@@ -131,16 +130,11 @@ class ImuNode(Node):
             msg.linear_acceleration.y,
             msg.linear_acceleration.z,
         ) = (float(v) for v in sample.accel)
-        # Imu.magnetic_field 单位 Tesla；AK09916 原始单位 uT
-        (
-            msg.magnetic_field.x,
-            msg.magnetic_field.y,
-            msg.magnetic_field.z,
-        ) = (float(v) * 1e-6 for v in sample.mag)
         for i in (0, 4, 8):
             msg.angular_velocity_covariance[i] = 0.01
             msg.linear_acceleration_covariance[i] = 0.05
-            msg.magnetic_field_covariance[i] = 0.01
+        # ICM-45686 没有磁力计；covariance[0] = -1 表示该字段不可用。
+        msg.magnetic_field_covariance[0] = -1.0
         self.pub.publish(msg)
 
     def destroy_node(self):
