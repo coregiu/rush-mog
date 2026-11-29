@@ -359,7 +359,9 @@ edge_server:
       enabled: false
       topic: "/camera/image_raw"
       fps: 10
-      quality: 70
+      quality: 65
+      stream_width: 480            # MJPEG 输出宽度（0=原始分辨率）
+      stream_height: 0             # 0=按宽度等比缩放
     # dashboard「雷达地图」：缓存 /map + /scan + /center/pose，由 /api/radar 提供。
     radar:
       enabled: true

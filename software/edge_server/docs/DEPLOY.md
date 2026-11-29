@@ -1344,6 +1344,16 @@ health                                     camera ok(10 Hz)、depth_camera ok(17
 > MJPEG 也按 `edge.camera.fps=10` 输出。若要求满 15 Hz，先把相机直插 Pi 的 USB 口
 > （当前接在 Hub 上）并减少同时运行的节点，再复测。
 
+> **MJPEG 低延迟改造（2026-11-29）**：相机回调现在只保留“最新一帧”（QoS depth=1、
+> 独立 callback group），JPEG 编码移到 `edge-camera-jpeg` 线程；executor 改为
+> `MultiThreadedExecutor(2)`，1 Hz 的 `vcgencmd`/`pactl` 阻塞回调不再堵住相机。
+> MJPEG 服务端加了 `TCP_NODELAY`、单次 write、50 ms 轮询。新增配置
+> `edge.camera.stream_width` / `stream_height`（默认 480×360，`0`=原分辨率）和
+> `quality`（默认 65），只作用于图传，不影响 `/camera/color/image_raw` 感知链路。
+> 欠压 600 MHz 时编码仍会掉到 4–6 fps，先按 §6.3 修好 5V 供电再评估图传。
+> 改完 `colcon build --packages-select edge_server` + `systemctl restart edge_server`，
+> 浏览器要重新打开 dashboard 才会重建 `<img>` 流。
+
 ### 6.7 悬崖传感器（STM32 PB3/PB4）
 悬崖传感器接在 STM32 的 PB3/PB4，由 `body_control` 固件本地做 10ms 采样、30ms 消抖，并在触发时封锁运动。Edge 侧要看到状态，STM32 必须上报悬崖掩码：
 ```text
@@ -1577,6 +1587,7 @@ sudo systemctl start edge_server
 | 语音卡顿/少第一个字 | A2DP 唤醒丢包、WiFi 2.4G 共存或 PipeWire 无实时调度 | 已配置预滚/缓冲/常驻 sink/RTKit/WiFi 省电关闭；仍卡顿优先切 5GHz WiFi（§6.4） |
 | `/api/power` 为 `error` / `undervoltage=true` | 5V 供电不足、线缆压降或电源转换板异常 | 检查 12V→5V 3A 输出、USB-C 线、接线端子；`vcgencmd get_throttled`、`dmesg \| grep -i undervolt` |
 | `/api/power` 为 `degraded` | 当前降频/温度限制，不一定是电源 | 看 `warnings`、`temperature_c`；先降温/降负载再复测 |
+| 图传延迟大/只有 3–5 fps | ① Pi 欠压被锁 600 MHz（先看 `/api/power`）；② `unattended-upgrades`/`apt-check` 正好在跑（`top` 里 90%+ CPU）；③ 相机被其他节点抢 CPU | 先修 5V；把自动升级窗口挪到不用车时（`systemctl list-timers apt-daily*`）；用 `ros2 topic hz /camera/color/image_raw` 对比图传 fps 定位是源还是编码 |
 | 网页 200 但还是旧界面 | 没 build/restart，或浏览器缓存 | 重新 build + restart，浏览器 Ctrl-F5 |
 | 服务反复重启 | 配置 YAML 写错/端口被占 | `journalctl -u edge_server -n 100` |
 | 日志时间比北京时间慢 8 小时 | Pi 时区是 UTC | `sudo timedatectl set-timezone Asia/Shanghai`（可选） |
