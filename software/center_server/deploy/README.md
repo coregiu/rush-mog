@@ -224,7 +224,7 @@ docker compose -f deploy/docker-compose.yml logs -f center
 
 ```bash
 curl -s http://127.0.0.1:8000/healthz          # 进程存活（Docker healthcheck 用它）
-curl -s http://127.0.0.1:8000/v1/ready         # 模型就绪；preload 或首次推理后 200
+curl -s http://127.0.0.1:8000/v1/ready         # 模型就绪；启动后后台自动 warmup，约 1–2 分钟变 200
 curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool | head -30
 curl -s http://127.0.0.1:8000/v1/handshake | python3 -m json.tool
 curl -s http://192.168.3.26/api/center | python3 -m json.tool   # Edge 侧应出现 CENTER
@@ -262,8 +262,9 @@ curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool | grep -E 'device
 
 ## 5. 发布清单（上线前逐项确认）
 
-1. **模型**：`config.yaml` 的 `model.path` 指向真实权重，`--warmup` 或
-   `preload: true` 能成功；`/v1/ready` 返回 200。
+1. **模型**：`config.yaml` 的 `model.path` 指向真实权重；默认
+   `warmup_on_start: true` 会在启动后自动预热（日志 `auto warmup done`），
+   `/v1/ready` 返回 200；也可用 `--warmup` 或 `preload: true` 同步加载。
 2. **动作空间**：已在本车数据上微调，`action.mode=base_twist` 时
    `max_linear_x/y`、`max_angular_z` 与底盘能力匹配（不是 base checkpoint 直用）。
 3. **握手**：`handshake.enabled=true`、`edge_url` 可达，

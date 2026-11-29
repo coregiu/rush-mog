@@ -146,8 +146,13 @@ python -m center_server --config config.yaml --warmup
 python -m center_server --config config.yaml --check
 ```
 
-启动日志会打印监听地址和 `/v1/health`。模型是**懒加载**的：默认第一次
-`/v1/infer` 才加载；`model.preload: true` 或 `--warmup` 可提前加载。
+启动日志会打印监听地址和 `/v1/health`。模型默认**懒加载**，但为了避免
+Center 一直显示 `degraded`，服务在 HTTP 绑定后会后台自动调用一次
+`/v1/warmup`（`model.warmup_on_start: true`，默认开启；失败重试 3 次、
+间隔 15s，不阻塞端口和握手）。加载完成后 `/v1/ready` 变 200，`/v1/health`
+从 `degraded` 变 `ok`，日志里有 `auto warmup scheduled/done`。
+`model.preload: true` 是同步加载（启动更慢）；`warmup_on_start: false`
+恢复纯懒加载（第一次 `/v1/infer` 才加载）。
 
 ### 3.5 Docker 镜像（推荐复现）
 
@@ -785,7 +790,8 @@ curl -s http://192.168.3.26/api/center | python3 -m json.tool
 5. 模型就绪后执行一次真实推理：
 
 ```bash
-# 预热：首次会下载 HuggingFaceTB/SmolVLM2-500M-Video-Instruct 基座（约 2GB），
+# 服务启动后会自动后台 warmup；这里手动再调一次可用于排障/立即确认。
+# 首次会下载 HuggingFaceTB/SmolVLM2-500M-Video-Instruct 基座（约 2GB），
 # 可能数分钟；之后从 HF_HOME 缓存加载
 curl -s -X POST http://192.168.3.25:8000/v1/warmup | python3 -m json.tool
 

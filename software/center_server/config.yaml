@@ -40,6 +40,7 @@ model:
   require_processors: true        # SmolVLA 需要 LeRobot 预处理器做图像/语言/归一化
   apply_postprocessor: true       # 若动作被重复反归一化，可关闭以排查
   preload: false                  # true：启动即加载模型（占显存，但首请求更快）
+  warmup_on_start: true           # 启动后台自动预热一次（不阻塞端口；失败重试 3 次）
   reload_interval_sec: 10.0       # 加载失败后的重试间隔
 
   # 模型 checkpoint 的相机键。加载后会被 checkpoint config 覆盖。

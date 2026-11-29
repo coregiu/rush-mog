@@ -287,6 +287,71 @@ def _resolve_config_path(explicit: str | None) -> str | None:
     return None
 
 
+def _auto_warmup_enabled(cfg: dict) -> bool:
+    """stub 后端无需预热；其余按 model.warmup_on_start（默认 true）。"""
+    model = cfg.get("model") or {}
+    if str(model.get("backend", "")).lower() == "stub":
+        return False
+    return bool(model.get("warmup_on_start", True))
+
+
+def _start_auto_warmup(
+    service: InferenceService,
+    cfg: dict,
+    *,
+    attempts: int = 3,
+    retry_delay: float = 15.0,
+) -> threading.Thread | None:
+    """HTTP 绑定后后台预热一次，避免懒加载期间一直显示 degraded。
+
+    预热失败不退出进程：日志记录 + 重试，后续 /v1/infer 仍会再尝试加载。
+    ``__main__`` 里在 announcer.start() 之后调用，因此首帧握手可能先报
+    degraded，模型加载完成后的下一次 heartbeat 会自动变 ok。
+    """
+    if not _auto_warmup_enabled(cfg):
+        return None
+    model = cfg.get("model") or {}
+    total = max(1, int(attempts))
+
+    def _run() -> None:
+        for attempt in range(1, total + 1):
+            started = time.perf_counter()
+            try:
+                service.warmup()
+            except ApiError as exc:
+                LOGGER.error(
+                    "auto warmup %d/%d failed: %s", attempt, total, exc.message
+                )
+            except Exception:  # noqa: BLE001
+                LOGGER.exception("auto warmup %d/%d crashed", attempt, total)
+            else:
+                elapsed = (time.perf_counter() - started) * 1000.0
+                status = service.status().get("model") or {}
+                LOGGER.info(
+                    "auto warmup done in %.0f ms (backend=%s, device=%s, dtype=%s)",
+                    elapsed,
+                    model.get("backend"),
+                    status.get("device"),
+                    status.get("dtype"),
+                )
+                return
+            if attempt < total:
+                time.sleep(max(0.0, float(retry_delay)))
+
+    thread = threading.Thread(
+        target=_run,
+        name="center-auto-warmup",
+        daemon=True,
+    )
+    thread.start()
+    LOGGER.info(
+        "auto warmup scheduled (backend=%s, attempts=%d)",
+        model.get("backend"),
+        total,
+    )
+    return thread
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
 
@@ -375,6 +440,12 @@ def main(argv: list[str] | None = None) -> int:
     LOGGER.info("health: http://%s:%s/v1/health", host, port)
     # HTTP 已绑定成功后再握手：Edge 记录的地址一定是可连接的。
     announcer.start()
+    # 端口已可服务，后台加载模型；不阻塞 serve_forever，也不影响首次握手。
+    # preload/--warmup 已经加载过（stub 也天然 ready）时不重复预热。
+    if service.ready():
+        LOGGER.info("model already ready; skip auto warmup")
+    else:
+        _start_auto_warmup(service, cfg)
     try:
         httpd.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
