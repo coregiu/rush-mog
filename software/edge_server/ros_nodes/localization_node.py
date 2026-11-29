@@ -1,6 +1,6 @@
 """localization_node：定位健康度、地图坐标系位姿与初始位姿服务。
 
-定位融合本身由 robot_localization（EKF：ICM-20948 + 轮式里程计）和 AMCL
+定位融合本身由 robot_localization（EKF：ICM-45686 + 轮式里程计）和 AMCL
 （激光 + 地图）完成。本节点负责：
 
 - 消费 /imu/data、/odom、/amcl_pose、TF(map->base_link)；
@@ -8,7 +8,7 @@
 - 发布 /center/localization_status，导航节点据此门控 map 系目标；
 - 提供 /center/set_initial_pose，转发到 AMCL 的 /initialpose。
 
-ICM-20948 的磁力计只在“可信”时参与航向校正；电机电流/电池磁场会让磁航向
+ICM-45686 的磁力计只在“可信”时参与航向校正；电机电流/电池磁场会让磁航向
 漂移，因此默认不用磁力计硬切航向，只做慢速互补。
 """
 

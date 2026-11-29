@@ -1,5 +1,5 @@
 # ============================================================================
-# Rush-MoG 实车配置（树莓派/Orin + STM32 + LD19/LD06 + ICM-20948）
+# Rush-MoG 实车配置（树莓派/Orin + STM32 + LD19/LD06 + ICM-45686）
 # 用法：
 #   ros2 launch edge_server edge_server.launch.py \
 #       config_file:=<install>/share/edge_server/config/robot.yaml \
@@ -199,7 +199,7 @@ edge_server:
     ros_params_url: "http://127.0.0.1:8090/ros/params"
     state_file: "~/.config/rush-mog/edge_params.json"
 
-  # ---------------------------------------------------------------- ICM-20948
+  # ---------------------------------------------------------------- ICM-45686
   # 方案 A（推荐）：IMU 接树莓派 I2C，enabled: true，启动 start_imu:=true
   # 方案 B：IMU 接 STM32，由旧 base_bridge 转发 /imu/data，enabled: false
   imu:

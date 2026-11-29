@@ -1,4 +1,4 @@
-"""robot_localization EKF：轮式 /odom + ICM-20948 /imu/data -> odom->base_link。
+"""robot_localization EKF：轮式 /odom + ICM-45686 /imu/data -> odom->base_link。
 
 注意：启动 EKF 前把 edge_server 的 base.publish_tf 设为 false，避免两个节点
 同时发布 odom->base_link。用法：

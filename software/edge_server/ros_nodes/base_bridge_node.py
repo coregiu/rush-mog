@@ -2,7 +2,7 @@
 
 - 订阅 /cmd_vel（velocity_mux 的最终输出），按 base_protocol 二进制帧下发；
 - 读取 STM32 回传的编码器/电池遥测，发布 /odom、/joint_states、/battery_state；
-- 读取 STM32 回传的 ICM-20948 数据，发布 /imu/data；
+- 读取 STM32 回传的 ICM-45686 数据，发布 /imu/data；
 - 0.5s 未收到新速度命令自动回零，急停时置 FLAG_ESTOP；
 - 串口断开后每 2s 重连，不阻塞 ROS 回调。
 """

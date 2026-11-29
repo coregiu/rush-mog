@@ -1,107 +1,316 @@
-# Rush Mog
+<p align="center">
+  <img src="images/rush-mog.png" alt="RUSH-MOG 智能万向轮小车" width="760">
+</p>
 
-[English Version](README.md)
+<h1 align="center">RUSH-MOG</h1>
 
-![](images/rush-mog.png)
+<p align="center"><strong>一台听得懂、看得见、会找目标的 VLA 万向轮小车</strong></p>
+<p align="center">Raspberry Pi 4B · ROS 2 Humble · SmolVLA · 4WD Mecanum · Digital Twin</p>
 
+<p align="center">
+  <img alt="ROS 2 Humble" src="https://img.shields.io/badge/ROS%202-Humble-22314E">
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3776AB">
+  <img alt="SmolVLA" src="https://img.shields.io/badge/VLA-SmolVLA-7C3AED">
+  <img alt="License Apache-2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue">
+</p>
 
-Rush Mog是一款致敬Unimog的VLA控制的智能万向轮小车。基于树莓派 + 深度相机 + stm32f103 + L298N + IMU传感器 + 激光雷达 + 机械臂 + VLA推理，实现支持手机WIFI的PS2模拟器、语音控制和VLA智能控制三种模式，并支持机械臂操作的智能小车。同时提供动作编程，可自定义组合效果的动作指令。
+<p align="center">中文 | <a href="README.md">English</a></p>
 
-## 功能说明
-#### （1）手机模拟PS2控制小车行驶
-可通过手机模拟PS2控制小车前进、后退、左转、右转、向左横向行驶，向右横向行驶，向左前、右前、左后、右后方向行驶。
+RUSH-MOG 是一台致敬 Unimog 的开源智能万向轮小车。它不是“遥控车加一块屏幕”，而是把
+**车端 Edge、ROS 2 自主导航、SmolVLA 推理中心、数字孪生控制台** 串成一条完整链路：
+手机可以开，语音可以找，地图可以建，状态可以看，策略可以换。
 
-#### （2）摄像头监控及自动识别物体
-通过车载摄像头监控和自动识别、分类物体。并将画面实时在手机模拟的PS2控制器上查看。
+无论你是想做一台能听指令的移动机器人，还是研究 VLA / 具身智能的工程平台，
+RUSH-MOG 都提供了一套可拆、可换、可扩展的参考实现：4WD 麦克纳姆轮底盘、
+STM32 实时控制、树莓派 Edge Server、ROS 2 SLAM/导航、远程 VLA 推理，以及一块
+能把整车状态实时摊开的 dashboard。
 
-#### （3）SLAM建图、自主导航与自动寻找目标
-通过 2D 激光 + 轮式编码器 + ICM-20948 建立占据栅格地图，使用 AMCL/EKF 定位；通过 Nav2 或内置直航导航到目标点；通过相机检测 + 激光测距 + 前沿探索搜索目标物体，返回目标位姿并保持设定距离接近。支持地图保存/加载、建图任务、探索任务和目标搜索任务。支持语音发起“找拖鞋”：网页/HTTP 文本进入场景编排层，调用搜索能力自主探索、确认、接近，找到后通过 TTS 播报“找到拖鞋了”，说“别找了”可取消。分层设计见 [edge_server 设计文档](software/edge_server/docs/DESIGN.md)。
+> **VLA-ready，而不是“假装会开车”**：推理中心、HTTP 契约、动作映射和降级链路都已打通；
+> 要让它真正理解本车，请用本车演示数据微调 SmolVLA，并把动作空间对齐到 `[vx, vy, wz]`。
 
-#### （4）搬运物体
-使用VLA模型控制车体移动，可以根据目标物体进行搜索、锁定，并对移动目标物体进行跟踪。使用机械臂对物体进行夹起、转移、放下到指定范围区域等动作，实现物体搬运。搬运路径可规划也可自动学习。
+---
 
-#### （5）数字孪生监控与配置
-访问 `http://${edge_server}/dashboard.html`（或点击手柄页的 **RUSH-MOG TWIN**），查看以车辆数字孪生为中心的 EDGE / ROS / CENTER 模块状态、设备健康（摄像头、雷达、IMU、麦克风、音箱、机械臂、底盘、电池）和运行时参数修改。ROS 2 与 CENTER 自动向 `${edge_server}` 上报；页面只访问树莓派 Edge Server，由同机代理模块接口。
+## 为什么是 RUSH-MOG
 
+- **三种控制，一台车**：手机 PS2 手柄、语音/文本指令、VLA 自主策略。手动模式不依赖
+  Center，也不依赖 ROS 节点，网页打开就能开。
+- **Edge 原生**：网页、MJPEG 图传、底盘串口、ROS 2 节点、健康监控都跑在树莓派上；
+  没有云端也能完成建图、导航和状态监控。
+- **Center / Edge 解耦**：SmolVLA 推理可以跑在局域网 GPU 主机或 Docker 里；Center
+  启动后自动握手，机载 `vla_inference_node` 自动发现，失败自动回退规则桩。
+- **数字孪生不是装饰**：20Hz 底盘遥测、轮速/车速/里程、模块健康、参数在线修改，
+  都在 `dashboard.html` 里实时呈现。
+- **全栈开源**：硬件 BOM/装配、STM32 固件、ROS 2 包、Center 推理服务、
+  Windows / Linux Docker 部署文档，全部在仓库里。
+- **安全边界清晰**：VLA 只输出高层动作，必须经过 `velocity_mux`、`safety_manager`、
+  速度看门狗；急停和底盘闭环始终留在车上。
 
-## 设计说明
-#### 总体系统架构
-![](images/system-arch.png)
+---
 
-**核心模块：**
-| 模块 | 位置 | 功能 |
-| --- | --- | --- |
-| **Edge Server** | 车载模块 | 基于 树莓派 4B：提供上位机网页、模拟 PS2/语音控制、BodyControl 串口桥、相机 MJPEG、整车配置与状态监控，以及 ROS2 SLAM/导航/搜索。ROS 未启动时仍可用网页手动控制小车。 附带模块有： 深度相机、激光雷达、NewMine / HONOR AM510 音箱/麦克风一体（默认 NewMine）。|
-| **BodyControl** | 车载模块 | 基于 STM32F103C8T6，连接 L298N 驱动小车 JGB37-520 电机，并连接电机编码器实现 EKF 位姿估计。 |
-| **Union Power Supply** | 车载模块 | 提供 12V / 5V / 3.3V 稳定电压源；纯硬件，无软件模块。 |
-| **Center Server** | 中心服务器模块 | 提供 VLA 推理能力，为整车提供高层决策推理算力。 |
-| **Terminal** | 用户使用终端 | 可以是手机、PAD 或 PC 机；通过浏览器打开 Edge Server 提供的上位机页面进行操作。 |
-| **ArmBot** | 机械臂 | 搬运操作。 |
+## 一眼看懂
 
+| 你想要 | RUSH-MOG 怎么给 |
+|---|---|
+| **立刻上手** | 手机连上 Wi-Fi，浏览器打开就是 PS2 手柄；八方向、旋转、实时图传 |
+| **看见世界** | Astra Pro 深度相机 + MJPEG 图传 + 颜色/YOLO 目标检测 + 激光测距 |
+| **自己走** | 2D 激光 + 轮式编码器 + ICM-45686 → SLAM / AMCL / EKF / Nav2 |
+| **听指令找东西** | 语音或文本 → 场景编排 → 自主探索/确认/接近 → TTS 播报结果 |
+| **看懂整车** | 数字孪生 dashboard：底盘、传感器、模块、健康、参数一屏掌握 |
+| **换大脑** | SmolVLA HTTP 推理中心，机载自动发现；CPU/stub 可先联调，GPU 再上真实模型 |
 
-**模块上下文及API：**
-| 接口 | 协议 | 客户端 | 服务端 | 功能 |
-| --- | --- | --- | --- | --- |
-| **上位机接口** | http | Terminal | Edge Server | 模拟 PS2 手柄操作小车、获取速度与里程状态；整车配置、状态监控。小车对外统一控制入口。 |
-| **车辆控制接口** | uart | Edge Server | BodyControl | 小车运动命令执行；小车速度、里程状态获取。 |
-| **Center Server 接口** | http | Edge Server / ROS | Center Server | 提供 VLA 推理执行。 |
+---
 
-> ROS 2 与 Edge Server 同机运行；ROS 健康网关 `:8090` 由 Edge Server 代理给 dashboard。设备健康契约见 [HEALTHCHECK.md](software/edge_server/docs/HEALTHCHECK.md)。
+## 核心能力
 
-#### 硬件架构设计
-- DIY小车，使用97mm万向轮加JGB37-520电机（带霍尔编码器），L298N驱动板(四驱的，或者用两个两驱的)。导航目标建议换四路独立 PWM 驱动（TB6612/DRV8871/BTS7960）。
-- 车体控制使用STM32F103C8T6单板；增加编码器/PWM 余量建议升级 F103RCT6/F411。
-- Wi-Fi AP 与图传由树莓派 Edge Server 承担（hostapd + ROS 相机）。
-- SLAM/导航使用 2D 激光雷达（LD19/LD06 或 RPLIDAR A1）+ ICM-20948 九轴 IMU，接机载 Linux 计算平台（IMU 也可接 STM32）。
-- 车上必须有树莓派 4B/5 或 Jetson Orin Nano 才能跑 ROS2/slam_toolbox/Nav2。
+### 🕹️ 手机就是手柄
 
-![](hardware/integrate_archetecture.png)
+打开 Edge Server 的网页，手机立刻变成一台 PS2 手柄：前进、后退、左转、右转、
+左右横移、斜向移动，全部通过网页操作；相机画面实时显示在手柄页上。
 
-详细参照：[硬件设计说明](hardware/README.md)、[SLAM/导航硬件方案](hardware/SLAM_NAV.md)
+<p align="center">
+  <img src="software/edge_server/ps2.png" alt="手机 PS2 手柄页面" width="620">
+</p>
 
-#### 软件架构设计
-- 软件分车体控制子系统和中心推理/导航子系统。
-- 车体控制子系统，由STM32单板承载，驱动小车电机、机械臂、外放，接机载计算机/桥接命令进行执行。
-- 机载 Linux 子系统运行 ROS2 驱动、`edge_server_node`（网页/API/底盘串口）、ICM-20948、EKF、slam_toolbox、Nav2、目标检测和目标搜索。
-- `software/edge_server` 的 ROS 包 `edge_server` 提供 SLAM 地图管理、定位健康度门控、自主导航、目标检测/搜索/接近、速度仲裁，并与 Pi Edge Server（80 网页/API、8080 MJPEG、STM32 ASCII 串口）同机运行。详见 [ROS 包设计](software/edge_server/docs/design/DESIGN.md)。
-- `health_monitor_node` 通过 HTTP（`:8090/ros/health`）向同机 Edge Server/dashboard 提供 ROS 节点与全部设备健康，同时保留 ROS 话题/服务；见 [健康检查契约](software/edge_server/docs/HEALTHCHECK.md)。
-- 独立部署的 [Center Server SmolVLA 推理服务](software/center_server/README.md) 通过 HTTP 为 ROS 提供 VLA 推理；设计与接口见 [Center Server 设计与 API](software/center_server/README.md)。
+- 无需安装 App，浏览器即用；
+- 网页/摇杆/ROS `/cmd_vel` 共用同一个 STM32 串口出口；
+- ROS 未启动时，手动驾驶依然可用。
 
-![](software/architechture.png)
+### 🗺️ 建图、定位、自主导航
 
-详细参照：[软件设计说明和代码](software/README.md)
+RUSH-MOG 用 **2D 激光雷达 + 轮式编码器 + ICM-45686 六轴 IMU** 建立占据栅格地图，
+用 AMCL/EKF 做定位，用 Nav2 或内置直航控制器到达目标点。
 
-## Docker 部署 Center Server
+- 支持建图任务、地图保存/加载、探索任务；
+- 支持目标点导航、定位健康度门控、停滞检测和超时保护；
+- 所有速度源统一经过 `velocity_mux` 仲裁，安全层永远有最终否决权。
 
-Center Server（SmolVLA 推理）已提供 Dockerfile 与 Compose，分两种镜像：
+### 🎯 说一句“找拖鞋”
 
-- **CPU/stub**（约 320 MB，不装 torch）：验证 HTTP/握手/`/v1/infer` 协议；
-- **GPU**（torch + lerobot，约 17 GB 未压缩）：加载真实 SmolVLA，`/v1/ready` 返回 200。
+语音不是噱头，而是一条完整的场景链路：
 
-模型权重不打进镜像，运行时把仓库根目录 `models/` 挂到 `/models:ro`。
-
-```bash
-cd software/center_server
-
-# 1) 一分钟冒烟（无需 GPU/模型）
-docker compose -f deploy/docker-compose.stub.yml up -d --build
-curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool | head -20
-
-# 2) GPU 生产镜像（先装 NVIDIA Container Toolkit）
-cp deploy/.env.example deploy/.env    # 改 EDGE_URL / CENTER_DEVICE
-docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.gpu.yml up -d --build
-
-# 3) 验证
-curl -s http://127.0.0.1:8000/v1/ready
-curl -s http://192.168.3.26/api/center | python3 -m json.tool   # Edge 侧应出现 CENTER
+```text
+手机语音 / HTTP 文本
+  → 场景编排层（找什么、去哪找、找不到怎么办）
+  → 前沿探索 + 目标检测 + 激光测距
+  → 确认目标、接近到设定距离
+  → TTS 播报“找到拖鞋了”
 ```
 
-完整参数、离线 `docker save/load`、GPU/显存、故障排查见
-[Center Server 部署与运维手册](software/center_server/deploy/DEPLOY.md)。
+说“别找了”可以取消；找不到会继续探索或安全退出。语音识别由手机浏览器完成
+（Web Speech API），树莓派只接收文本，避免电机噪声影响识别。
 
-## 手柄使用办法
-![](software/edge_server/ps2.png)
+### 🧠 VLA 推理中心
 
-启动小车后，使用手机连接RUSH-MOG WIFI。连接成功后打开手机浏览器，输入${edge_server}，打开PS2手柄页面，操控小车。
+Center Server 是一个独立的 SmolVLA HTTP 推理服务：
 
+- 输入语言指令 + 多路图像 + 本体状态；
+- 输出动作块、第一步 `base_cmd` / `arm_cmd` 和动作映射结果；
+- Center 启动后自动向 Edge 握手，机载节点通过 `/api/center` 自动发现；
+- 推理失败/超时，机载自动回退规则桩或停车，不会“拿着旧动作继续跑”。
 
+> 默认的 `lerobot/smolvla_base` 是通用 checkpoint，适合验证推理链路和接口；
+> 真正控制本车需要在本车数据上微调，并把动作空间与 `action.mode` 对齐。
+> 详见 [Center Server 设计与 API](software/center_server/README.md)。
+
+### 📊 数字孪生监控
+
+`/dashboard.html` 不是静态仪表盘，而是一块整车级控制台：
+
+- 以车辆数字孪生为中心的 EDGE / ROS / CENTER 模块状态；
+- 摄像头、雷达、IMU、麦克风、音箱、机械臂、底盘、电池健康；
+- 20Hz 底盘遥测：轮速、车速、里程、电机转向；
+- 雷达地图、MJPEG 视频、运行事件、场景指令；
+- 模块参数在线修改，部分参数即时生效。
+
+### 🦾 机械臂与搬运（路线图）
+
+底盘已经预留 PCA9685 机械臂控制和 `/arm/trajectory` 接口，
+VLA 侧也保留了 `arm_cmd` 与多关节动作空间。抓取/放置的 IK、轨迹规划和
+VLA 搬运策略仍在持续完善中——这是 RUSH-MOG 下一阶段最值得期待的部分。
+
+---
+
+## 系统架构
+
+<p align="center">
+  <img src="images/system-arch.png" alt="RUSH-MOG 系统架构" width="860">
+</p>
+
+```text
+手机 / PC 浏览器
+      │ HTTP
+      ▼
+┌───────────────────────┐        HTTP/JSON        ┌───────────────────────┐
+│ Edge Server（树莓派）  │ ◄─────────────────────► │ Center Server（GPU）   │
+│ 网页 / MJPEG / 串口    │   /v1/infer · 握手      │ SmolVLA + 动作映射     │
+│ ROS 2 / SLAM / Nav2   │                         │ /v1/health · /v1/model │
+└──────────┬────────────┘                         └───────────────────────┘
+           │ UART
+           ▼
+┌───────────────────────┐
+│ STM32 + L298N + 底盘   │
+│ 电机 / 编码器 / 机械臂  │
+└───────────────────────┘
+```
+
+- **终端**只访问 Edge Server，不直接连 Center；
+- **Edge** 负责实时控制、感知、导航和网页；
+- **Center** 负责重推理，可独立部署、独立升级；
+- 两侧通过 HTTP 解耦，Center 掉线不影响手动驾驶和底盘安全。
+
+---
+
+## 硬件栈
+
+| 模块 | 选型 | 作用 |
+|---|---|---|
+| 机载计算 | Raspberry Pi 4B / Pi 5 / Jetson Orin Nano | Edge Server、ROS 2、SLAM/导航 |
+| 实时控制 | STM32F103C8T6 | 电机 PWM、编码器、悬崖传感器、串口协议 |
+| 底盘 | 4× JGB37-520 + 125mm 麦克纳姆轮 + L298N | 四驱全向运动 |
+| 感知 | Astra Pro RGB-D、D6/LD19 2D 激光、ICM-45686 | 图像、深度、扫描、姿态 |
+| 交互 | 手机浏览器、NewMine / HONOR AM510 蓝牙音箱/麦克风 | 手柄、图传、语音播报与录音 |
+| 机械臂 | PCA9685 + 多关节机械臂 | 抓取/搬运扩展 |
+| 电源 | 12V / 5V / 3.3V 电源及转换板 | 整车供电 |
+
+<p align="center">
+  <img src="hardware/integrate_archetecture.png" alt="RUSH-MOG 硬件集成" width="860">
+</p>
+
+目标架构、BOM、PCB、装配、电源/安全、接线和标定建议见
+[硬件架构与 SLAM/导航方案](hardware/README.md)。
+
+---
+
+## 软件栈
+
+| 层 | 技术 / 模块 | 说明 |
+|---|---|---|
+| 车端 Edge | Python 标准库 HTTP、MJPEG、SSE、STM32 串口桥 | 网页/API、图传、底盘遥测、健康代理 |
+| ROS 2 | Humble、slam_toolbox、Nav2、EKF、custom_msgs | 建图、定位、导航、目标搜索、速度仲裁 |
+| 健康监控 | `health_monitor_node`、`:8090/ros/health` | ROS 节点 + 设备健康统一快照 |
+| 推理中心 | SmolVLA、LeRobot、HTTP/JSON | 多模态动作块推理，自动握手/发现 |
+| Web UI | 原生 HTML/CSS/JS | PS2 手柄、数字孪生 dashboard |
+| 部署 | Windows 计划任务、Linux systemd、Docker Compose | 现场部署、离线镜像、GPU/CPU 两种形态 |
+
+<p align="center">
+  <img src="software/architechture.png" alt="RUSH-MOG 软件架构" width="860">
+</p>
+
+---
+
+## 快速开始
+
+**1. 准备硬件**：按 [硬件设计说明](hardware/README.md) 组装底盘、传感器和电源，
+刷入 [STM32 固件](software/body_control/README.md)。
+
+**2. 启动 Edge（树莓派）**：
+
+```bash
+# ROS 2 Humble 工作区，具体参数见 edge_server/README.md
+ros2 launch edge_server robot_bringup.launch.py
+```
+
+**3. 打开网页**：
+
+```text
+http://<edge-ip>/                 # 手机 PS2 手柄
+http://<edge-ip>/dashboard.html   # 数字孪生 dashboard
+```
+
+**4. 可选：启动 VLA 推理中心**（Windows 计划任务 / Linux Docker 均可）：
+
+```text
+软件中心部署与运维：software/center_server/deploy/DEPLOY.md
+```
+
+> 没有 Center 也能手动驾驶、建图和导航；VLA 是增强项，不是安全链路的一部分。
+> 模型、GPU 显存、Windows/Docker 部署和排障，全部收在
+> [Center Server 部署与运维手册](software/center_server/deploy/DEPLOY.md)。
+
+---
+
+## 仓库地图
+
+| 目录 | 内容 |
+|---|---|
+| [`software/body_control`](software/body_control) | STM32 固件：电机、编码器、机械臂、串口协议 |
+| [`software/edge_server`](software/edge_server) | 树莓派 Edge Server + ROS 2：网页、图传、SLAM/导航/搜索 |
+| [`software/center_server`](software/center_server) | SmolVLA HTTP 推理中心 |
+| [`software/custom_msgs`](software/custom_msgs) | ROS 2 自定义消息/服务/Action |
+| [`hardware`](hardware) | 目标架构、BOM、PCB、装配、接线、电源/安全 |
+| [`models`](models) | 模型权重目录（权重不随仓库分发） |
+| [`images`](images) | 项目图片与架构图 |
+
+---
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [硬件架构与 SLAM/导航方案](hardware/README.md) | 目标架构、BOM、PCB、装配、接线、电源/安全、标定 |
+| [软件架构说明](software/README.md) | 各子系统与代码地图 |
+| [Edge Server / ROS 2](software/edge_server/README.md) | 网页、图传、SLAM、导航、目标搜索、健康检查 |
+| [Edge 设计文档](software/edge_server/docs/DESIGN.md) | 分层架构、接口、话题/服务 |
+| [Center Server 设计与 API](software/center_server/README.md) | SmolVLA 推理、HTTP 契约、动作映射、配置 |
+| [Center 部署与运维](software/center_server/deploy/DEPLOY.md) | Windows / Linux Docker、GPU、日志、升级回滚 |
+| [ROS 健康检查契约](software/edge_server/docs/HEALTHCHECK.md) | 设备健康字段与状态语义 |
+| [OpenAPI](software/api.yaml) | Edge / Center / Body Control HTTP 接口归档 |
+
+---
+
+## 项目状态与路线图
+
+**✅ 已落地**
+
+- 手机 PS2 网页手柄、MJPEG 图传、数字孪生 dashboard；
+- STM32 串口桥、编码器遥测、里程计、速度仲裁、急停/看门狗；
+- ROS 2 建图、定位、Nav2/直航、目标检测与目标搜索；
+- 蓝牙音箱/麦克风、TTS 播报、健康监控；
+- SmolVLA Center Server、自动握手/发现、CPU/stub 与 GPU 部署；
+- Windows 计划任务、Linux Docker/Compose、离线镜像。
+
+**🚧 进行中**
+
+- 用本车数据微调 SmolVLA，让动作空间真正对齐底盘；
+- 机械臂 IK、抓取/放置轨迹与 VLA 搬运策略；
+- 多机器人/多会话隔离、异步推理队列；
+- 实车 Wi-Fi、相机断流、GPU 降频等压力测试。
+
+**⚠️ 注意**
+
+- 通用 `lerobot/smolvla_base` 只用于链路验证，不能直接当本车策略；
+- 4GB 显存可以跑 float16 推理，但余量很小，不要再叠加其他 GPU 任务；
+- VLA 输出必须经过车端安全链路，不能绕过 `safety_manager` 和硬件急停。
+
+---
+
+## 安全边界
+
+RUSH-MOG 把“会思考”和“能安全停车”分开：
+
+- **Center 只做推理**：输出动作块/速度建议，不直接控制 STM32；
+- **Edge 做仲裁**：`velocity_mux` 统一多源速度，`safety_manager` 拥有最高优先级；
+- **STM32 做兜底**：串口超时、急停、看门狗都会让底盘回零；
+- **硬件急停** 永远独立于软件，是最后一道物理防线。
+
+---
+
+## 参与贡献
+
+欢迎提交 Issue、PR、硬件改装、部署踩坑记录和新场景。
+无论是让小车多认识一个物体，还是把 VLA 策略迁移到新底盘，都是 RUSH-MOG 想看到的方向。
+
+如果这个项目对你有启发，欢迎点一个 ⭐ Star，让更多人看到这台小车。
+
+---
+
+## 许可证
+
+[Apache License 2.0](LICENSE)
+
+---
+
+## 致谢
+
+感谢 LeRobot / SmolVLA、ROS 2、Nav2、slam_toolbox、Raspberry Pi 社区，
+以及所有在具身智能和开源硬件路上分享经验的人。

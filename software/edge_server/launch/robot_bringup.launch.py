@@ -1,4 +1,4 @@
-"""实车 bringup：树莓派 Edge Server（网页/底盘） + edge_server + 可选 ICM-20948。
+"""实车 bringup：树莓派 Edge Server（网页/底盘） + edge_server + 可选 ICM-45686。
 
 默认由 `edge_server_node` 直连 STM32 USART3（115200 ASCII 协议），同时提供
 80 端口网页/API 和 8080 MJPEG；`/cmd_vel` 与网页手动控制共用同一个串口出口。
@@ -77,7 +77,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "start_imu",
                 default_value="true",
-                description="true if ICM-20948 is wired to the companion computer I2C",
+                description="true if ICM-45686 is wired to the companion computer I2C",
             ),
             DeclareLaunchArgument(
                 "start_lidar",

@@ -1,4 +1,4 @@
-"""只启动 ICM-20948 IMU 驱动，便于 I2C 接线/地址排查。"""
+"""只启动 ICM-45686 IMU 驱动，便于 I2C 接线/地址排查。"""
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument

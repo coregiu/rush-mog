@@ -455,7 +455,7 @@ def test_crc_and_protocol_roundtrip():
     assert flags & proto.FLAG_ESTOP
 
 
-# --------------------------------------------------------------- ICM-20948
+# --------------------------------------------------------------- ICM-45686
 class FakeBus:
     def __init__(self):
         self.registers = {}

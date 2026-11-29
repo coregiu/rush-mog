@@ -1,4 +1,4 @@
-"""imu_node：树莓派 I2C 直连 ICM-20948，发布 sensor_msgs/Imu。
+"""imu_node：树莓派 I2C 直连 ICM-45686，发布 sensor_msgs/Imu。
 
 若 IMU 接在 STM32 上，请不要启动本节点，改用 base_bridge_node 解析串口 IMU 帧。
 节点启动时若 IMU 未接/未上电，会按 ``imu.retry_sec`` 周期重试初始化；接好后
@@ -90,7 +90,7 @@ class ImuNode(Node):
             if (now - self._last_init_log_at) > 10.0:
                 self._last_init_log_at = now
                 self.get_logger().warn(
-                    f"ICM-20948 not ready at I2C-{self.imu_cfg.get('i2c_bus', 1)} "
+                    f"ICM-45686 not ready at I2C-{self.imu_cfg.get('i2c_bus', 1)} "
                     f"{self.imu_cfg.get('address', '0x68')}: {exc}; retrying"
                 )
             return
@@ -110,7 +110,7 @@ class ImuNode(Node):
         except Exception as exc:  # noqa: BLE001
             self.error_count += 1
             if self.error_count % 20 == 1:
-                self.get_logger().warn(f"ICM-20948 read error: {exc}")
+                self.get_logger().warn(f"ICM-45686 read error: {exc}")
             self.driver.close()
             self.driver = None
             self._last_init_at = time.monotonic()

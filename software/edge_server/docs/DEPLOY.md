@@ -2,7 +2,7 @@
 
 > **文档说明**：本文是 Edge Server 的部署与运维唯一手册，覆盖装机、发布、启停、外设接入和排障。内容合并自原 `DEPLOY.md` 与 `OPERATIONS.md`（含其第 9 节“蓝牙手动连接”），并吸收了 `CODE_MAP.md` 中属于运维的“分层排查地图”和“最小验证命令”。设计与代码结构见设计文档，健康检查字段见健康检查契约，机械/电气分析见硬件文档。
 >
-> 相关文档：设计文档 [`DESIGN.md`](DESIGN.md) ｜ 健康检查契约 [`HEALTHCHECK.md`](HEALTHCHECK.md) ｜ 硬件分析 [`../../../hardware/SLAM_NAV.md`](../../../hardware/SLAM_NAV.md)
+> 相关文档：设计文档 [`DESIGN.md`](DESIGN.md) ｜ 健康检查契约 [`HEALTHCHECK.md`](HEALTHCHECK.md) ｜ 硬件架构 [`../../../hardware/README.md`](../../../hardware/README.md)
 >
 > **2026-11-21 更新（本次重新整理）**：§2 重写为「从空机器到开机自启」的 P0–P7 手动流程，新增 §2.0 目标机变量表、§2.5 配置裁剪清单、§2.6 单元全文与字段说明、§2.7 验收对照与打勾清单；部署 launch 版本化为 `launch/edge_server_deploy.launch.py`（随 `colcon build` 安装，不再手工复制）；systemd 单元版本化为 `software/tools/systemd/edge_server.service`；§7.5 补充单元残缺/端口权限/运行目录/linger 等新故障；实测环境为 x86_64 开发机（`eagle@172.31.4.88`），树莓派路径保持原样。
 >
@@ -130,7 +130,7 @@ edge_server_node + health_monitor_node
 | `$DEPLOY` | `/opt/edge_server` | `/opt/edge_server` | colcon 工作区 |
 | Web / MJPEG | `80` / `8080` | `80` / `8080` | 80 需要 `CAP_NET_BIND_SERVICE` |
 | 健康网关 | `127.0.0.1:8090` | `127.0.0.1:8090` | 仅本机可访问 |
-| 硬件 | STM32(UART3)、D6 雷达(UART4)、Astra Pro(USB)、ICM-20948(I2C1)、NewMine 音箱 | 无 | 决定 §2.5 的裁剪项 |
+| 硬件 | STM32(UART3)、D6 雷达(UART4)、Astra Pro(USB)、ICM-45686(I2C1)、NewMine 音箱 | 无 | 决定 §2.5 的裁剪项 |
 
 ```bash
 HOST=ubuntu@192.168.3.26      # 按上表改
@@ -295,7 +295,7 @@ sudo dmesg | grep fe201800             # 期望出现 ttyAMA2
 
 > udev 规则按 platform device（`fe201800.serial`）匹配，不要写死 `ttyAMA*` 编号——重新插拔后编号会变。
 
-**3) I2C —— ICM-20948**
+**3) I2C —— ICM-45686**
 
 ```bash
 sudo apt install -y i2c-tools python3-smbus2
@@ -1384,13 +1384,13 @@ Dashboard「悬崖传感器」卡片：左右均未触发为绿色 `CLEAR`；任
 
 > 先在桌面上确认左右都 `CLEAR`，再分别挡住/移到桌沿确认对应 `CLIFF`；触发期间固件只允许 STOP/BACK，这是安全策略，不是 Edge 软件限制。
 
-### 6.8 ICM-20948（Pi I2C1）
+### 6.8 ICM-45686（Pi I2C1）
 ```bash
 sudo apt install i2c-tools python3-smbus2
 ls -l /dev/i2c-1
 sudo i2cdetect -y 1        # 应看到 68（SA0 接地）或 69（SA0 接 3.3V）
 ```
-接线：ICM-20948 `VCC=3.3V`、`GND`、`SDA=GPIO2`、`SCL=GPIO3`；I2C 上拉 4.7k 到 3.3V。**不要接 5V 信号。** 配置（`robot.yaml` / `deploy.yaml`）：
+接线：ICM-45686 `VCC=3.3V`、`GND`、`SDA=GPIO2`、`SCL=GPIO3`；I2C 上拉 4.7k 到 3.3V。**不要接 5V 信号。** 配置（`robot.yaml` / `deploy.yaml`）：
 ```yaml
 imu:
   enabled: true
@@ -1412,7 +1412,7 @@ ros2 run tf2_ros tf2_echo base_link imu_link
 ```
 `imu_node` 启动失败不会退出，会按 `retry_sec` 重试，传感器接好后无需重启节点；想临时关闭用 `imu.enabled=false` 或 `start_imu:=false`。标定：静止采集陀螺零偏填 `imu.calibration.gyro_bias`；加速度计六面校准填 `accel_bias`；磁力计 8 字校准填 `mag_bias`/`mag_scale`，并设置 `mag_declination_rad`。磁场受电机干扰时 `imu_node` 只慢速融合，不会硬切航向。
 
-本机 I2C1 扫描为空（没有 0x68/0x69），说明 ICM-20948 还没接好或未上电；`imu_node` 已部署并每 2s 重试。接好后看：
+本机 I2C1 扫描为空（没有 0x68/0x69），说明 ICM-45686 还没接好或未上电；`imu_node` 已部署并每 2s 重试。接好后看：
 ```bash
 sudo i2cdetect -y 1
 ros2 topic hz /imu/data
@@ -1454,7 +1454,7 @@ ros2 service call /center/map_control custom_msgs/srv/MapControl \
   "{command: save, map_name: /tmp/rush_slam_test}"
 # 成功时应生成 /tmp/rush_slam_test.pgm + .yaml
 ```
-本机 `/scan` publisher 数量为 0、`/imu/data` 无数据，所以真实 SLAM 还不能跑；先按 §6.5/§6.8 接好 D6 和 ICM-20948。合成激光 + TF + slam_toolbox 已联调通过，`/map` 能生成并保存。
+本机 `/scan` publisher 数量为 0、`/imu/data` 无数据，所以真实 SLAM 还不能跑；先按 §6.5/§6.8 接好 D6 和 ICM-45686。合成激光 + TF + slam_toolbox 已联调通过，`/map` 能生成并保存。
 
 ## 7. 排障
 ### 7.1 zsh：`setup.bash` 报找不到 `setup.sh`

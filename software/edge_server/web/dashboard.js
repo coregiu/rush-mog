@@ -44,7 +44,7 @@ const HARDWARE_MODULES = [
   { id: 'stm32', name: 'STM 控制板', model: 'STM32F103C8T6', glyph: 'MCU' },
   { id: 'lidar', name: '激光雷达', model: 'D6 / LD19', glyph: 'LID' },
   { id: 'camera', name: '深度相机', model: 'Astra Pro · RGB-D', glyph: 'CAM' },
-  { id: 'imu', name: '陀螺仪', model: 'ICM-20948', glyph: 'IMU' },
+  { id: 'imu', name: '陀螺仪', model: 'ICM-45686', glyph: 'IMU' },
   { id: 'cliff', name: '悬崖传感器', model: 'TCRT5000 ×2', glyph: 'CLF' },
   { id: 'chassis', name: '电机驱动+编码器', model: 'JGB37-520 ×4 · L298N', glyph: 'CHS' },
   { id: 'power', name: '电源及转换板', model: '12V → 5V / 3.3V', glyph: 'PWR' },
