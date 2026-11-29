@@ -20,6 +20,8 @@ from typing import List, Optional, Sequence
 
 MAX_WHEEL_MM_S = 5000
 BODY_FRESH_SEC = 2.0
+# STM32 encoder_sensor.c: ENCODER_TELEMETRY_PERIOD_MS = 50
+BODY_TELEMETRY_HZ = 20.0
 RAW_MOTION_LEASE_SEC = 1.0
 MOTION_KEEPALIVE_MS = 200
 
@@ -71,7 +73,7 @@ class BodyTelemetry:
             "valid": valid,
             "stale": stale,
             "source": "stm32",
-            "rate_hz": 10,
+            "rate_hz": BODY_TELEMETRY_HZ,
             "seq": int(self.seq),
             "uptime_ms": int(self.uptime_ms),
             "age_ms": age_ms,

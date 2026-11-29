@@ -24,6 +24,7 @@ def test_parse_body_line_valid_and_to_dict():
     assert payload["valid"] is True
     assert payload["stale"] is False
     assert payload["age_ms"] == 500
+    assert payload["rate_hz"] == 20
     assert payload["wheel_mm_s"] == [100, -200, 300, -400]
 
 
