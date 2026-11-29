@@ -197,13 +197,13 @@ edge_server:
     odom_frame: "odom"
     base_frame: "base_link"
     imu_frame: "imu_link"
-    wheel_radius: 0.048
+    wheel_radius: 0.0625
     wheelbase_x: 0.20
     track_y: 0.18
     encoder_cpr: 1320.0
-    sign_fl: 1.0
+    sign_fl: -1.0                 # 左轮编码器镜像安装：raw 前进为负，入库时取反
     sign_fr: 1.0
-    sign_rl: 1.0
+    sign_rl: -1.0                 # 同上
     sign_rr: 1.0
     battery_full_v: 12.6
     battery_empty_v: 10.0

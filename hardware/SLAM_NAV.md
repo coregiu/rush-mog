@@ -400,9 +400,9 @@ JGB37-520 霍尔编码器：VCC、GND、A、B。
 
 ### 10.2 固件现状
 
-- 软件四倍频（EXTI 双沿），`ENCODER_CPR = 1320`，轮径 96 mm。
+- 软件四倍频（EXTI 双沿），`ENCODER_CPR = 1320`，轮径 **125 mm**（12.5 cm 轮）。
 - 50 ms 周期通过 USART3（**115200 8N1**，`BODY_UART_BAUD_RATE`）上报
-  `$B,<seq>,<uptime>,<fl>,<fr>,<rl>,<rr>,<dist>\n`，一帧约 4~5 ms。
+  `$B,<seq>,<uptime>,<fl>,<fr>,<rl>,<rr>,<dist>,<cliff_mask>\n`，一帧约 4~5 ms。
 - `edge_server` 解析后发布 `/odom`（20 Hz，`base.odom_rate_hz`）。
 
 ### 10.3 标定与验收
@@ -410,7 +410,7 @@ JGB37-520 霍尔编码器：VCC、GND、A、B。
 | 参数 | 标定方法 |
 |---|---|
 | `wheel_radius` | 卷尺量直径/2，或推 1 m 数编码器 |
-| `encoder_cpr` | 手动转一圈读计数（含减速比与 4 倍频） |
+| `encoder_cpr` | 手动转一圈读计数（含减速比与 4 倍频）；也可看 `distance_mm`：单轮正好一圈时 Δ≈`CPR×0.0744 mm`（1320→98 mm，3300→245 mm） |
 | `wheelbase_x` / `track_y` | 卷尺量；麦轮用 (L+W)/2 作旋转半径 |
 | `sign_*` | 单轮正转，确认计数方向 |
 

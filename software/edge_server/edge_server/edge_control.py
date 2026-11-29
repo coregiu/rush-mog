@@ -15,7 +15,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 
 MAX_WHEEL_MM_S = 5000
@@ -87,9 +87,15 @@ class BodyTelemetry:
 
 
 def parse_body_line(
-    line: str, now: Optional[float] = None
+    line: str,
+    now: Optional[float] = None,
+    signs: Sequence[float] = (1.0, 1.0, 1.0, 1.0),
 ) -> Optional[BodyTelemetry]:
-    """解析一行 ``$B,...`` 遥测；非法/越界行返回 None。"""
+    """解析一行 ``$B,...`` 遥测；非法/越界行返回 None。
+
+    ``signs`` 是 FL/FR/RL/RR 的编码器方向修正：左轮电机镜像安装时 raw 前进为
+    负，可在入库时统一乘 -1，dashboard/`/odom`/`/joint_states` 就都一致了。
+    """
     text = str(line or "").strip()
     if not text.startswith("$B,"):
         return None
@@ -99,11 +105,15 @@ def parse_body_line(
     try:
         seq = int(parts[1])
         uptime_ms = int(parts[2])
-        wheels = [int(parts[3]), int(parts[4]), int(parts[5]), int(parts[6])]
+        raw_wheels = [int(parts[3]), int(parts[4]), int(parts[5]), int(parts[6])]
         distance_mm = int(parts[7])
         cliff_mask = int(parts[8]) if len(parts) == 9 else 0
     except (TypeError, ValueError):
         return None
+    wheels = [
+        int(round(value * float(signs[index])))
+        for index, value in enumerate(raw_wheels)
+    ]
     if seq < 0 or uptime_ms < 0 or distance_mm < 0 or distance_mm > 2_000_000_000:
         return None
     if any(value < -MAX_WHEEL_MM_S or value > MAX_WHEEL_MM_S for value in wheels):
