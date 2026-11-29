@@ -1087,11 +1087,20 @@ function hardwareState(id) {
     case 'stm32': {
       const serial = Boolean(p.serial_connected);
       const live = Boolean(body.bodyLive);
+      const staleAge = body.body && body.body.age_ms != null
+        ? Number(body.body.age_ms)
+        : -1;
+      let detail = 'USART3 未连接';
+      if (serial && live) {
+        detail = `${p.serial_port || '--'} @ ${p.serial_baud || '--'} · USART3`;
+      } else if (serial) {
+        detail = staleAge >= 0
+          ? `USART3 已打开但遥测中断 ${fmtAge(staleAge)} · 检查 STM32 供电/UART 线`
+          : 'USART3 已打开，等待 STM32 遥测';
+      }
       return {
         status: serial ? (live ? 'ok' : 'degraded') : 'error',
-        detail: serial
-          ? `${p.serial_port || '--'} @ ${p.serial_baud || '--'} · USART3`
-          : 'USART3 未连接',
+        detail,
         chips: [
           `UART3 ${p.serial_baud || '--'}`,
           `BODY ${live ? 'LIVE' : '--'}`,

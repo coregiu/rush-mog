@@ -419,15 +419,24 @@ class EdgeServerNode(Node):
         )
         self.wheel_radius = float(base_cfg.get("wheel_radius", 0.048))
         self.wheel_names = wheel_names()
+        # 编码器方向修正在解析入库时做一次（左轮镜像安装常见 raw 前进为负），
+        # 这样 dashboard 的 wheel_mm_s、/odom、/joint_states 用的是同一套符号。
+        self._body_signs = (
+            float(base_cfg.get("sign_fl", 1.0)),
+            float(base_cfg.get("sign_fr", 1.0)),
+            float(base_cfg.get("sign_rl", 1.0)),
+            float(base_cfg.get("sign_rr", 1.0)),
+        )
         self.geometry = MecanumGeometry(
             wheel_radius=self.wheel_radius,
             wheelbase_x=float(base_cfg.get("wheelbase_x", 0.20)),
             track_y=float(base_cfg.get("track_y", 0.18)),
             encoder_cpr=float(base_cfg.get("encoder_cpr", 1320.0)),
-            sign_fl=float(base_cfg.get("sign_fl", 1.0)),
-            sign_fr=float(base_cfg.get("sign_fr", 1.0)),
-            sign_rl=float(base_cfg.get("sign_rl", 1.0)),
-            sign_rr=float(base_cfg.get("sign_rr", 1.0)),
+            # 方向已在 _body_signs 统一修正，geometry 不再重复取反。
+            sign_fl=1.0,
+            sign_fr=1.0,
+            sign_rl=1.0,
+            sign_rr=1.0,
         )
         self.odom_state = WheelOdometry(geometry=self.geometry, frame_id=self.odom_frame)
         self._wheel_positions = [0.0, 0.0, 0.0, 0.0]
@@ -1106,7 +1115,7 @@ class EdgeServerNode(Node):
             )
 
     def _on_serial_line(self, line: str) -> None:
-        telemetry = parse_body_line(line)
+        telemetry = parse_body_line(line, signs=self._body_signs)
         if telemetry is None:
             return
         now = time.monotonic()

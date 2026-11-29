@@ -85,13 +85,13 @@ edge_server:
     base_frame: "base_link"
     imu_frame: "imu_link"
     # 以下参数必须实测标定，否则里程计会系统性偏差
-    wheel_radius: 0.048             # JGB37-520 + 97mm 麦轮，实测轮半径
+    wheel_radius: 0.0625            # 125mm 轮（直径 12.5cm），与 STM32 固件一致
     wheelbase_x: 0.20               # 前后轮轴距
     track_y: 0.18                   # 左右轮距
     encoder_cpr: 1320.0             # 输出轴每圈计数 = 11PPR * 减速比 * 4
-    sign_fl: 1.0
+    sign_fl: -1.0                 # 左轮编码器镜像安装：raw 前进为负，入库时取反
     sign_fr: 1.0
-    sign_rl: 1.0
+    sign_rl: -1.0                 # 同上
     sign_rr: 1.0
     battery_full_v: 12.6
     battery_empty_v: 10.0

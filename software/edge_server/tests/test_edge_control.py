@@ -27,6 +27,16 @@ def test_parse_body_line_valid_and_to_dict():
     assert payload["wheel_mm_s"] == [100, -200, 300, -400]
 
 
+def test_parse_body_line_applies_encoder_signs():
+    """左轮镜像安装：入库时按 FL/RL=-1 修正，dashboard/odom 看到同一符号。"""
+    telemetry = parse_body_line(
+        "$B,7,1234,-100,200,-300,400,5678", now=10.0, signs=(-1.0, 1.0, -1.0, 1.0)
+    )
+    assert telemetry is not None
+    assert telemetry.wheel_mm_s == [100, 200, 300, 400]
+    assert telemetry.to_dict(now=10.0)["wheel_mm_s"] == [100, 200, 300, 400]
+
+
 @pytest.mark.parametrize(
     "line",
     [
