@@ -1579,6 +1579,9 @@ class _MjpegHTTPServer(ThreadingHTTPServer):
 class _MjpegRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "RushMogEdgeMjpeg/1.0"
+    # 关掉 Nagle：MJPEG 每帧是"头+JPEG+CRLF"的小包序列，等着 ACK 会白白
+    # 增加 40–200 ms 延迟；图传对延迟敏感。
+    disable_nagle_algorithm = True
 
     def do_GET(self) -> None:  # noqa: N802
         app = self.server.mjpeg_app  # type: ignore[attr-defined]
@@ -1618,17 +1621,19 @@ class _MjpegRequestHandler(BaseHTTPRequestHandler):
                 if not frame:
                     break
                 if seq != last_seq:
-                    header = (
-                        "--frame\r\n"
-                        "Content-Type: image/jpeg\r\n"
-                        f"Content-Length: {len(frame)}\r\n\r\n"
-                    ).encode("ascii")
-                    self.wfile.write(header)
-                    self.wfile.write(frame)
-                    self.wfile.write(b"\r\n")
+                    # 头+JPEG 一次 write，配合 TCP_NODELAY 避免拆包等待。
+                    part = (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+                        + frame
+                        + b"\r\n"
+                    )
+                    self.wfile.write(part)
                     self.wfile.flush()
                     last_seq = seq
-                time.sleep(1.0 / max(1, app.fps()))
+                # 50 ms 轮询：只发新帧，新帧到达后最多 50 ms 就推给浏览器。
+                time.sleep(min(0.05, 1.0 / max(1, app.fps())))
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         self.close_connection = True

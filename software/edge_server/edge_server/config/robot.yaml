@@ -128,7 +128,9 @@ edge_server:
       enabled: true
       topic: "/camera/color/image_raw"
       fps: 10
-      quality: 70
+      quality: 65
+      stream_width: 480            # MJPEG 输出宽度（0=原始 640）；只影响图传，不影响感知
+      stream_height: 0             # 0=按宽度等比缩放（480 -> 360）
     motion:
       keepalive_ms: 200
       raw_lease_sec: 1.0
