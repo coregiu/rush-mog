@@ -26,7 +26,7 @@ info:
 
     详细文档：
     - Edge Server：`software/edge_server/README.md`（`edge_server_node`）
-    - Center Server：`software/center_server/README.md`、`DESIGN.md`
+    - Center Server：`software/center_server/README.md`（设计/API）、`software/center_server/deploy/DEPLOY.md`（部署/运维）
     - ROS 健康网关（Edge Server 内置）：`software/edge_server/docs/HEALTHCHECK.md`
     - Body Control：`software/body_control/README.md`
 
@@ -521,7 +521,7 @@ x-body-control-uart:
 x-docs:
   edge_server: "./edge_server/README.md"
   center_server: "./center_server/README.md"
-  center_server_design: "./center_server/DESIGN.md"
+  center_server_design: "./center_server/README.md"
   body_control: "./body_control/README.md"
   software: "./README.md"
 

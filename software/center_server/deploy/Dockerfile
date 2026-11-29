@@ -14,7 +14,7 @@
 #
 # 说明：
 # - torch 的 CUDA wheel 约 2GB+，INSTALL_VLA=1 首次构建较慢；
-# - 模型权重**不打进镜像**，运行时挂载到 /models（见 deploy/README.md）；
+# - 模型权重**不打进镜像**，运行时挂载到 /models（见 deploy/DEPLOY.md）；
 # - 离线机器可先在联网机器 `docker save`，到现场 `docker load`。
 
 ARG BASE_IMAGE=python:3.11-slim

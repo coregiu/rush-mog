@@ -456,7 +456,7 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 `EdgeHttpApp` 内置一个**内存模块注册表**（最多 8 个外部模块）：
 
 1. Center Server 启动后 `POST /api/center/handshake`（JSON 或表单），字段见
-   [`center_server/deploy/README.md`](../center_server/deploy/README.md#6-握手协议center--edge)；
+   [`center_server/deploy/DEPLOY.md`](../center_server/deploy/DEPLOY.md)；
 2. Edge 以 TCP 对端 IP 为准（忽略 payload 的 `ip`），按 `infer_port`/`infer_path`
    生成 `infer_url`，记录 `base_url`、health/params 地址和模型 `meta`；
 3. `vla_inference_node` 按 `vla_engine.remote.discovery_url`（默认

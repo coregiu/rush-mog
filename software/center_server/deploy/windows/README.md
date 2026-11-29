@@ -1,7 +1,7 @@
 # Windows（192.168.3.25）部署说明
 
 > 本目录脚本用于把 Center Server 以 **Windows 开机任务** 方式常驻运行。
-> 完整流程、增量构建/发布/维护见 [`../../README.md`](../../README.md) 第 9 节。
+> 完整部署、日常运维、升级回滚见 [`../DEPLOY.md`](../DEPLOY.md)。
 
 ## 文件
 
