@@ -65,7 +65,7 @@ Rush Mog是一款致敬Unimog的VLA控制的智能万向轮小车。基于树莓
 - 机载 Linux 子系统运行 ROS2 驱动、`edge_server_node`（网页/API/底盘串口）、ICM-20948、EKF、slam_toolbox、Nav2、目标检测和目标搜索。
 - `software/edge_server` 的 ROS 包 `edge_server` 提供 SLAM 地图管理、定位健康度门控、自主导航、目标检测/搜索/接近、速度仲裁，并与 Pi Edge Server（80 网页/API、8080 MJPEG、STM32 ASCII 串口）同机运行。详见 [ROS 包设计](software/edge_server/docs/design/DESIGN.md)。
 - `health_monitor_node` 通过 HTTP（`:8090/ros/health`）向同机 Edge Server/dashboard 提供 ROS 节点与全部设备健康，同时保留 ROS 话题/服务；见 [健康检查契约](software/edge_server/docs/HEALTHCHECK.md)。
-- 独立部署的 [Center Server SmolVLA 推理服务](software/center_server/README.md) 通过 HTTP 为 ROS 提供 VLA 推理；接口见 [服务设计](software/center_server/DESIGN.md)。
+- 独立部署的 [Center Server SmolVLA 推理服务](software/center_server/README.md) 通过 HTTP 为 ROS 提供 VLA 推理；设计与接口见 [Center Server 设计与 API](software/center_server/README.md)。
 
 ![](software/architechture.png)
 
@@ -97,7 +97,7 @@ curl -s http://192.168.3.26/api/center | python3 -m json.tool   # Edge 侧应出
 ```
 
 完整参数、离线 `docker save/load`、GPU/显存、故障排查见
-[Center Server Docker 部署说明](software/center_server/deploy/README.md)。
+[Center Server 部署与运维手册](software/center_server/deploy/DEPLOY.md)。
 
 ## 手柄使用办法
 ![](software/edge_server/ps2.png)

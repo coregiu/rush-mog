@@ -458,7 +458,7 @@ QoS：
 - Center 返回 `base_cmd`（第一步速度）→ 按幅值映射成单个意图：前进/后退/左移/右移/左转/右转/停止；`ActionIntentDTO.source` 标记 `stub`/`remote`；
 - 远程调用在 `vla_inference_node` 的 `ThreadPoolExecutor(1)` 里执行：单飞 + 只保留最新帧，不阻塞 ROS 定时器；急停/切模式后丢弃过期结果；
 - 失败后进入 `retry_after_sec`（默认 5s）降级窗口并告警；`auto` 在恢复后自动回到远程推理；
-- 配置：`vla_engine.remote.*`（`timeout_sec`、`max_rate_hz`、`api_key`、`image_key`、`confidence`、`fallback_to_rules` 等）；握手字段与部署见 `software/edge_server/README.md` §5.5.1 和 `software/center_server/deploy/README.md`。
+- 配置：`vla_engine.remote.*`（`timeout_sec`、`max_rate_hz`、`api_key`、`image_key`、`confidence`、`fallback_to_rules` 等）；握手字段与部署见 `software/edge_server/README.md` §5.5.1 和 `software/center_server/deploy/DEPLOY.md`。
 
 ### 5.4 指令解析与任务编排（`instruction_parser.py` + `task_manager_node`）
 

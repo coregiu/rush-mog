@@ -7,7 +7,7 @@ RushMog智能系统包括语音控制系统，车体控制系统，视觉分析�
 - 车体控制系统，STM32单板控制，接收语音指令、PS2手柄指令对小车行进、声音、机械臂进行控制执行。
 - 远程控制中心系统，由 Pi Edge Server 提供 Wi-Fi AP（hostapd）、PS2 手柄页面、摄像头 MJPEG 图传、底盘串口桥和模拟手柄指令；网页/API 与 ROS2 同机运行。
 - 激光雷达系统。`edge_server` 内置 `lidar_node`（LD19/D6 47 字节协议，UART4 `/dev/rush_lidar`）发布 `/scan` 和 `base_link→laser_link` TF；`slam_toolbox` 建图，`AMCL` 定位。硬件方案见 [hardware/SLAM_NAV.md](../hardware/SLAM_NAV.md)。
-- VLA推理系统。由 `software/center_server` 的 SmolVLA HTTP 服务执行真实策略推理；Center 启动后向 Edge 握手上报 IP/端口，机载 `vla_inference_node` 经 `GET /api/center` 自动发现并异步调用，Center 不可用时规则桩降级。部署见 [center_server/deploy/README.md](center_server/deploy/README.md)。
+- VLA推理系统。由 `software/center_server` 的 SmolVLA HTTP 服务执行真实策略推理；Center 启动后向 Edge 握手上报 IP/端口，机载 `vla_inference_node` 经 `GET /api/center` 自动发现并异步调用，Center 不可用时规则桩降级。部署见 [center_server/deploy/DEPLOY.md](center_server/deploy/DEPLOY.md)。
 - 机械臂系统。PCA9685 驱动，`/arm/trajectory` 接口；抓取/放置轨迹待 IK 接入。
 - 深度相机系统。Astra Pro 输出 RGB/深度（初代用 legacy `astra_camera`，新机型用 `orbbec_camera`，`astra.launch.py` 自动选），`target_detector_node` 优先用深度做目标测距；`edge_server` dashboard 提供深度相机健康卡片与 MJPEG 视频监控。
 - SLAM/导航/目标搜索系统。由 `software/edge_server` 的 ROS 包 `edge_server` 实现：建图、定位健康度、Nav2/直航、目标检测、前沿探索、目标确认与接近。
@@ -83,7 +83,7 @@ RushMog智能系统包括语音控制系统，车体控制系统，视觉分析�
 
 ## 3.4 中心推理子系统
 - 机载 ROS 包（SLAM/导航/搜索/安全/健康检查）：[edge_server/README.md](edge_server/README.md)、[设计文档](edge_server/docs/design/DESIGN.md)、[部署与运维](edge_server/docs/deploy/DEPLOY.md)、[健康检查契约](edge_server/docs/HEALTHCHECK.md)
-- 中心 SmolVLA HTTP 推理服务：[center_server/README.md](center_server/README.md)、[服务设计](center_server/DESIGN.md)、[部署与发布](center_server/deploy/README.md)
+- 中心 SmolVLA HTTP 推理服务：[设计与 API](center_server/README.md)、[部署与运维](center_server/deploy/DEPLOY.md)
 
 中心推理子系统功能：
 - 1 接收端侧/机载多模态数据（图像、激光、音频、里程计、IMU、地图、定位）

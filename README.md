@@ -66,7 +66,7 @@ For details, see: [Hardware Design Notes](hardware/README.md) and [SLAM/Navigati
 - The onboard Linux subsystem runs ROS2 drivers, `edge_server_node`, ICM-20948, EKF, slam_toolbox, Nav2, target detection, and target search.
 - The onboard ROS package `edge_server` (`software/edge_server`) adds SLAM map management, localization health gating, autonomous navigation, target detection/search/approach, velocity arbitration, and the STM32 serial bridge. See [ROS package design](software/edge_server/docs/DESIGN.md).
 - `edge_server_node` on the Pi serves the web UI/API (`:80`), MJPEG (`:8080`), the STM32 ASCII UART bridge, and proxies ROS health; `health_monitor_node` exposes ROS and per-device health over HTTP (`:8090/ros/health`); see [healthcheck contract](software/edge_server/docs/HEALTHCHECK.md).
-- The independently deployed [Center Server SmolVLA inference service](software/center_server/README.md) provides VLA inference to ROS over HTTP; see the [service design](software/center_server/DESIGN.md).
+- The independently deployed [Center Server SmolVLA inference service](software/center_server/README.md) provides VLA inference to ROS over HTTP; see the [design and API](software/center_server/README.md).
 
 ![](software/architechture.png)
 
@@ -98,7 +98,7 @@ curl -s http://192.168.3.26/api/center | python3 -m json.tool   # CENTER should 
 ```
 
 Full options, offline `docker save/load`, GPU/VRAM notes, and troubleshooting:
-[Center Server Docker deployment guide](software/center_server/deploy/README.md).
+[Center Server deployment and operations guide](software/center_server/deploy/DEPLOY.md).
 
 ## How to Use the Controller
 ![](software/edge_server/ps2.png)
