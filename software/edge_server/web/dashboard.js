@@ -1,6 +1,8 @@
 /* RUSH-MOG digital twin dashboard
  * 数据源：
  *   GET  /api/modules                       Edge Server 模块注册表 + ROS 子系统
+ *   GET  /api/body/stream                   SSE：STM32 编码器遥测实时推送（约 20Hz）
+ *   GET  /api/body                          遥测快照（SSE 不可用时的 250ms/1s 兜底）
  *   GET  /api/radar                         /map + /scan + /center/pose 雷达地图快照
  *   GET  /stream                            MJPEG 相机流（302 -> :8080/stream）
  *   GET  /api/modules/{id}/health           Edge Server 代理 ROS/Center 健康接口
@@ -16,6 +18,7 @@ const API = {
   edgeHealth: '/api/modules/edge/health',
   edgeParams: '/api/modules/edge/params',
   body: '/api/body',
+  bodyStream: '/api/body/stream',
   radar: '/api/radar',
   scenario: '/api/scenario/execute',
   scenarioStatus: '/api/scenario',
@@ -41,7 +44,7 @@ const HARDWARE_MODULES = [
   { id: 'stm32', name: 'STM 控制板', model: 'STM32F103C8T6', glyph: 'MCU' },
   { id: 'lidar', name: '激光雷达', model: 'D6 / LD19', glyph: 'LID' },
   { id: 'camera', name: '深度相机', model: 'Astra Pro · RGB-D', glyph: 'CAM' },
-  { id: 'imu', name: '陀螺仪', model: 'ICM-20948', glyph: 'IMU' },
+  { id: 'imu', name: '陀螺仪', model: 'ICM-45686', glyph: 'IMU' },
   { id: 'cliff', name: '悬崖传感器', model: 'TCRT5000 ×2', glyph: 'CLF' },
   { id: 'chassis', name: '电机驱动+编码器', model: 'JGB37-520 ×4 · L298N', glyph: 'CHS' },
   { id: 'power', name: '电源及转换板', model: '12V → 5V / 3.3V', glyph: 'PWR' },
@@ -121,8 +124,13 @@ const state = {
   clockTimer: null,
   bodyPolling: false,
   bodyPollTimer: null,
+  bodyFastPollTimer: null,
+  bodyStream: null,
+  bodyStreamReady: false,
+  bodyStreamFailures: 0,
   bodyFailures: 0,
   bodyTelemetry: null,
+  twinRenderAt: 0,
   motion: null,
   events: [],
   eventTotal: 0,
@@ -157,6 +165,7 @@ const state = {
     history: [],
     historySync: 0,
     historyKey: '',
+    historyAt: 0,
     latest: null,
   },
 };
@@ -496,7 +505,7 @@ function collectBodyTelemetry(now = Date.now()) {
   const bm = (base && base.metrics) || {};
   const bat = (battery && battery.metrics) || {};
 
-  // Edge Server 缓存了 STM32 编码器遥测；优先用较新的那份（1s 快速轮询或完整轮询）。
+  // Edge Server 缓存了 STM32 编码器遥测；优先用较新的那份（SSE / 快速轮询 / 完整轮询）。
   const fastBody = state.bodyTelemetry;
   const edgeBody = state.edge && state.edge.body ? state.edge.body : null;
   let espBody = fastBody;
@@ -743,7 +752,8 @@ function renderBody() {
   const source = $('#body-source');
   if (source) {
     if (data.bodyLive) {
-      source.textContent = 'STM32 实时';
+      const transport = state.bodyStreamReady ? 'SSE' : (state.bodyFastPollTimer ? '250ms' : '1s');
+      source.textContent = `STM32 实时 · ${transport}`;
     } else if (data.hasOdom) {
       source.textContent = data.twistSource === 'telemetry' ? 'ODOM 实时' : 'ODOM 推算';
     } else {
@@ -864,7 +874,10 @@ function renderBody() {
     : (state.lastSync ? `o:${state.lastSync}` : '');
   if (historyKey && state.body.historyKey !== historyKey) {
     state.body.historyKey = historyKey;
-    if (speed !== null) {
+    // 20Hz 推送下按 2Hz 采样，60 个点仍覆盖约 30s，曲线不会变成 3 秒噪声。
+    const nowMs = Date.now();
+    if (speed !== null && (!state.body.historyAt || nowMs - state.body.historyAt >= 500)) {
+      state.body.historyAt = nowMs;
       state.body.history.push(speed);
       if (state.body.history.length > BODY_LIMITS.history) state.body.history.shift();
     }
@@ -1087,11 +1100,20 @@ function hardwareState(id) {
     case 'stm32': {
       const serial = Boolean(p.serial_connected);
       const live = Boolean(body.bodyLive);
+      const staleAge = body.body && body.body.age_ms != null
+        ? Number(body.body.age_ms)
+        : -1;
+      let detail = 'USART3 未连接';
+      if (serial && live) {
+        detail = `${p.serial_port || '--'} @ ${p.serial_baud || '--'} · USART3`;
+      } else if (serial) {
+        detail = staleAge >= 0
+          ? `USART3 已打开但遥测中断 ${fmtAge(staleAge)} · 检查 STM32 供电/UART 线`
+          : 'USART3 已打开，等待 STM32 遥测';
+      }
       return {
         status: serial ? (live ? 'ok' : 'degraded') : 'error',
-        detail: serial
-          ? `${p.serial_port || '--'} @ ${p.serial_baud || '--'} · USART3`
-          : 'USART3 未连接',
+        detail,
         chips: [
           `UART3 ${p.serial_baud || '--'}`,
           `BODY ${live ? 'LIVE' : '--'}`,
@@ -2293,19 +2315,31 @@ function toast(message, kind = '') {
   }, 3600);
 }
 
+function applyBodySnapshot(data, fromStream = false) {
+  if (!data) return;
+  if (data.motion) state.motion = data.motion;
+  if (!data.body) {
+    renderOpsCurrent();
+    return;
+  }
+  state.bodyTelemetry = data.body;
+  state.bodyFailures = 0;
+  renderBody();
+  // 孪生图/指令面板不需要 20Hz 重绘；限制到 4Hz 降低手机与 Pi 的负担。
+  const now = Date.now();
+  if (!fromStream || !state.twinRenderAt || now - state.twinRenderAt >= 250) {
+    state.twinRenderAt = now;
+    renderTwin();
+    renderOpsCurrent();
+  }
+}
+
 async function pollBody() {
   if (state.bodyPolling) return;
   state.bodyPolling = true;
   try {
     const data = await fetchJson(API.body, {}, 2500);
-    if (data && data.body) {
-      state.bodyTelemetry = data.body;
-      state.bodyFailures = 0;
-      renderBody();
-      renderTwin();
-    }
-    if (data && data.motion) state.motion = data.motion;
-    renderOpsCurrent();
+    applyBodySnapshot(data, false);
   } catch (error) {
     // 旧固件没有 /api/body 时退化为完整轮询里的 edge.body。
     state.bodyFailures += 1;
@@ -2319,6 +2353,85 @@ async function pollBody() {
   } finally {
     state.bodyPolling = false;
   }
+}
+
+function stopFastBodyPolling() {
+  if (state.bodyFastPollTimer) clearInterval(state.bodyFastPollTimer);
+  state.bodyFastPollTimer = null;
+}
+
+function startFastBodyPolling() {
+  if (state.bodyFastPollTimer) return;
+  state.bodyFastPollTimer = setInterval(() => {
+    if (!document.hidden) pollBody();
+  }, 250);
+}
+
+function stopBodyStream() {
+  const source = state.bodyStream;
+  state.bodyStream = null;
+  state.bodyStreamReady = false;
+  if (source) {
+    try {
+      source.close();
+    } catch (error) {
+      // EventSource 已经关闭时忽略。
+    }
+  }
+}
+
+function startBodyStream() {
+  stopBodyStream();
+  stopFastBodyPolling();
+  state.bodyStreamFailures = 0;
+  if (typeof window.EventSource !== 'function') {
+    startFastBodyPolling();
+    return;
+  }
+  let source = null;
+  try {
+    source = new window.EventSource(API.bodyStream);
+  } catch (error) {
+    startFastBodyPolling();
+    return;
+  }
+  state.bodyStream = source;
+  source.onopen = () => {
+    state.bodyStreamReady = true;
+    state.bodyStreamFailures = 0;
+    stopFastBodyPolling();
+  };
+  source.onmessage = (event) => {
+    let payload = null;
+    try {
+      payload = JSON.parse(event.data);
+    } catch (error) {
+      return;
+    }
+    if (!payload || !payload.body) return;
+    if (!state.bodyStreamReady) {
+      state.bodyStreamReady = true;
+      stopFastBodyPolling();
+    }
+    applyBodySnapshot(payload, true);
+  };
+  source.onerror = () => {
+    // EventSource 默认会自动重连；重连期间用 250ms 轮询保证页面不卡在 1s。
+    const hadOpen = state.bodyStreamReady;
+    state.bodyStreamReady = false;
+    state.bodyStreamFailures += 1;
+    startFastBodyPolling();
+    if (!hadOpen && state.bodyStreamFailures >= 3) {
+      // 旧 Edge Server 没有该 SSE 端点：关闭长连接，持续走快速轮询。
+      stopBodyStream();
+    }
+  };
+}
+
+function ensureBodyStream() {
+  if (state.bodyStream) return;
+  state.bodyStreamFailures = 0;
+  startBodyStream();
 }
 
 async function pollEvents() {
@@ -2783,6 +2896,7 @@ function startPolling() {
   pollRadar();
   pollScenarioStatus();
   poll();
+  startBodyStream();
 }
 
 function stopPolling() {
@@ -2802,11 +2916,13 @@ function stopPolling() {
   state.radarTimer = null;
   if (state.scenarioTimer) clearInterval(state.scenarioTimer);
   state.scenarioTimer = null;
+  stopBodyStream();
+  stopFastBodyPolling();
 }
 
 function bindEvents() {
   const refresh = $('#refresh-btn');
-  if (refresh) refresh.addEventListener('click', () => { pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); connectVideo(); poll(); });
+  if (refresh) refresh.addEventListener('click', () => { ensureBodyStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); connectVideo(); poll(); });
   bindSpeakerEvents();
   bindMicrophoneEvents();
   bindScenarioEvents();
@@ -2847,10 +2963,10 @@ function bindEvents() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) { pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); poll(); }
+    if (!document.hidden) { ensureBodyStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); poll(); }
   });
 
-  window.addEventListener('online', () => { pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); connectVideo(); poll(); });
+  window.addEventListener('online', () => { ensureBodyStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); connectVideo(); poll(); });
 }
 
 function init() {

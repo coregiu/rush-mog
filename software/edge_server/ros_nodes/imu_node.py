@@ -1,4 +1,4 @@
-"""imu_node：树莓派 I2C 直连 ICM-20948，发布 sensor_msgs/Imu。
+"""imu_node：树莓派 I2C 直连 ICM-45686，发布 sensor_msgs/Imu。
 
 若 IMU 接在 STM32 上，请不要启动本节点，改用 base_bridge_node 解析串口 IMU 帧。
 节点启动时若 IMU 未接/未上电，会按 ``imu.retry_sec`` 周期重试初始化；接好后
@@ -12,7 +12,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import Imu
 
-from edge_server.drivers.icm20948 import Calibration, ICM20948
+from edge_server.drivers.icm45686 import Calibration, ICM45686
 from edge_server.utils.clock import create_steady_clock
 from edge_server.utils.config import load_config
 
@@ -57,12 +57,11 @@ class ImuNode(Node):
             import smbus2
 
             bus = smbus2.SMBus(int(self.imu_cfg.get("i2c_bus", 1)))
-            driver = ICM20948(
+            driver = ICM45686(
                 bus,
                 address=int(str(self.imu_cfg.get("address", "0x68")), 0),
-                accel_fs=int(self.imu_cfg.get("accel_fs", 1)),
+                accel_fs=int(self.imu_cfg.get("accel_fs", 3)),
                 gyro_fs=int(self.imu_cfg.get("gyro_fs", 2)),
-                dlpf=int(self.imu_cfg.get("dlpf", 3)),
                 sample_rate_hz=self.rate,
                 calibration=Calibration.from_config(
                     self.imu_cfg.get("calibration", {})
@@ -90,7 +89,7 @@ class ImuNode(Node):
             if (now - self._last_init_log_at) > 10.0:
                 self._last_init_log_at = now
                 self.get_logger().warn(
-                    f"ICM-20948 not ready at I2C-{self.imu_cfg.get('i2c_bus', 1)} "
+                    f"ICM-45686 not ready at I2C-{self.imu_cfg.get('i2c_bus', 1)} "
                     f"{self.imu_cfg.get('address', '0x68')}: {exc}; retrying"
                 )
             return
@@ -98,7 +97,7 @@ class ImuNode(Node):
         self.driver = driver
         self.get_logger().info(
             f"imu_node started: rate={self.rate:.0f}Hz frame={self.frame_id} "
-            f"mag={'ok' if self.driver.mag_available else 'unavailable'}"
+            "chip=ICM-45686 (6-axis, no magnetometer)"
         )
 
     def on_timer(self):
@@ -110,7 +109,7 @@ class ImuNode(Node):
         except Exception as exc:  # noqa: BLE001
             self.error_count += 1
             if self.error_count % 20 == 1:
-                self.get_logger().warn(f"ICM-20948 read error: {exc}")
+                self.get_logger().warn(f"ICM-45686 read error: {exc}")
             self.driver.close()
             self.driver = None
             self._last_init_at = time.monotonic()
@@ -131,16 +130,11 @@ class ImuNode(Node):
             msg.linear_acceleration.y,
             msg.linear_acceleration.z,
         ) = (float(v) for v in sample.accel)
-        # Imu.magnetic_field 单位 Tesla；AK09916 原始单位 uT
-        (
-            msg.magnetic_field.x,
-            msg.magnetic_field.y,
-            msg.magnetic_field.z,
-        ) = (float(v) * 1e-6 for v in sample.mag)
         for i in (0, 4, 8):
             msg.angular_velocity_covariance[i] = 0.01
             msg.linear_acceleration_covariance[i] = 0.05
-            msg.magnetic_field_covariance[i] = 0.01
+        # ICM-45686 没有磁力计；covariance[0] = -1 表示该字段不可用。
+        msg.magnetic_field_covariance[0] = -1.0
         self.pub.publish(msg)
 
     def destroy_node(self):

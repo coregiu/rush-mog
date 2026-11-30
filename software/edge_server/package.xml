@@ -30,7 +30,7 @@
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>python3-serial</exec_depend>
 
-  <!-- 可选：实车 I2C 直连 ICM-20948 时需要 python3-smbus2（pip 安装） -->
+  <!-- 可选：实车 I2C 直连 ICM-45686 时需要 python3-smbus2（pip 安装） -->
   <!-- 可选：定位融合/建图/导航依赖 robot_localization、slam_toolbox、nav2_bringup、nav2_msgs -->
   <!-- 这些包未作为硬依赖，避免无 Nav2 的轻量环境无法构建；见 README 与 DESIGN.md -->
 

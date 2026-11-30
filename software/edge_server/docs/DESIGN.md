@@ -2,12 +2,12 @@
 
 > 版本：v3.0（2026-11）
 > 本文档由原 `DESIGN.md`、`ARCHITECTURE_LAYERS.md`、`CODE_MAP.md` 合并而成，是 `edge_server` 的唯一设计说明。
-> 适用硬件：树莓派 4B/5 或 Jetson Orin Nano + STM32 + 2D 激光 + ICM-20948 + 4 路编码器。
+> 适用硬件：树莓派 4B/5 或 Jetson Orin Nano + STM32 + 2D 激光 + ICM-45686 + 4 路编码器。
 >
 > 配套文档：
-> - [部署与运维手册](../deploy/DEPLOY.md)
-> - [健康检查契约](../HEALTHCHECK.md)
-> - [硬件缺口与选型](../../../../hardware/SLAM_NAV.md)
+> - [部署与运维手册](DEPLOY.md)
+> - [健康检查契约](HEALTHCHECK.md)
+> - [硬件架构与选型](../../../hardware/README.md)
 >
 > 代码基线：2026-11-14，`software/edge_server` + `software/body_control`。
 
@@ -51,7 +51,7 @@
 `edge_server` 是 Rush-MOG 的**决策与任务中心**。在 v1 的 VLA 推理、安全、反向操作之上，v2/v3 增加五类能力：
 
 1. **SLAM 建图**：消费 2D 激光与里程计，控制 slam_toolbox 建图、保存/加载地图、发布前沿。
-2. **定位**：消费 ICM-20948、轮式里程计、AMCL/TF，输出定位健康度与 map 系位姿，门控导航。
+2. **定位**：消费 ICM-45686、轮式里程计、AMCL/TF，输出定位健康度与 map 系位姿，门控导航。
 3. **自主导航**：把“去某点/探索/回家”转成 Nav2 或内置直航的速度指令，带目标校验、停滞检测、超时。
 4. **目标搜索**：相机检测 + 激光测距 + 地图投影 + 前沿探索 + 目标确认 + 接近，返回目标位姿。
 5. **健康检查**：ROS 节点/话题 + 全部连接设备，HTTP 供同机 Edge Server/dashboard 调用。
@@ -251,7 +251,7 @@ Edge Server 缓存该 JSON，`GET /api/voice` 返回给网页；网页据此更�
 └───────┬──────────────────┬──────────────────┬────────────────┘
         │ USB/UART         │ USB/CSI          │ I2C
 ┌───────▼────────┐ ┌───────▼────────┐ ┌───────▼────────┐
-│ LD19/LD06 激光  │ │ USB/CSI 相机    │ │ ICM-20948      │
+│ LD19/LD06 激光  │ │ USB/CSI 相机    │ │ ICM-45686      │
 └────────────────┘ └────────────────┘ └────────────────┘
         │
 ┌───────▼──────────────────────────────────────────────────────┐
@@ -293,7 +293,7 @@ ESP32 与树莓派两个模块已合并为**一台树莓派 Edge Server**：
 | 图像 | `/camera/color/image_raw` 或 `/edge/video` | bgr8，目标检测/VLA；Astra RGB |
 | 音频 | `/edge/audio` 或 `/audio/raw` | 可选，缺失不阻塞 |
 | 里程计 | `/odom` 或 `/robot/odometry` | 轮式/EKF |
-| IMU | `/imu/data` | ICM-20948，100Hz |
+| IMU | `/imu/data` | ICM-45686，100Hz |
 | 关节 | `/joint_states` | 机械臂/轮子 |
 | 电池 | `/battery_state` | 电压/百分比 |
 | 地图 | `/map` | OccupancyGrid |
@@ -334,7 +334,7 @@ software/
 │   │   ├── http_health.py         # 健康接口数据组装
 │   │   ├── core/                  # 业务核心与纯逻辑
 │   │   ├── core/scenarios/        # L3：voice_intent、find_object
-│   │   ├── drivers/icm20948.py    # ICM-20948 寄存器级 I2C 驱动
+│   │   ├── drivers/icm45686.py    # ICM-45686 6 轴寄存器级 I2C 驱动
 │   │   ├── utils/                 # 配置、时钟、日志
 │   │   └── config/                # config.yaml（仿真）、robot.yaml（实车）
 │   ├── ros_nodes/                 # 19 个节点入口（setup.py console_scripts）
@@ -392,7 +392,7 @@ software/
 | 13a | `lidar_node` | LD19/D6 UART 驱动，47 字节帧解析/分箱 | → `/scan`、`/lidar/status`、`base_link→laser_link` TF |
 | 13b | `base_bridge_node` | 旧版二进制串口桥（legacy） | ↔ `/odom`、`/imu/data`、`/battery_state` |
 | 13c | `esp32_bridge_node` | 旧 ESP32 Wi-Fi HTTP 桥（legacy） | ↔ 旧 ESP32 协议 |
-| 14 | `imu_node` | Pi I2C 直连 ICM-20948 | → `/imu/data` |
+| 14 | `imu_node` | Pi I2C 直连 ICM-45686 | → `/imu/data` |
 | 15 | `health_monitor_node` | 节点/设备健康、HTTP 网关 | → `/center/health`、`/center/healthcheck`、`:8090` |
 
 ### 4.4 启动命令
@@ -409,7 +409,7 @@ ros2 launch edge_server slam_stack.launch.py
 ros2 launch edge_server nav2_stack.launch.py map:=/path/to/map.yaml
 ```
 
-> 实机启停、systemd 单元、发布与排障见[部署与运维手册](../deploy/DEPLOY.md)。
+> 实机启停、systemd 单元、发布与排障见[部署与运维手册](DEPLOY.md)。
 
 ---
 
@@ -458,7 +458,7 @@ QoS：
 - Center 返回 `base_cmd`（第一步速度）→ 按幅值映射成单个意图：前进/后退/左移/右移/左转/右转/停止；`ActionIntentDTO.source` 标记 `stub`/`remote`；
 - 远程调用在 `vla_inference_node` 的 `ThreadPoolExecutor(1)` 里执行：单飞 + 只保留最新帧，不阻塞 ROS 定时器；急停/切模式后丢弃过期结果；
 - 失败后进入 `retry_after_sec`（默认 5s）降级窗口并告警；`auto` 在恢复后自动回到远程推理；
-- 配置：`vla_engine.remote.*`（`timeout_sec`、`max_rate_hz`、`api_key`、`image_key`、`confidence`、`fallback_to_rules` 等）；握手字段与部署见 `software/edge_server/README.md` §5.5.1 和 `software/center_server/deploy/README.md`。
+- 配置：`vla_engine.remote.*`（`timeout_sec`、`max_rate_hz`、`api_key`、`image_key`、`confidence`、`fallback_to_rules` 等）；握手字段与部署见 `software/edge_server/README.md` §5.5.1 和 `software/center_server/deploy/DEPLOY.md`。
 
 ### 5.4 指令解析与任务编排（`instruction_parser.py` + `task_manager_node`）
 
@@ -517,7 +517,7 @@ IDLE ──recv_data──> RECEIVING_DATA ──start_infer──> INFERENCING 
 - PGM/YAML 与 map_server 兼容：occupied=0、free=254、unknown=205；YAML 含 resolution/origin/thresholds；
 - 地图目录：`map_manager.map_dir`（默认 `~/.ros/rush_mog/maps`，实车 `~/rush_mog/maps`）。
 
-### 5.6 定位与 ICM-20948（`localization_node` + `imu_node` + EKF）
+### 5.6 定位与 ICM-45686（`localization_node` + `imu_node` + EKF）
 
 #### 5.6.1 坐标树
 
@@ -538,26 +538,28 @@ map ──(AMCL / slam_toolbox)──> odom ──(robot_localization EKF)──
 - `two_d_mode: true`，`world_frame: odom`；
 - `odom0`：`x,y,yaw,vx,vy,vyaw`；
 - `imu0`：`yaw,vyaw`，`imu0_relative: true`；
-- 磁力计不直接融合；由 `ImuMonitor` 判断 `mag_ok` 后做慢速互补。
+- ICM-45686 无磁力计；EKF 只使用 yaw + yaw rate，航向由陀螺积分，长期漂移由 AMCL 校正。
 
-#### 5.6.3 ICM-20948 驱动（`drivers/icm20948.py`）
+#### 5.6.3 ICM-45686 驱动（`drivers/icm45686.py`）
 
-- I2C 地址 0x68/0x69，WHO_AM_I=0xEA；
-- Bank2 配置：GYRO_CONFIG_1/ACCEL_CONFIG、采样率、DLPF；
-- Bank0 读 0x2D 起 14 字节（accel+gyro+temp）；
-- AK09916 通过 `INT_PIN_CFG.BYPASS_EN` 直连 0x0C；CNTL2=0x08（100Hz）；
-- 单位：accel m/s²、gyro rad/s、mag µT、temp °C；
-- 校准：`accel_bias/gyro_bias/mag_bias/mag_scale`；
-- 输出 `sensor_msgs/Imu`，`orientation_covariance[0] = -1`（交给 EKF）。
+- I2C 地址 0x68/0x69，WHO_AM_I 在 0x72，ICM-45686 固定 0xE9；
+- 配置寄存器：PWR_MGMT0=0x10（低噪声 0x0F）、ACCEL_CONFIG0=0x1B、
+  GYRO_CONFIG0=0x1C（FS + ODR 位域）；
+- 数据寄存器：加速度 0x00..0x05、陀螺 0x06..0x0B、温度 0x0C/0x0D；16 位 little-endian；
+- 6 轴，无 AK09916 磁力计，不做 bank 切换；
+- 单位：accel m/s²、gyro rad/s、temp °C；
+- 校准：`accel_bias/gyro_bias`；
+- 输出 `sensor_msgs/Imu`，`orientation_covariance[0] = -1`，
+  `magnetic_field_covariance[0] = -1`（交给 EKF）。
 
 #### 5.6.4 定位健康度
 
 `ImuMonitor` 计算：
 
-- 频率/gap、加速度模长、陀螺饱和、磁力计模长与基线偏差；
+- 频率/gap、加速度模长、陀螺饱和；
 - 静止时估计 z 轴零偏；
-- 平面航向：陀螺积分 + 磁航向慢速校正（`mag_blend`）；
-- `quality` 0..1，`mag_ok`、`online`、`yaw_variance`。
+- 平面航向：陀螺积分（可选未来外接磁力计的慢速校正）；
+- `quality` 0..1、`mag_present/mag_ok`、`online`、`yaw_variance`。
 
 `localization_node`：
 
@@ -567,12 +569,13 @@ map ──(AMCL / slam_toolbox)──> odom ──(robot_localization EKF)──
 - 导航 goal 要求 `quality >= navigation.min_localization_quality`（默认 0.35）；
 - `/center/set_initial_pose` → 转发 `/initialpose`，重置航向估计。
 
-#### 5.6.5 磁力计使用原则
+#### 5.6.5 无磁力计与航向策略
 
-- 电机/电池大电流会让磁力计失真；`mag_ok=false` 时不参与校正；
-- 只用慢速互补，不硬切 yaw；
-- 校准硬铁/软铁；安装远离大电流线；
-- ICM-20948 已 NRND，可用 ICM-42688-P + 磁力计替代。
+- ICM-45686 只有陀螺 + 加速度，航向由陀螺积分提供，长期漂移由 EKF/AMCL 校正；
+- 默认不读取 `/imu/data.magnetic_field`，`LocalizationStatus.mag_ok=false`；
+- 如未来外接磁力计，可设置 `imu.has_magnetometer=true`，再由 `ImuMonitor`
+  判断 `mag_ok` 后做慢速互补，不硬切 yaw；
+- 不再使用 AK09916 的 bypass/CNTL2 寄存器，也不做硬铁/软铁校准。
 
 ### 5.7 导航（`navigation_node` + `nav_supervisor.py`）
 
@@ -755,7 +758,7 @@ health_monitor_node
 7. **晚加入兼容**：健康话题/安全状态均用 TRANSIENT_LOCAL，后启动的 HMI 也能拿到最后一帧；
 8. **参数可调**：`/ros/params` 暴露健康频率/宽限期/设备频率/超时/required，修改在运行时生效，重启回 YAML。
 
-接口契约、JSON 字段、设备反馈协议和 Edge Server/dashboard 接入示例见[健康检查契约](../HEALTHCHECK.md)。
+接口契约、JSON 字段、设备反馈协议和 Edge Server/dashboard 接入示例见[健康检查契约](HEALTHCHECK.md)。
 
 ### 5.15 场景执行与语音找东西（`voice_scenario_node` + `core/scenarios/`）
 
@@ -1118,7 +1121,7 @@ voice_scenario_node
 
 整体状态：`ok` / `starting` / `degraded` / `error` / `disabled`；设备状态：`ok` / `degraded` / `error` / `unknown` / `disabled`。
 
-代码与 `robot.yaml` 默认监听 `127.0.0.1:8090`，由同机 Edge Server 代理；跨机监控再改 `0.0.0.0` 并设置 `api_key`。完整字段、设备清单、反馈协议和接入示例见[健康检查契约](../HEALTHCHECK.md)。
+代码与 `robot.yaml` 默认监听 `127.0.0.1:8090`，由同机 Edge Server 代理；跨机监控再改 `0.0.0.0` 并设置 `api_key`。完整字段、设备清单、反馈协议和接入示例见[健康检查契约](HEALTHCHECK.md)。
 
 ---
 
@@ -1205,7 +1208,7 @@ vTaskStartScheduler()
 | `g_ps2_rx_frames` | 完整帧数；bytes 涨而它不涨 = 没收到换行 |
 | `g_ps2_rx_last_byte` | 最后一个字节，正常应是 `0x0A`/`0x0D` 或命令字符 |
 
-> 从浏览器到 LED 的分层排查步骤与最小验证命令见[部署与运维手册](../deploy/DEPLOY.md)。
+> 从浏览器到 LED 的分层排查步骤与最小验证命令见[部署与运维手册](DEPLOY.md)。
 
 ### 8.4 旧二进制协议（legacy）
 
@@ -1299,7 +1302,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | 图像为空/损坏 | 预处理异常 | 停止推理，发布 error |
 | 雷达缺失 | `data_ok=false` / scan 超时 | 停止输出/拒绝运动 |
 | IMU 掉线/跳变 | `ImuMonitor` | 降低定位质量；不阻塞 AMCL |
-| 磁力计受扰 | 模长偏差 >35% | `mag_ok=false`，不参与校正 |
+| 外接磁力计受扰（可选） | 模长偏差 >35% | `mag_ok=false`，不参与校正 |
 | 定位质量低 | `LocalizationStatus.quality` | 拒绝 map 系目标；导航回零 |
 | 目标点被占 | 栅格/代价地图 | 吸附最近自由点或拒绝 |
 | 导航停滞 | 进度监控 | 取消、失败、重新规划 |
@@ -1336,6 +1339,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 - **急停优先级最高**：安全覆盖 > 反向 > 遥控 > 导航 > VLA。
 - **超时**：每个速度源 0.5–0.6s 超时；STM32 自 0.5s 看门狗。
 - **QoS**：状态用 TRANSIENT_LOCAL；传感器用 best effort；地图发布 TRANSIENT_LOCAL。
+- **dashboard 底盘实时性**：STM32 20Hz 遥测经 `/api/body/stream`（SSE）直推浏览器；页面按帧刷新轮速/车速/里程，孪生图限 4Hz。SSE 不可用时自动降级为 250ms `/api/body` 轮询，再退化为 1s 安全轮询。
 - **不要在 Wi-Fi 上跑底盘闭环**：Nav2 建议在 Pi/Orin 上运行，edge_server 远程只做高层任务。
 - **硬件急停**：软件之外必须有常闭急停切断电机驱动。
 
@@ -1345,7 +1349,8 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | 端到端控制延迟 | < 200 ms（车上闭环） |
 | 激光 | ≥ 10 Hz，360° |
 | IMU | 100 Hz |
-| 编码器/里程计 | 30–50 Hz |
+| 编码器/里程计 | 30–50 Hz（当前 STM32 固件 20Hz） |
+| dashboard 底盘遥测 | SSE 20Hz；断线回退 4Hz 轮询 |
 | 建图 | 室内 30 m²，5–10 分钟 |
 | 导航到点 | 1–5 m，误差 < 0.2 m |
 | 目标检测 | 5–10 Hz（颜色/YOLO-lite） |
@@ -1358,7 +1363,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 
 ## 12. 启动顺序（摘要）
 
-实车按“电源 → 传感器 → Edge Server → 定位/建图 → 导航 → 健康检查”顺序启动，完整命令与验证见[部署与运维手册](../deploy/DEPLOY.md)。
+实车按“电源 → 传感器 → Edge Server → 定位/建图 → 导航 → 健康检查”顺序启动，完整命令与验证见[部署与运维手册](DEPLOY.md)。
 
 | 顺序 | 启动项 | 确认 |
 |---|---|---|
@@ -1418,7 +1423,7 @@ PYTHONPATH=.:$PYTHONPATH python3 -m pytest \
 覆盖：
 
 - 状态机、安全校验、动作规划、预处理、VLA、反向操作（v1）；
-- 指令解析、栅格/前沿/存图、相机/激光定位、跟踪、搜索协调器、导航校验/直航、IMU 监控/航向、速度仲裁、麦轮里程计、串口协议 CRC/分帧、ICM-20948 驱动（v2）；
+- 指令解析、栅格/前沿/存图、相机/激光定位、跟踪、搜索协调器、导航校验/直航、IMU 监控/航向、速度仲裁、麦轮里程计、串口协议 CRC/分帧、ICM-45686 驱动（v2）；
 - 远程 VLA 地址发现/握手、请求构造、`auto` 回退、`remote` 失败停车、degraded 窗口（v3）；
 - 语音场景解析/状态机/播报、`/api/voice` 请求体、音箱/麦克风/电源监控、雷达解析、底盘映射（v3）；
 - 设备健康状态机、启动宽限期、频率/超时/非法数据、节点缺失、急停、设备过滤、HTTP 存活/就绪/鉴权/单设备/metrics 开关（healthcheck）。
@@ -1475,7 +1480,7 @@ python3 tests/voice_scenario_check.py
 2. **STM32 固件未升级**：主机侧二进制协议已实现，固件仍 ASCII；需按 §8 实现编码器/IMU 回传。
 3. **Nav2 参数是起步值**：`robot_radius`、速度、膨胀半径、DWB critics 需实车调参。
 4. **深度相机可选**：接入 Astra Pro 后优先深度测距，未接入/深度无效时回退激光/bbox 高度。
-5. **ICM-20948 磁力计需实测校准**：硬铁/软铁/安装偏航；电机干扰下只慢速校正。
+5. **ICM-45686 为 6 轴无磁力计**：航向靠陀螺 + EKF/AMCL；外接磁力计时再校准硬铁/软铁。
 6. **单地图/单楼层**：未实现多地图切换/电梯/多层。
 7. **动态目标**：搜索假设目标基本静止；移动目标跟踪需扩展预测/重规划。
 8. **目标检测模型**：颜色检测只适合演示；YOLO 需模型/算力；可接 Orin Nano。

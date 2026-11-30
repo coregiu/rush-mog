@@ -8,7 +8,7 @@ float64 yaw_variance
 float64 imu_rate_hz
 float64 odom_rate_hz
 bool imu_online
-bool mag_ok
+bool mag_ok  # 兼容字段；ICM-45686 无磁力计，通常为 false
 bool tf_ok
 # amcl / tf / odom / none
 string source

@@ -33,7 +33,8 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 import rclpy
 from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Odometry
-from rclpy.executors import ExternalShutdownException
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy,
@@ -256,6 +257,20 @@ class EdgeServerNode(Node):
         self._jpeg_bytes: Optional[bytes] = None
         self._jpeg_at = 0.0
         self._jpeg_warned = False
+        # MJPEG 图传：ROS 回调只投递"最新一帧"，JPEG 编码放到独立线程，
+        # 避免 1 Hz 的电源/音箱等阻塞回调把相机回调堵在 executor 里，
+        # 也避免编码慢于取流时在 DDS 队列里堆积旧帧（延迟的主要来源）。
+        self._jpeg_pending: Optional[Image] = None
+        self._jpeg_pending_lock = threading.Lock()
+        self._jpeg_wakeup = threading.Event()
+        self._jpeg_worker: Optional[threading.Thread] = None
+        self._jpeg_worker_stop = threading.Event()
+        self._stream_width = 0
+        self._stream_height = 0
+        self._cam_rx = 0
+        self._cam_enc = 0
+        self._cam_enc_ms = 0.0
+        self._cam_stat_at = time.monotonic()
         # 语音场景（L3）：网页/外部 HTTP 文本 -> /edge/voice_command；
         # 场景节点把 /center/scenario_status 发回来供 GET /api/voice 使用。
         scenario_cfg = dict(self.cfg.get("scenario") or {})
@@ -404,15 +419,24 @@ class EdgeServerNode(Node):
         )
         self.wheel_radius = float(base_cfg.get("wheel_radius", 0.048))
         self.wheel_names = wheel_names()
+        # 编码器方向修正在解析入库时做一次（左轮镜像安装常见 raw 前进为负），
+        # 这样 dashboard 的 wheel_mm_s、/odom、/joint_states 用的是同一套符号。
+        self._body_signs = (
+            float(base_cfg.get("sign_fl", 1.0)),
+            float(base_cfg.get("sign_fr", 1.0)),
+            float(base_cfg.get("sign_rl", 1.0)),
+            float(base_cfg.get("sign_rr", 1.0)),
+        )
         self.geometry = MecanumGeometry(
             wheel_radius=self.wheel_radius,
             wheelbase_x=float(base_cfg.get("wheelbase_x", 0.20)),
             track_y=float(base_cfg.get("track_y", 0.18)),
             encoder_cpr=float(base_cfg.get("encoder_cpr", 1320.0)),
-            sign_fl=float(base_cfg.get("sign_fl", 1.0)),
-            sign_fr=float(base_cfg.get("sign_fr", 1.0)),
-            sign_rl=float(base_cfg.get("sign_rl", 1.0)),
-            sign_rr=float(base_cfg.get("sign_rr", 1.0)),
+            # 方向已在 _body_signs 统一修正，geometry 不再重复取反。
+            sign_fl=1.0,
+            sign_fr=1.0,
+            sign_rl=1.0,
+            sign_rr=1.0,
         )
         self.odom_state = WheelOdometry(geometry=self.geometry, frame_id=self.odom_frame)
         self._wheel_positions = [0.0, 0.0, 0.0, 0.0]
@@ -476,6 +500,9 @@ class EdgeServerNode(Node):
         self.camera_enabled = bool(camera_cfg.get("enabled", True))
         self.camera_topic = str(camera_cfg.get("topic", "/camera/image_raw"))
         self.jpeg_quality = max(10, min(95, _int_or(camera_cfg.get("quality"), 70)))
+        # 只缩图传，不动 /camera/color/image_raw，感知链路保持原分辨率。
+        self._stream_width = max(0, min(1920, _int_or(camera_cfg.get("stream_width"), 0)))
+        self._stream_height = max(0, min(1080, _int_or(camera_cfg.get("stream_height"), 0)))
         self.mjpeg = MjpegServer(
             str(web_cfg.get("host", "0.0.0.0")),
             int(web_cfg.get("stream_port", 8080)),
@@ -493,13 +520,29 @@ class EdgeServerNode(Node):
                 )
             else:
                 self._cv_bridge = CvBridge()
+                self._camera_group = MutuallyExclusiveCallbackGroup()
                 self._camera_sub = self.create_subscription(
                     Image,
                     self.camera_topic,
                     self.on_image,
-                    qos_profile_sensor_data,
+                    # depth=1：只保留最新帧，编码慢时直接丢旧帧而不是排队。
+                    QoSProfile(
+                        depth=1,
+                        reliability=ReliabilityPolicy.BEST_EFFORT,
+                    ),
+                    callback_group=self._camera_group,
                 )
-                self.get_logger().info(f"camera stream topic: {self.camera_topic}")
+                self._jpeg_worker = threading.Thread(
+                    target=self._jpeg_loop,
+                    name="edge-camera-jpeg",
+                    daemon=True,
+                )
+                self._jpeg_worker.start()
+                self.get_logger().info(
+                    f"camera stream topic: {self.camera_topic} "
+                    f"(fps={self.stream_fps}, quality={self.jpeg_quality}, "
+                    f"stream_width={self._stream_width or 'native'})"
+                )
 
         # 雷达地图：/map + /scan + /center/pose 聚合给 dashboard（可选，缺失不影响控制）
         radar_cfg = dict(edge_cfg.get("radar") or {})
@@ -564,6 +607,11 @@ class EdgeServerNode(Node):
         self._power_timer = self.create_timer(
             1.0 / self.power_status_rate_hz,
             self.on_power_timer,
+            clock=self._steady_clock,
+        )
+        self._cam_stat_timer = self.create_timer(
+            5.0,
+            self.on_camera_stats_timer,
             clock=self._steady_clock,
         )
         self.speaker.start()
@@ -901,6 +949,23 @@ class EdgeServerNode(Node):
             String(data=json.dumps(payload, ensure_ascii=False))
         )
 
+    def on_camera_stats_timer(self) -> None:
+        """每 5 s 打一次图传吞吐，定位到底是回调丢帧还是编码慢。"""
+        now = time.monotonic()
+        window = max(1e-3, now - self._cam_stat_at)
+        rx = self._cam_rx
+        enc = self._cam_enc
+        encode_ms = self._cam_enc_ms
+        self._cam_rx = 0
+        self._cam_enc = 0
+        self._cam_enc_ms = 0.0
+        self._cam_stat_at = now
+        if rx or enc:
+            self.get_logger().debug(
+                f"camera stats: rx={rx / window:.1f}/s enc={enc / window:.1f}/s "
+                f"avg_encode={encode_ms / max(1, enc):.0f}ms"
+            )
+
     def power_status(self) -> dict:
         return self.power.status()
 
@@ -1050,7 +1115,7 @@ class EdgeServerNode(Node):
             )
 
     def _on_serial_line(self, line: str) -> None:
-        telemetry = parse_body_line(line)
+        telemetry = parse_body_line(line, signs=self._body_signs)
         if telemetry is None:
             return
         now = time.monotonic()
@@ -1285,13 +1350,53 @@ class EdgeServerNode(Node):
 
     # ------------------------------------------------------------- camera
     def on_image(self, msg: Image) -> None:
+        """相机回调只保留最新帧（微秒级），编码交给 ``_jpeg_loop``。"""
         if cv2 is None or self._cv_bridge is None:
             return
-        now = time.monotonic()
-        if (now - self._jpeg_at) < (1.0 / max(1, self.stream_fps)):
-            return
+        self._cam_rx += 1
+        with self._jpeg_pending_lock:
+            self._jpeg_pending = msg
+        self._jpeg_wakeup.set()
+
+    def _jpeg_loop(self) -> None:
+        while not self._jpeg_worker_stop.is_set():
+            self._jpeg_wakeup.wait(timeout=0.5)
+            self._jpeg_wakeup.clear()
+            if self._jpeg_worker_stop.is_set():
+                break
+            with self._jpeg_pending_lock:
+                msg = self._jpeg_pending
+                self._jpeg_pending = None
+            if msg is None:
+                continue
+            # 按 stream_fps 平滑节奏。注意不能用"距上一帧不足 1/fps 就丢弃"的
+            # 硬门限：相机帧间隔有抖动（实测 50–300 ms），硬门限会连带丢掉
+            # 紧跟其后的正常帧，把 10 fps 的流压成 4–5 fps。这里改为等待到
+            # 下个时隙，等待期间有更新帧就换最新的，绝不丢"最新一帧"。
+            delay = (1.0 / max(1, self.stream_fps)) - (time.monotonic() - self._jpeg_at)
+            if delay > 0:
+                self._jpeg_worker_stop.wait(delay)
+                if self._jpeg_worker_stop.is_set():
+                    break
+                with self._jpeg_pending_lock:
+                    newer = self._jpeg_pending
+                    self._jpeg_pending = None
+                if newer is not None:
+                    msg = newer
+            self._encode_jpeg(msg)
+
+    def _encode_jpeg(self, msg: Image) -> None:
+        started = time.monotonic()
         try:
             frame = self._cv_bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
+            width = int(self._stream_width)
+            if width > 0 and frame.shape[1] > width:
+                height = int(self._stream_height)
+                if height <= 0:
+                    height = max(1, int(round(frame.shape[0] * (width / float(frame.shape[1])))))
+                # 600 MHz 欠压降频时 INTER_AREA 要 ~47 ms、NEAREST 只要 ~3 ms；
+                # 图传优先延迟，0.75x 缩放用 NEAREST 的画质损失可接受。
+                frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_NEAREST)
             ok, encoded = cv2.imencode(
                 ".jpg",
                 frame,
@@ -1308,7 +1413,10 @@ class EdgeServerNode(Node):
         with self._jpeg_lock:
             self._jpeg_seq += 1
             self._jpeg_bytes = data
-            self._jpeg_at = now
+            # 记“开始编码”的时刻，节拍按帧起点算，避免编码耗时就多拖一个周期。
+            self._jpeg_at = started
+        self._cam_enc += 1
+        self._cam_enc_ms += (time.monotonic() - started) * 1000.0
         self._jpeg_warned = False
 
     def camera_snapshot(self) -> Tuple[int, Optional[bytes]]:
@@ -1892,6 +2000,14 @@ class EdgeServerNode(Node):
         except Exception:  # noqa: BLE001
             pass
         try:
+            self._jpeg_worker_stop.set()
+            self._jpeg_wakeup.set()
+            worker = self._jpeg_worker
+            if worker is not None and worker.is_alive():
+                worker.join(timeout=1.0)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             self.mjpeg.stop()
         except Exception:  # noqa: BLE001
             pass
@@ -1933,11 +2049,16 @@ def _param(key, label, value_literal, value_type, group, editable, unit, minimum
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = EdgeServerNode()
+    # 相机订阅在独立 callback group；用 2 线程 executor，1 Hz 的电源/音箱
+    # 阻塞回调（vcgencmd/pactl 子进程）不再拖住相机回调。
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        executor.shutdown()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

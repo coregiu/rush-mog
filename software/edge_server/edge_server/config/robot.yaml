@@ -1,5 +1,5 @@
 # ============================================================================
-# Rush-MoG 实车配置（树莓派/Orin + STM32 + LD19/LD06 + ICM-20948）
+# Rush-MoG 实车配置（树莓派/Orin + STM32 + LD19/LD06 + ICM-45686）
 # 用法：
 #   ros2 launch edge_server edge_server.launch.py \
 #       config_file:=<install>/share/edge_server/config/robot.yaml \
@@ -85,13 +85,13 @@ edge_server:
     base_frame: "base_link"
     imu_frame: "imu_link"
     # 以下参数必须实测标定，否则里程计会系统性偏差
-    wheel_radius: 0.048             # JGB37-520 + 97mm 麦轮，实测轮半径
+    wheel_radius: 0.0625            # 125mm 轮（直径 12.5cm），与 STM32 固件一致
     wheelbase_x: 0.20               # 前后轮轴距
     track_y: 0.18                   # 左右轮距
     encoder_cpr: 1320.0             # 输出轴每圈计数 = 11PPR * 减速比 * 4
-    sign_fl: 1.0
+    sign_fl: -1.0                 # 左轮编码器镜像安装：raw 前进为负，入库时取反
     sign_fr: 1.0
-    sign_rl: 1.0
+    sign_rl: -1.0                 # 同上
     sign_rr: 1.0
     battery_full_v: 12.6
     battery_empty_v: 10.0
@@ -128,7 +128,9 @@ edge_server:
       enabled: true
       topic: "/camera/color/image_raw"
       fps: 10
-      quality: 70
+      quality: 65
+      stream_width: 480            # MJPEG 输出宽度（0=原始 640）；只影响图传，不影响感知
+      stream_height: 0             # 0=按宽度等比缩放（480 -> 360）
     motion:
       keepalive_ms: 200
       raw_lease_sec: 1.0
@@ -197,7 +199,7 @@ edge_server:
     ros_params_url: "http://127.0.0.1:8090/ros/params"
     state_file: "~/.config/rush-mog/edge_params.json"
 
-  # ---------------------------------------------------------------- ICM-20948
+  # ---------------------------------------------------------------- ICM-45686
   # 方案 A（推荐）：IMU 接树莓派 I2C，enabled: true，启动 start_imu:=true
   # 方案 B：IMU 接 STM32，由旧 base_bridge 转发 /imu/data，enabled: false
   imu:
@@ -206,23 +208,16 @@ edge_server:
     address: "0x68"                 # SA0 接地 0x68，接 3.3V 为 0x69
     frame_id: "imu_link"
     rate_hz: 100.0
-    accel_fs: 1                     # ±4g
-    gyro_fs: 2                      # ±1000dps
-    dlpf: 3
+    accel_fs: 3                     # ICM-45686 枚举：3=±4g
+    gyro_fs: 2                      # 2=±1000dps
+    has_magnetometer: false         # ICM-45686 为 6 轴，无磁力计
     retry_sec: 2.0                  # 未接/未上电时自动重试初始化
     expected_rate_hz: 100.0
     max_gap_sec: 0.2
-    mag_norm_min_ut: 10.0
-    mag_norm_max_ut: 120.0
-    mag_disturb_ratio: 0.35
-    mag_declination_rad: 0.0        # 安装偏航 + 当地磁偏角，实测标定
     mount_yaw_rad: 0.0
-    mag_blend: 0.02
     calibration:
       accel_bias: [0.0, 0.0, 0.0]
       gyro_bias: [0.0, 0.0, 0.0]
-      mag_bias: [0.0, 0.0, 0.0]
-      mag_scale: [1.0, 1.0, 1.0]
 
   localization:
     pose_rate: 10.0
@@ -510,7 +505,9 @@ edge_server:
         type: camera
         topic: "/camera/color/image_raw"
         message_type: "sensor_msgs/msg/Image"
-        expected_rate_hz: 15.0
+        # Pi 4B 单线程 MJPEG 解码实测 7–10 Hz；x86_64 可达 15。min_rate_ratio=0.5，
+        # 设为 10 时 5 Hz 以上即 ok，不会因 Pi 的 10 Hz 上限误报 degraded。
+        expected_rate_hz: 10.0
         timeout_sec: 2.0
         required: true
       depth_camera:

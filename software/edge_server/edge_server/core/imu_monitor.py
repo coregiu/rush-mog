@@ -1,11 +1,11 @@
-"""ICM-20948 数据健康度与航向估计。
+"""ICM-45686 数据健康度与航向估计。
 
-ICM-20948 是 9 轴 IMU（3 轴加速度 + 3 轴陀螺 + AK09916 三轴磁力计）。本模块
-不负责 I2C 读取，而是消费 /imu/data 并回答三个问题：
+ICM-45686 是 **6 轴 IMU**（3 轴加速度 + 3 轴陀螺），没有磁力计。本模块不负责
+I2C 读取，而是消费 /imu/data 并回答三个问题：
 
 1. IMU 是否在线、频率是否足够、是否有跳变/饱和；
-2. 磁力计是否可用（小车电机/电池的磁场干扰会让磁航向不可信）；
-3. 融合后的平面航向（陀螺积分 + 磁航向慢速校正），供定位健康度与调试使用。
+2. 平面航向（陀螺积分；如未来外接磁力计，可选用磁航向慢速校正）；
+3. 输出供定位健康度与调试使用的 quality/yaw。
 
 真正的 EKF 融合由 robot_localization 完成；这里的结果用于门控和降级策略，
 不替代 EKF 输出。
@@ -29,6 +29,7 @@ class ImuStatus:
     accel_norm: float = 0.0
     gyro_norm: float = 0.0
     mag_norm: float = 0.0
+    mag_present: bool = False
     mag_ok: bool = False
     saturated: bool = False
     quality: float = 0.0
@@ -133,7 +134,10 @@ class ImuMonitor:
         mag_norm = 0.0
         mag_ok = False
         mag_yaw = None
-        if mag is not None:
+        mag_present = bool(
+            mag is not None and any(abs(float(v)) > 1e-9 for v in mag)
+        )
+        if mag_present:
             mx, my, mz = (float(mag[0]), float(mag[1]), float(mag[2]))
             mag_norm = math.sqrt(mx * mx + my * my + mz * mz)
             valid = self.mag_min <= mag_norm <= self.mag_max
@@ -173,7 +177,7 @@ class ImuMonitor:
         if saturated:
             quality -= 0.2
             reasons.append("gyro_saturation")
-        if mag is not None and not mag_ok:
+        if mag_present and not mag_ok:
             quality -= 0.1
             reasons.append("mag_disturbed")
         quality = max(0.0, min(1.0, quality))
@@ -186,6 +190,7 @@ class ImuMonitor:
             accel_norm=accel_norm,
             gyro_norm=gyro_norm,
             mag_norm=mag_norm,
+            mag_present=mag_present,
             mag_ok=mag_ok,
             saturated=saturated,
             quality=quality,

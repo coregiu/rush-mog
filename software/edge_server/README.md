@@ -1,14 +1,14 @@
 # edge_server（ROS2：Pi Edge Server + VLA + SLAM + 导航 + 目标搜索 + 健康检查）
 
-设计、架构与代码地图：[`docs/design/DESIGN.md`](docs/design/DESIGN.md)。
+设计、架构与代码地图：[`docs/DESIGN.md`](docs/DESIGN.md)。
 健康检查接口契约：[`docs/HEALTHCHECK.md`](docs/HEALTHCHECK.md)。
-部署、发布、启停与排障：[`docs/deploy/DEPLOY.md`](docs/deploy/DEPLOY.md)。
-硬件方案与缺口分析：[`hardware/SLAM_NAV.md`](../../hardware/SLAM_NAV.md)。
+部署、发布、启停与排障：[`docs/DEPLOY.md`](docs/DEPLOY.md)。
+硬件目标架构与接线/标定：[`hardware/README.md`](../../hardware/README.md)。
 
 本包在 v1 的 VLA 推理/安全/反向操作之上，补齐：
 
 - **SLAM 建图**：slam_toolbox 消费、地图保存/加载、前沿提取；
-- **定位**：ICM-20948 + 轮式里程计 EKF、AMCL/TF、定位健康度与初始位姿；
+- **定位**：ICM-45686 + 轮式里程计 EKF、AMCL/TF、定位健康度与初始位姿；
 - **自主导航**：Nav2 或内置直航，目标校验、停滞检测、超时/急停；
 - **目标搜索**：颜色/YOLO 检测、激光测距、map 投影、前沿探索、确认、接近；
 - **语音找东西（场景编排层）**：网页/HTTP 语音文本 → `voice_scenario_node`（L3）
@@ -16,7 +16,7 @@
   “找到拖鞋了”；支持“别找了”取消、目标切换、急停取消；
 - **分层架构**：基础能力层（`core/*` + ROS 能力节点）与场景编排层
   （`core/scenarios/*` + `voice_scenario_node`）解耦，新增场景只写编排。
-  详见设计文档 [`docs/design/DESIGN.md`](docs/design/DESIGN.md) §2.3；
+  详见设计文档 [`docs/DESIGN.md`](docs/DESIGN.md) §2.3；
 - **速度仲裁**：VLA/Nav2/反向/安全统一到唯一 `/cmd_vel`；
 - **远程 VLA 推理**：Center Server（`software/center_server`）启动时向 Edge 握手，
   Edge 在 `/api/center` 记录其 IP/端口；`vla_inference_node` 从注册表自动发现并
@@ -59,7 +59,7 @@
   `std_msgs`、`action_msgs`、`cv_bridge`、`message_filters`、`tf2_ros`、
   `python3-numpy`、`python3-opencv`、`python3-yaml`、`python3-serial`
 - 可选：
-  - `python3-smbus2`（Pi I2C 直连 ICM-20948）
+  - `python3-smbus2`（Pi I2C 直连 ICM-45686）
   - `pipewire`、`wireplumber`、`libspa-0.2-bluetooth`、`pulseaudio-utils`、
     `alsa-utils`、`espeak-ng`（蓝牙音箱播放/麦克风 + 中文 TTS；见 §5.6/§5.7）
   - `nav2_bringup`、`nav2_msgs`（Nav2 后端）
@@ -269,7 +269,7 @@ ros2 launch edge_server ekf.launch.py
 | `lidar_node` | LD19/D6 串口驱动：UART4 → `/scan`，可选 `base_link→laser_link` TF、`/lidar/status` |
 | `edge_server_node` | Pi Edge Server：80 网页/API、8080 MJPEG、STM32 串口、悬崖状态、蓝牙音箱/语音播报、HFP 录音与 `/edge/audio`、树莓派电源监控、`/odom`、`/joint_states`、`/base/status`、`/body/cliff_status`、`/body/audio_status`、`/body/mic_status`、`/body/power_status` |
 | `base_bridge_node` | 旧版 Pi ↔ STM32 二进制串口桥（legacy） |
-| `imu_node` | Pi I2C 直连 ICM-20948 → `/imu/data` |
+| `imu_node` | Pi I2C 直连 ICM-45686 → `/imu/data` |
 | `health_monitor_node` | 节点/设备健康、`/center/health`、`/center/healthcheck`、HTTP `:8090` |
 
 ---
@@ -425,7 +425,8 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 | `POST /cmd` | 统一控制入口：`button:` / `stick:` / `raw:` |
 | `GET/POST /cmd-button`、`/cmd-stick`、`/stop` | 旧页面兼容接口 |
 | `GET /status` | Pi 运行状态、串口/ROS/相机/运动状态（含当前指令 `motion`） |
-| `GET /api/body` | STM32 编码器遥测快照 + 当前指令/来源/持续时长 |
+| `GET /api/body` | STM32 编码器遥测快照 + 当前指令/来源/持续时长（轮询/兜底） |
+| `GET /api/body/stream` | SSE 实时推送 `/api/body` 同构数据（约 20Hz，`text/event-stream`）；dashboard 优先使用，失败自动回退 250ms 轮询 |
 | `GET /api/radar` | dashboard 雷达地图：降采样 `/map` + `/scan` + `/center/pose` 快照 |
 | `GET /api/events?limit=N` | 最近 N 条运行事件（命令、串口连接、急停、租约超时） |
 | `GET /api/speaker` | 蓝牙音箱连接/A2DP sink/TTS/播放队列状态 |
@@ -455,7 +456,7 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 `EdgeHttpApp` 内置一个**内存模块注册表**（最多 8 个外部模块）：
 
 1. Center Server 启动后 `POST /api/center/handshake`（JSON 或表单），字段见
-   [`center_server/deploy/README.md`](../center_server/deploy/README.md#6-握手协议center--edge)；
+   [`center_server/deploy/DEPLOY.md`](../center_server/deploy/DEPLOY.md)；
 2. Edge 以 TCP 对端 IP 为准（忽略 payload 的 `ip`），按 `infer_port`/`infer_path`
    生成 `infer_url`，记录 `base_url`、health/params 地址和模型 `meta`；
 3. `vla_inference_node` 按 `vla_engine.remote.discovery_url`（默认
@@ -714,7 +715,7 @@ TF 默认 `base_link → camera_link` 为 `x=0.08, y=0, z=0.22`，按实际安�
 验收：
 
 ```bash
-ros2 topic hz /camera/color/image_raw                 # ≈15 Hz
+ros2 topic hz /camera/color/image_raw                 # Pi 4B 约 7–10 Hz；x86 约 15 Hz
 ros2 topic hz /camera/depth/image_raw                 # 实测 ≈27 Hz（设备按支持集协商）
 ros2 topic echo /camera/depth/image_raw --once --field encoding   # 16UC1（mm）
 ros2 run tf2_ros tf2_echo base_link camera_link
@@ -724,7 +725,7 @@ curl -s http://192.168.3.26/api/modules/ros/health | python3 -m json.tool | grep
 
 ### 5.10 语音找东西（场景编排层）
 
-架构分层见设计文档 [`docs/design/DESIGN.md`](docs/design/DESIGN.md) §2：
+架构分层见设计文档 [`docs/DESIGN.md`](docs/DESIGN.md) §2：
 基础能力层负责“检测/建图/导航/搜索/播报”，场景编排层只负责
 “听懂 → 调能力 → 播报结果”。新增场景（跟随、巡逻、取物）只写编排。
 
@@ -977,7 +978,7 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
 1. **计算平台**：Pi 4B/5 或 Orin Nano 装 Ubuntu 22.04 + ROS2 Humble。
 2. **激光**：LD19/LD06 接 USB，驱动发布 `/scan`。
 3. **编码器 + 主控**：升级 STM32F103RCT6/F411，4 路编码器 + 4 路 PWM + 轮速 PID。
-4. **ICM-20948**：Pi I2C（`imu.enabled=true`）或 STM32 转发（旧 `base_bridge_node`）。
+4. **ICM-45686**：Pi I2C（`imu.enabled=true`）或 STM32 转发（旧 `base_bridge_node`）。
 5. **EKF**：`robot_localization` 融合 `/odom` + `/imu/data`，确认 TF。
 6. **SLAM**：`slam_stack.launch.py` + `ExecuteMission map`，保存地图。
 7. **定位**：AMCL/map_server，设置初始位姿。
@@ -986,7 +987,7 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
 10. **健康检查**：`robot_bringup.launch.py` 已启动 `health_monitor_node`；确认
     `curl http://127.0.0.1:8090/ros/health` 返回 `status=ok`，dashboard 经 Edge Server 读取。
 
-硬件选型、接线、引脚冲突、标定与验收见 [`hardware/SLAM_NAV.md`](../../hardware/SLAM_NAV.md)。
+硬件选型、接线、引脚冲突、标定与验收见 [`hardware/README.md`](../../hardware/README.md)。
 
 ---
 
@@ -999,7 +1000,7 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
 2. **STM32 固件仍为 ASCII**：Pi Edge Server 已直连 ASCII 协议；设计文档 §8.4 的二进制协议尚未在固件实现。
 3. **Nav2 参数起步值**：需实车调 `robot_radius`、速度、膨胀半径、DWB critics。
 4. **深度相机可选**：Astra Pro 接入后优先深度测距；未接入/深度无效时自动回退激光/bbox 高度，遮挡/高度变化精度有限。
-5. **磁力计需校准**：ICM-20948 受电机干扰时只慢速校正，不硬切航向。
+5. **ICM-45686 无磁力计**：航向由陀螺积分 + EKF/AMCL 提供；如未来外接磁力计，再启用 `imu.has_magnetometer` 并校准。
 6. **单地图/单楼层**：未实现多地图切换/电梯/多层。
 7. **动态目标**：搜索假设目标基本静止；移动目标需预测/重规划。
 8. **颜色检测仅演示**：真实场景建议 YOLO/YOLO-World；深度相机已接入 Astra Pro，可在 Pi 4B 上以 640×480@10Hz 运行。
@@ -1020,7 +1021,7 @@ software/edge_server/          # ROS 包根目录
 │   ├── config/                # config.yaml / robot.yaml / ekf.yaml / slam_toolbox.yaml / nav2_params.yaml
 │   ├── core/                  # 纯算法，可单测（含 health_monitor.py）
 │   ├── core/scenarios/        # L3 场景编排：voice_intent.py / find_object.py（不依赖 ROS）
-│   ├── drivers/               # ICM-20948
+│   ├── drivers/               # ICM-45686
 │   ├── edge_control.py        # 按钮/摇杆/运动保活/STM32 遥测纯逻辑
 │   ├── core/speaker.py        # 蓝牙音箱自动连接 + TTS/音频排队播放
 │   ├── core/microphone.py     # HFP 麦克风录音 + WAV/ROS AudioData

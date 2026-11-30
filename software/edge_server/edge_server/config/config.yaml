@@ -197,13 +197,13 @@ edge_server:
     odom_frame: "odom"
     base_frame: "base_link"
     imu_frame: "imu_link"
-    wheel_radius: 0.048
+    wheel_radius: 0.0625
     wheelbase_x: 0.20
     track_y: 0.18
     encoder_cpr: 1320.0
-    sign_fl: 1.0
+    sign_fl: -1.0                 # 左轮编码器镜像安装：raw 前进为负，入库时取反
     sign_fr: 1.0
-    sign_rl: 1.0
+    sign_rl: -1.0                 # 同上
     sign_rr: 1.0
     battery_full_v: 12.6
     battery_empty_v: 10.0
@@ -219,23 +219,16 @@ edge_server:
     address: "0x68"
     frame_id: "imu_link"
     rate_hz: 100.0
-    accel_fs: 1        # ±4g
-    gyro_fs: 2         # ±1000dps
-    dlpf: 3
+    accel_fs: 3        # ICM-45686 枚举：3=±4g
+    gyro_fs: 2         # 2=±1000dps
+    has_magnetometer: false  # ICM-45686 为 6 轴，无磁力计
     retry_sec: 2.0
     expected_rate_hz: 100.0
     max_gap_sec: 0.2
-    mag_norm_min_ut: 10.0
-    mag_norm_max_ut: 120.0
-    mag_disturb_ratio: 0.35
-    mag_declination_rad: 0.0
     mount_yaw_rad: 0.0
-    mag_blend: 0.02
     calibration:
       accel_bias: [0.0, 0.0, 0.0]
       gyro_bias: [0.0, 0.0, 0.0]
-      mag_bias: [0.0, 0.0, 0.0]
-      mag_scale: [1.0, 1.0, 1.0]
 
   localization:
     pose_rate: 10.0
@@ -359,7 +352,9 @@ edge_server:
       enabled: false
       topic: "/camera/image_raw"
       fps: 10
-      quality: 70
+      quality: 65
+      stream_width: 480            # MJPEG 输出宽度（0=原始分辨率）
+      stream_height: 0             # 0=按宽度等比缩放
     # dashboard「雷达地图」：缓存 /map + /scan + /center/pose，由 /api/radar 提供。
     radar:
       enabled: true

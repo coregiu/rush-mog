@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # 下载/更新 SmolVLA checkpoint 到本地目录（离线部署用）。
 #
-#   ./scripts/download_model.sh                                   # lerobot/smolvla_base -> ./models/smolvla_base
-#   ./scripts/download_model.sh my-org/rush-mog-smolvla ./models/rush-mog
+#   ./scripts/download_model.sh                                   # lerobot/smolvla_base -> <repo>/models/smolvla_base
+#   ./scripts/download_model.sh my-org/rush-mog-smolvla ../../models/rush-mog
 #
+# 默认落在仓库根目录 models/，与 deploy/docker-compose.yml 的 /models 挂载一致。
 # 也可以用 HF_TOKEN 下载私有仓库。
 set -euo pipefail
 
 MODEL="${1:-lerobot/smolvla_base}"
-DEST="${2:-$(cd "$(dirname "$0")/.." && pwd)/models/$(basename "$MODEL")}"
+DEST="${2:-$(cd "$(dirname "$0")/../../.." && pwd)/models/$(basename "$MODEL")}"
 
 mkdir -p "$DEST"
 echo ">>> 下载 ${MODEL} -> ${DEST}"

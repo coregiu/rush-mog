@@ -205,7 +205,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "start_imu",
                 default_value="false",
-                description="Start ICM-20948 I2C node on the companion computer",
+                description="Start ICM-45686 I2C node on the companion computer",
             ),
             *nodes,
         ]
