@@ -1,0 +1,126 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Sim camera renderer</title>
+<style>html,body{margin:0;background:#000;color:#0f0;font:12px monospace}canvas{display:block}</style>
+<script type="importmap">{ "imports": { "three": "/vendor/three.module.js", "three/addons/": "/vendor/jsm/" } }</script>
+</head>
+<body>
+<!-- Headless renderer of the onboard OV2640 camera.  Started by the hub in
+     headless Edge; renders the physics world from the car's camera at the
+     resolution/quality the ESP32 firmware configured (CAMCFG) and sends
+     [f64 pose time][JPEG] frames back to the hub over the WebSocket. -->
+<div id="st">starting</div>
+<script type="module">
+import { World3D, THREE, objectsInView } from '/world3d.js';
+
+const st = document.getElementById('st');
+const world = new World3D({ shadows: true });
+let renderer = null, cfg = { w: 320, h: 240, quality: 12, brightness: 0, fbCount: 1 };
+let poseT = 0, ws = null, busy = false, frames = 0, lastPose = 0, timer = null;
+// OV2640 QVGA delivers ~25-30 fps; the firmware stream paces itself at 50 ms.
+// When nobody pulls frames the hub says so and we idle at 2 fps.
+const ACTIVE_MS = 40, IDLE_MS = 500;
+let frameMs = IDLE_MS;
+
+function setupRenderer() {
+  if (!renderer) {
+    renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    world.sun.shadow.mapSize.set(1024, 1024);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    // not attached to the DOM: nothing for the compositor to redraw (saves CPU with SwiftShader)
+  }
+  renderer.setPixelRatio(1);
+  renderer.setSize(cfg.w, cfg.h, true);
+  // sensor brightness setting (-2..2) ~ exposure
+  renderer.toneMappingExposure = 1.05 * Math.pow(1.35, cfg.brightness || 0);
+  if (world.camera) { world.camera.aspect = cfg.w / cfg.h; world.camera.updateProjectionMatrix(); }
+}
+// esp32-camera jpeg_quality 0..63 (lower = better) -> browser JPEG quality
+const jpegQ = () => Math.max(0.3, Math.min(0.95, 1 - (cfg.quality ?? 12) / 50));
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws?role=camera`);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'hello') {
+      world.load(m.scene, m.car);
+      if (m.camcfg) cfg = { ...cfg, ...m.camcfg };
+      frameMs = m.demand ? ACTIVE_MS : IDLE_MS;
+      setupRenderer();
+    } else if (m.type === 'scene') {
+      world.load(m.scene, m.car || world.carDef);
+      setupRenderer();
+    } else if (m.type === 'camcfg') {
+      cfg = { ...cfg, ...m.cfg };
+      setupRenderer();
+    } else if (m.type === 'demand') {
+      const was = frameMs;
+      frameMs = m.active ? ACTIVE_MS : IDLE_MS;
+      if (m.active && was !== ACTIVE_MS) { clearTimeout(timer); frame(); } // react immediately
+    } else if (m.type === 'detect') {
+      detect(m).then(r => ws.send(JSON.stringify({ type: 'detections', id: m.id, ...r })))
+        .catch(e => ws.send(JSON.stringify({ type: 'detections', id: m.id, error: String(e && e.message || e) })));
+    } else if (m.type === 'pose') {
+      world.applyPose(m);
+      poseT = m.t;
+      lastPose = performance.now();
+    }
+  };
+  ws.onclose = () => { st.textContent = 'disconnected, retrying'; setTimeout(connect, 1000); };
+}
+
+// ---- /api/detect: same coco-ssd model the original PS2 page uses
+let model = null;
+function loadScript(src) {
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('load ' + src)); document.head.appendChild(s); });
+}
+async function detect(req) {
+  if (!model) {
+    await loadScript('/sdcard/tf.min.js');
+    await loadScript('/sdcard/coco-ssd.js');
+    model = await cocoSsd.load({ modelUrl: '/sdcard/models/coco-ssd/model.json' });
+  }
+  renderer.render(world.scene, world.camera);
+  const snap = document.createElement('canvas');
+  snap.width = cfg.w; snap.height = cfg.h;
+  snap.getContext('2d').drawImage(renderer.domElement, 0, 0);
+  const t0 = performance.now();
+  const preds = await model.detect(snap, 20, req.minScore ?? 0.4);
+  return {
+    poseT: poseT, size: [cfg.w, cfg.h], ms: Math.round(performance.now() - t0),
+    detections: preds.map(p => ({ class: p.class, score: +p.score.toFixed(3), bbox: p.bbox.map(Math.round) })),
+    groundTruth: objectsInView(world, cfg.w, cfg.h),
+  };
+}
+
+function frame() {
+  const t0 = performance.now();
+  if (renderer && world.camera && ws && ws.readyState === 1 && !busy && ws.bufferedAmount < 2e5) {
+    renderer.render(world.scene, world.camera);
+    const t = poseT;
+    busy = true;
+    renderer.domElement.toBlob(async (blob) => {
+      busy = false;
+      if (!blob || ws.readyState !== 1) return;
+      const jpg = new Uint8Array(await blob.arrayBuffer());
+      const buf = new Uint8Array(8 + jpg.length);
+      new DataView(buf.buffer).setFloat64(0, t, true);
+      buf.set(jpg, 8);
+      ws.send(buf);
+      frames++;
+      if (frames % 30 === 0) st.textContent = `${cfg.w}x${cfg.h} q=${cfg.quality} frames=${frames} ${jpg.length}B`;
+    }, 'image/jpeg', jpegQ());
+  }
+  // setTimeout, not rAF: rAF is throttled/unreliable in headless/background tabs
+  timer = setTimeout(frame, Math.max(1, frameMs - (performance.now() - t0)));
+}
+connect();
+frame();
+</script>
+</body>
+</html>

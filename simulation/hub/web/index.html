@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rush-MOG 仿真</title>
+<link rel="icon" href="data:,">
+<script src="/config.js"></script>
+<script type="importmap">{ "imports": { "three": "/vendor/three.module.js", "three/addons/": "/vendor/jsm/" } }</script>
+<style>
+:root{--bg:#14171c;--panel:#1d2128;--line:#2c323c;--fg:#dfe4ea;--dim:#8b95a3;--ok:#39c272;--warn:#f0b43c;--bad:#ef5350;--acc:#4ea1ff}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/1.4 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;overflow:hidden}
+#app{display:grid;grid-template-columns:auto 1fr 300px;grid-template-rows:40px 1fr;height:100vh}
+header{grid-column:1/4;display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--panel)}
+header b{font-size:15px;letter-spacing:.5px}
+header .sp{flex:1}
+button,select{background:#2a303a;color:var(--fg);border:1px solid #3a424e;border-radius:6px;padding:4px 10px;font:inherit;cursor:pointer}
+button:hover{background:#343b47}button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+#ps2wrap{border-right:1px solid var(--line);overflow:hidden;position:relative;background:#e8e8e8}
+#ps2{border:0;transform-origin:0 0;position:absolute;left:0;top:0;width:420px;height:860px;background:#fff}
+#center{position:relative;overflow:hidden;display:grid;grid-template-rows:1fr auto}
+#view{position:relative;overflow:hidden;min-height:0}
+#view canvas{display:block;width:100%;height:100%}
+#views{position:absolute;left:10px;top:10px;display:flex;gap:6px}
+#banner{position:absolute;left:50%;top:12px;transform:translateX(-50%);padding:6px 14px;border-radius:8px;background:rgba(239,83,80,.92);color:#fff;font-weight:600;display:none}
+#overlay{position:absolute;left:10px;bottom:10px;background:rgba(20,23,28,.75);border-radius:8px;padding:6px 10px;font:12px/1.5 ui-monospace,Consolas,monospace;pointer-events:none}
+#pip{position:absolute;right:10px;top:10px;width:240px;border:2px solid #000;border-radius:6px;background:#000;display:none}
+#pip img{display:block;width:100%}
+#pip span{position:absolute;left:6px;top:4px;color:#fff;font-size:11px;text-shadow:0 0 3px #000}
+#logs{height:170px;border-top:1px solid var(--line);display:grid;grid-template-rows:auto 1fr;background:#101317}
+#logbar{display:flex;gap:8px;align-items:center;padding:3px 8px;color:var(--dim);font-size:12px}
+#logbar label{cursor:pointer}
+#loglist{overflow:auto;font:12px/1.45 ui-monospace,Consolas,monospace;padding:2px 8px;white-space:pre-wrap;word-break:break-all}
+.l-warn{color:var(--warn)}.l-error{color:var(--bad)}.l-debug{color:#6c7684}
+.s-stm32{color:#7fc4ff}.s-esp32{color:#c79bff}.s-hub{color:#9fdc9f}.s-audio{color:#ffcf7a}.s-camera{color:#ff9fb0}
+aside{border-left:1px solid var(--line);overflow:auto;padding:8px 10px;background:var(--panel)}
+aside h3{margin:12px 0 6px;font-size:12px;color:var(--dim);font-weight:600;text-transform:uppercase;letter-spacing:.6px}
+aside h3:first-child{margin-top:2px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font:12px/1.5 ui-monospace,Consolas,monospace}
+.kv span:nth-child(odd){color:var(--dim)}
+table{border-collapse:collapse;width:100%;font:12px/1.5 ui-monospace,Consolas,monospace}
+td,th{padding:1px 4px;text-align:right}th{color:var(--dim);font-weight:500}td:first-child,th:first-child{text-align:left}
+.pins{display:flex;gap:4px;flex-wrap:wrap}
+.pin{width:30px;text-align:center;border-radius:4px;background:#2a303a;color:var(--dim);font:11px ui-monospace,monospace;padding:2px 0}
+.pin.hi{background:var(--ok);color:#06210f}
+.bar{height:8px;background:#2a303a;border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--acc)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;background:var(--bad)}.dot.ok{background:var(--ok)}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
+.hint{color:var(--dim);font-size:12px}
+@media (max-width:1100px){#app{grid-template-columns:auto 1fr;grid-template-rows:40px 1fr 260px}aside{grid-column:1/3;border-left:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <b>Rush-MOG 仿真</b>
+    <span class="hint" id="conn">连接中…</span>
+    <span class="sp"></span>
+    <select id="scene" title="场景"></select>
+    <button id="resetCar" title="小车回到起点">小车复位</button>
+    <button id="resetScene" title="场景物体与小车都复位">场景复位</button>
+    <button id="pause">暂停</button>
+    <button id="rec" title="录制 UART 输入与轨迹，可回放">● 录制</button>
+    <a href="/api" target="_blank" style="color:var(--acc)">API</a>
+  </header>
+  <div id="ps2wrap"><iframe id="ps2" title="小车原版遥控页面 (ESP32)"></iframe></div>
+  <div id="center">
+    <div id="view">
+      <div id="views">
+        <button data-v="chase" class="on">跟随</button>
+        <button data-v="top">俯视</button>
+        <button data-v="orbit">自由</button>
+        <button data-v="onboard">车载摄像头</button>
+        <button id="pipBtn" title="显示 ESP32 实际推出的视频流">ESP 视频流</button>
+      </div>
+      <div id="banner">⚠ 被挡住：轮子在转，车不动</div>
+      <div id="overlay"></div>
+      <div id="pip"><span>ESP32 :8080/stream</span><img id="pipImg" alt=""></div>
+    </div>
+    <div id="logs">
+      <div id="logbar">日志
+        <label><input type="checkbox" data-src="stm32" checked>STM32</label>
+        <label><input type="checkbox" data-src="esp32" checked>ESP32</label>
+        <label><input type="checkbox" data-src="hub" checked>hub</label>
+        <label><input type="checkbox" data-src="audio" checked>音频</label>
+        <label><input type="checkbox" id="dbg">调试级</label>
+        <span class="sp" style="flex:1"></span>
+        <button id="clearLog">清空</button>
+      </div>
+      <div id="loglist"></div>
+    </div>
+  </div>
+  <aside>
+    <h3>小车</h3>
+    <div class="kv" id="car"></div>
+    <h3>轮子</h3>
+    <table id="wheels"><thead><tr><th></th><th>模式</th><th>占空</th><th>rpm</th><th>打滑</th></tr></thead><tbody></tbody></table>
+    <h3>STM32 引脚</h3>
+    <div class="pins" id="pins"></div>
+    <div class="kv" id="pwm" style="margin-top:6px"></div>
+    <h3>语音模块 JQ6500</h3>
+    <div class="kv" id="audio"></div>
+    <label class="hint"><input type="checkbox" id="playAudio"> 在浏览器播放提示音</label>
+    <h3>碰撞</h3>
+    <div class="kv" id="coll"></div>
+    <h3>进程 / 性能</h3>
+    <div class="kv" id="sys"></div>
+  </aside>
+</div>
+<script type="module" src="/viewer.js"></script>
+</body>
+</html>
