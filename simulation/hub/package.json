@@ -6,7 +6,7 @@
   "main": "hub.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node hub.js"
+    "start": "node --max-old-space-size=128 --max-semi-space-size=4 hub.js"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",

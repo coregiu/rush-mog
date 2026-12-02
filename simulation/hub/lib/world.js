@@ -172,8 +172,8 @@ class World {
       const cw = [pos.x + centre[0], pos.y + centre[1], pos.z + centre[2]];
       // ground contact: ray from the wheel centre straight down
       // The floor top is y = 0, so a wheel this low is certainly in contact (same
-      // answer as the ray).  Skipping the ray there matters: ~4000 ray hits/s
-      // slowly grow Rapier's WASM heap (measured 142 -> 298 MB over 4 h).
+      // answer as the ray).  Skipping the ray there saves ~4000 ray queries/s and
+      // the garbage they create (the hub runs with a capped V8 heap, see start_sim.cmd).
       const reach = car.wheelRadius + 0.012;
       const onFloor = cw[1] <= reach && Math.abs(cw[0]) < this.floorHalf[0] && Math.abs(cw[2]) < this.floorHalf[1];
       const hit = onFloor || W.castRay(new RAPIER.Ray({ x: cw[0], y: cw[1], z: cw[2] }, { x: 0, y: -1, z: 0 }), reach, true, undefined, undefined, undefined, b);

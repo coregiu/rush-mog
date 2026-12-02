@@ -17,4 +17,6 @@ if not exist "hub\node_modules\three" (
 )
 echo Rush-MOG simulator - UI http://127.0.0.1:8000/   API http://127.0.0.1:8000/api
 echo Close this window or press Ctrl+C to stop.
-node hub\hub.js --open %*
+rem The heap cap keeps memory flat: the 1 kHz physics loop churns short-lived objects
+rem and V8 otherwise keeps growing its heap reservation (live data stays ~10 MB).
+node --max-old-space-size=128 --max-semi-space-size=4 hub\hub.js --open %*

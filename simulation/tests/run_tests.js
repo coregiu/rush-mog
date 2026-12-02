@@ -13,6 +13,8 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
+// same V8 heap cap as start_sim.cmd (keeps hub memory flat under the 1 kHz loop)
+const HUB_NODE_FLAGS = ['--max-old-space-size=128', '--max-semi-space-size=4'];
 const H = process.env.SIM_URL || 'http://127.0.0.1:8000';
 const ESP = process.env.ESP_URL || 'http://127.0.0.1:8001';
 const STREAM = process.env.STREAM_URL || 'http://127.0.0.1:8080';
@@ -427,7 +429,7 @@ async function main() {
   let child = null;
   if (!(await up())) {
     console.log('simulator not running, starting it ...');
-    child = spawn(process.execPath, [path.join(ROOT, 'hub', 'hub.js'), '--quiet'], { stdio: 'ignore', windowsHide: true });
+    child = spawn(process.execPath, [...HUB_NODE_FLAGS, path.join(ROOT, 'hub', 'hub.js'), '--quiet'], { stdio: 'ignore', windowsHide: true });
     for (let i = 0; i < 100 && !(await up()); i++) await sleep(200);
   }
   // wait for the firmware + camera to be ready
