@@ -344,7 +344,7 @@ edge_server:
   instruction:
     object_labels:
       cup: ["杯子", "水杯", "马克杯", "cup", "mug"]
-      bottle: ["瓶子", "水瓶", "bottle"]
+      bottle: ["瓶子", "水瓶", "矿泉水", "bottle", "water bottle"]
       person: ["人", "人员", "person"]
       box: ["盒子", "箱子", "box"]
       ball: ["球", "小球", "ball"]
@@ -372,18 +372,27 @@ edge_server:
         aliases: ["客厅", "living room"]
     home_pose: [0.0, 0.0, 0.0]
 
-  # ---------------------------------------------------------------- 语音场景
-  # 分层：web/ASR -> /edge/voice_command -> voice_scenario_node(L3)
-  #       -> /center/search_object(L2) -> 探索/导航/检测/接近 -> /body/say
-  # 说明：target_label 必须与检测器输出一致；拖鞋的 canonical label 是 slipper。
+  # ---------------------------------------------------------------- 场景编排
+  # 分层：web/ASR -> /edge/scenario_command -> scenario_node(L3)
+  #       -> /center/{search_object,navigate_to,explore}(L2) -> /body/say
+  # 场景只做编排；能力是否可用由 skills 段声明，缺失时诚实降级。
   scenario:
     voice_topic: "/edge/voice_command"          # 兼容：外部 ASR/旧接口
     command_topic: "/edge/scenario_command"  # 通用场景指令（JSON: text/source/request_id）
     mission_request_topic: "/center/mission_request"
     search_action: "/center/search_object"
+    explore_action: "/center/explore"
+    navigate_action: "/center/navigate_to"
+    map_service: "/center/map_control"
     say_topic: "/body/say"
     status_topic: "/center/scenario_status"
+    pose_topic: "/center/pose"
+    targets_topic: "/center/target_detections"
+    safety_topic: "/center/safety_state"
     status_rate_hz: 1.0
+    tick_rate_hz: 5.0
+    enabled: ["find_object", "follow_person", "fetch_object"]
+    # 找物（find_object）参数
     max_duration_sec: 300.0
     min_confidence: 0.5
     standoff_distance: 0.6
@@ -392,6 +401,51 @@ edge_server:
     announce_start: true
     announce_milestones: true
     announce_progress_sec: 30.0
+    # 跟随（follow_person）：search person -> 持续导航保持 standoff
+    follow:
+      target_label: "person"
+      display_name: "你"
+      standoff_distance: 1.2
+      stop_distance: 0.8
+      lost_timeout_sec: 3.0
+      nav_restart_distance: 1.0
+      nav_max_age_sec: 8.0
+      nav_timeout_sec: 8.0
+      replan_interval_sec: 1.0
+      replan_distance: 0.5
+      retry_after_sec: 2.0
+      cancel_grace_sec: 3.0
+      search_timeout_sec: 60.0
+      max_duration_sec: 1800.0
+      min_confidence: 0.5
+      confirm_hits: 2
+      goal_tolerance_xy: 0.30
+      goal_tolerance_yaw: 0.50
+      announce_start: true
+      announce_milestones: true
+      announce_progress_sec: 30.0
+    # 取物（fetch_object）：search -> arm.pick -> navigate home -> arm.place
+    fetch:
+      standoff_distance: 0.6
+      max_duration_sec: 300.0
+      search_timeout_sec: 120.0
+      min_confidence: 0.5
+      action_timeout_sec: 30.0
+      arm_pick_skill: "arm.pick"
+      arm_place_skill: "arm.place"
+      # 空 = 用 instruction.home_pose；也可写 [x, y, yaw] 或 {x,y,yaw,frame_id}
+      delivery_pose: []
+      announce_start: true
+      announce_milestones: true
+
+  # 能力目录：场景层只按 skill id 调用；缺失能力不伪造成功。
+  skills:
+    arm.pick:
+      enabled: false          # 机械臂 IK/夹爪节点接入后改为 true
+      endpoint: ""
+    arm.place:
+      enabled: false
+      endpoint: ""
 
   # ---------------------------------------------------------------- 安全
   safety:
@@ -491,7 +545,7 @@ edge_server:
       - navigation_node
       - target_detector_node
       - object_search_node
-      - voice_scenario_node
+      - scenario_node
       - edge_server_node
       - health_monitor_node
     http:

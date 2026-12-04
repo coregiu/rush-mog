@@ -1,7 +1,8 @@
 # edge_server 设计文档
 
-> 版本：v3.0（2026-11）
-> 本文档由原 `DESIGN.md`、`ARCHITECTURE_LAYERS.md`、`CODE_MAP.md` 合并而成，是 `edge_server` 的唯一设计说明。
+> 版本：v4.0（2026-12）
+> 本文档由原 `DESIGN.md`（v3 的接口/模块/部署）与 `ARCHITECTURE.md`（v4 的
+> 分层评审/能力契约/场景编排）合并而成；`ARCHITECTURE.md` 已并入本文档，不再单独维护。
 > 适用硬件：树莓派 4B/5 或 Jetson Orin Nano + STM32 + 2D 激光 + ICM-45686 + 4 路编码器。
 >
 > 配套文档：
@@ -9,14 +10,15 @@
 > - [健康检查契约](HEALTHCHECK.md)
 > - [硬件架构与选型](../../../hardware/README.md)
 >
-> 代码基线：2026-11-14，`software/edge_server` + `software/body_control`。
+> 代码基线：2026-12-04，`software/edge_server` + `software/body_control` + `software/custom_msgs`。
 
 **文档地图**
 
 | 章节 | 内容 |
 |---|---|
-| §0–§1 | 版本状态、设计目标与原则 |
-| §2 | 分层架构、L2/L3/L4、硬件拓扑、Edge Server 与 ROS 边界 |
+| §0 | 版本与验证状态 |
+| §1 | 设计目标、v4 现状评审、设计原则 |
+| §2 | 分层架构、能力目录、场景编排、三类场景配方、状态契约、部署拓扑 |
 | §3 | 能力边界（输入/输出） |
 | §4 | 软件结构、进程形态、节点总览、启动命令 |
 | §5 | 模块详细设计 |
@@ -24,8 +26,11 @@
 | §7 | ROS 话题/服务/Action、HTTP/Web 接口 |
 | §8 | STM32 ASCII 协议与固件结构 |
 | §9 | 配置系统 |
-| §10–§11 | 异常处理、实时性与性能 |
-| §12–§14 | 启动顺序、测试、当前限制与路线图 |
+| §10–§12 | 异常处理、实时性与性能、启动顺序 |
+| §13 | 测试策略与结果 |
+| §14 | 当前限制、路线图、设计决策（ADR） |
+| §15 | v4 重构落地、兼容与迁移 |
+| 附录 | 代码地图、测试覆盖点、常用命令 |
 
 ---
 
@@ -34,87 +39,286 @@
 | 项目 | 状态 |
 |---|---|
 | 代码 | `software/edge_server`（ament_python，ROS 2 Humble） |
-| 消息/动作 | `software/custom_msgs`（v0.2.0） |
+| 消息/动作 | `software/custom_msgs`（v0.2.0；v4 **未修改**任何 `.msg/.srv/.action`） |
 | 构建 | `colcon build --packages-select custom_msgs edge_server` 通过 |
-| 单元测试 | `pytest tests -q`：180 passed（含远程 VLA/握手 26 项、语音场景 9 项、`/api/voice` + `/api/scenario` 2 项） |
-| 健康检查 | `test_health_monitor.py` + `test_health_http.py`：29 passed；ROS/HTTP 手工联调通过 |
+| 单元测试 | `pytest tests -q`：201 passed（含场景框架/跟随/取物 18 项、找物 9 项、远程 VLA/握手 26 项、场景 HTTP 2 项） |
+| 健康检查 | `test_health_monitor.py` + `test_health_http.py`：29 passed |
 | VLA/安全端到端 | `end_to_end_check.py`：7/7 passed |
 | SLAM/导航/搜索联调 | `slam_nav_check.py` + `fake_slam_robot.py`：6/6 passed |
-| 语音找东西联调 | `voice_scenario_check.py` + `fake_slam_robot.py`：3/3 passed（找到/取消/状态链） |
+| 找物场景联调 | `voice_scenario_check.py` + `fake_slam_robot.py`：3/3 passed（v3 基线；v4 兼容由场景链路检查覆盖） |
+| 场景链路（无硬件） | `scenario_chain_check.py`：8/8 passed（找物/跟随/急停/取物降级/mission） |
 | 真实 VLA 模型 | 仓库不带权重；Center Server 提供 SmolVLA，离线回退规则桩，接口固定 |
 | STM32 协议 | 当前 ASCII 固件由 `edge_server_node` 直连；二进制协议主机侧保留为 legacy |
 
+> v4 的验证结论：找物场景行为/接口保持兼容；跟随/取物是纯逻辑场景 +
+> `scenario_node` 适配，已在假 Action server 下端到端通过；真实跟随手感与
+> 机械臂抓取仍需实车/硬件接入后验证，见 §14。
+
 ---
 
-## 1. 设计目标
+## 1. 设计目标与现状评审
 
-`edge_server` 是 Rush-MOG 的**决策与任务中心**。在 v1 的 VLA 推理、安全、反向操作之上，v2/v3 增加五类能力：
+### 1.1 设计目标
 
-1. **SLAM 建图**：消费 2D 激光与里程计，控制 slam_toolbox 建图、保存/加载地图、发布前沿。
-2. **定位**：消费 ICM-45686、轮式里程计、AMCL/TF，输出定位健康度与 map 系位姿，门控导航。
-3. **自主导航**：把“去某点/探索/回家”转成 Nav2 或内置直航的速度指令，带目标校验、停滞检测、超时。
-4. **目标搜索**：相机检测 + 激光测距 + 地图投影 + 前沿探索 + 目标确认 + 接近，返回目标位姿。
+`edge_server` 是 Rush-MOG 的**决策、任务与场景中心**。在 v1 的 VLA 推理/安全/反向操作
+之上，v2/v3 已增加：
+
+1. **SLAM 建图**：消费 2D 激光与里程计，控制 slam_toolbox 建图、保存/加载地图、发布前沿；
+2. **定位**：消费 ICM-45686、轮式里程计、AMCL/TF，输出定位健康度与 map 系位姿，门控导航；
+3. **自主导航**：把“去某点/探索/回家”转成 Nav2 或内置直航的速度指令，带目标校验、停滞检测、超时；
+4. **目标搜索**：相机检测 + 激光测距 + 地图投影 + 前沿探索 + 目标确认 + 接近，返回目标位姿；
 5. **健康检查**：ROS 节点/话题 + 全部连接设备，HTTP 供同机 Edge Server/dashboard 调用。
 
-设计原则：
+v4 增加第六项，也是本次重构的核心：
 
-- **分层**：任务层（mission）→ 导航层（nav）→ 速度层（mux）→ 执行器（STM32）。
-- **单一速度出口**：所有来源经 `velocity_mux_node` 仲裁后只发布一个 `/cmd_vel`。
-- **可降级**：没有 Nav2 用内置直航；没有 slam_toolbox 用内置 PGM/YAML 存图；没有深度相机用激光/bbox 估距。
-- **可观测**：每个子系统都有状态话题，便于 HMI/日志/故障定位。
-- **安全优先**：急停、障碍、数据超时、低电量、定位丢失都能覆盖普通任务。
+6. **场景编排**：把“找拖鞋/跟着我/拿给我”拆成对既有原子/组合能力的调用，
+   场景只负责“下一步做什么、说什么、何时取消”；能力缺失时显式失败或降级。
+
+设计原则见 §1.3；分层与能力契约见 §2。
+
+### 1.2 现状评审（v4）
+
+#### 1.2.1 已经做对的部分
+
+| 现状 | 评价 |
+|---|---|
+| `core/*.py` 纯逻辑与 `ros_nodes/*` 适配分离 | ✅ 可单测，方向正确 |
+| `/cmd_vel` 单一出口 + `velocity_mux` 仲裁 + `safety_manager` 兜底 | ✅ 安全边界清晰，场景层不能绕过 |
+| `object_search_node` 把“探索→确认→接近”封装成一个 Action | ✅ 组合能力放在能力层，语义通用 |
+| `FindObjectScenario` 不 import rclpy，返回 effect | ✅ L3 的正确雏形 |
+| `custom_msgs` 定义 Action/消息，接口稳定 | ✅ 跨节点契约清楚 |
+| `health_monitor` 纯逻辑 + 配置驱动 | ✅ 可扩展性的正面案例 |
+
+#### 1.2.2 结构化问题
+
+**P1：L3 不是“场景层”，仍是“单场景节点”。**
+
+重构前 `ros_nodes/voice_scenario_node.py` 561 行，Action 生命周期代码占了大部分：
+`_generation`、`_goal_handle`、`_result_future`、`_wait_and_send_goal`、
+`_on_goal_response`、`_on_search_result`、1 Hz 状态发布、急停取消、mission 转发。
+效果类型只有 `speak / start_search / cancel_search`。新增“跟着我”需要
+`navigate_to` + 持续目标更新，“拿给我”需要 `arm.pick/place` + 返航导航；
+按原结构只能扩 `if/elif`，或复制一份节点。
+
+**结论：缺的不是场景代码，而是“场景 ↔ 能力”的通用调用契约。**
+
+**P2：能力层没有统一契约，场景被迫理解传输细节。**
+
+| 能力 | 原传输 | 场景层要知道什么 |
+|---|---|---|
+| 搜索 | Action `/center/search_object` | ActionClient、wait_for_server、goal、result、cancel |
+| 导航 | Action `/center/navigate_to` | 同上 + PoseStamped 构造 |
+| 探索 | Action `/center/explore` | 同上 |
+| 播报 | Topic `/body/say` | publisher |
+| 建图 | Service `/center/map_control` | service client、request/response |
+| 检测 | Topic `/center/target_detections` | 消息字段、坐标系、跟踪 id |
+| 位姿 | Topic `/center/pose` | 消息字段 |
+
+同一个“调用一个能力”，有四种写法，场景层越写越像 ROS 适配层。
+
+**P3：两个编排中心，任务生命周期有两套。**
+
+- `task_manager_node`（1177 行）：VLA 单步、`ExecuteTask`/`ExecuteMission`、
+  map/explore/search/navigate/return_home 子任务、mission 锁、子 Action 管理；
+- `voice_scenario_node`（561 行）：语音/文本场景、搜索 Action、播报、取消、急停。
+
+遇到非找物 mission 时，场景节点发布 `/center/mission_request` 交给 `task_manager_node`。
+一个用户指令可能横跨两个编排器，取消/超时/状态各维护一套
+（`_generation` 与 `_mission_lock`），容易出竞态。
+
+**v4 的边界：** 交互式、可打断、多轮播报的场景（找物/跟随/取物）归 L3
+`scenario_node`；一次性长任务（建图/探索/导航/回家）继续归 `task_manager_node`；
+场景层通过 `mission` 效果显式转交。
+
+**P4：`edge_server_node` 是 L1/L4 混合的“上帝节点”。**
+
+`ros_nodes/edge_server_node.py` 2068 行，同时承担 HTTP/Web API、场景/语音入口、
+STM32 串口、`/cmd_vel` 到地盘、遥测到 `/odom`、音箱/TTS、麦克风、电源、MJPEG、
+雷达快照、模块注册表、参数在线修改、健康代理；`edge_web.py` 另有 1704 行路由。
+任何上层场景/网页改动都可能触碰底盘链路。
+
+**v4 不重写这个节点**（风险高、收益低），但明确：新增场景只依赖
+`/edge/scenario_command` 和 `/center/scenario_status`，不直接改 `edge_server_node`
+的运动/串口逻辑；后续可把 HTTP 路由、图传、音箱拆成独立模块。
+
+**P5：跟随/取物的能力缺口没有被建模。**
+
+- `person` 只是 `instruction.object_labels` 的一个检测 label；
+- 没有“持续跟踪人”的组合能力，只有 `target_detector_node` 的 `TargetList`；
+- 机械臂只有 `/arm/trajectory` 发布点，没有 `/arm/joint_states` 发布者、
+  没有 pick/place Action、没有夹爪反馈；
+- `health.devices.arm` 明确报 `unknown`。
+
+v4 把这些缺口变成能力目录里的**显式 unavailable**，场景启动前检查并降级，
+而不是在场景里写一条永远不成功的抓取链路。
+
+**P6：可观测性是“各写各的 JSON”。**
+
+`/center/scenario_status` 是自由 JSON，搜索/导航/任务各有
+`SearchStatus`/`NavStatus`/`MissionStatus`。v4 保留 JSON（兼容 dashboard/
+`GET /api/scenario`），但约定统一字段：`scenario / state / active /
+target_label / display_name / detail / elapsed_sec / confidence /
+last_command / last_source / last_dispatch / calls[] / available_skills[] /
+emergency_stop / updated_ms`。
+
+**P7：配置/启动是“节点清单”，不是“场景/能力注册表”。**
+
+`launch/edge_server.launch.py` 硬编码节点和 `start_*` 开关；新增场景要同时改
+`setup.py`、launch、config、health expected_nodes。v4 增加
+`scenario.enabled`、`scenario.follow.*`、`scenario.fetch.*`、
+`skills.<id>.{enabled,endpoint,timeout_sec}`，以 `SkillCatalog` 为唯一查询入口。
+
+### 1.3 设计原则
+
+1. **原子能力稳定，组合向上。** 传感器/执行器/导航/检测的接口不因场景变化而改；
+   新场景只写编排。
+2. **场景只输出效果，不直接调用 ROS。** 纯逻辑场景不 import rclpy，不发布
+   `/cmd_vel`，不解析串口，不调用 OpenCV。
+3. **能力可用性显式声明。** 缺失能力返回失败或降级，不伪造成功。
+4. **生命周期由运行时统一管理。** 启动、取消、抢占、超时、急停、状态发布不再
+   每个场景复制一遍。
+5. **安全链路独立。** 场景可以取消任务，但急停/障碍/低电量/定位丢失仍由
+   `safety_manager_node` + `velocity_mux_node` 兜底。
+6. **兼容优先。** 既有 HTTP、Topic、Action、启动参数和 dashboard 行为不变；
+   重构以“新增适配层 + 旧入口转发”的方式落地。
+7. **先可测，再可跑。** 新场景先写纯逻辑单测，再接 ROS 适配。
 
 ---
 
-## 2. 系统架构
+## 2. 分层架构、能力契约与场景编排
 
-### 2.1 四层模型
+### 2.1 四层模型（L2 内再分 atomic / composite）
+
+沿用项目既有编号：L1 平台/驱动、L2 能力、L3 场景、L4 接入。v4 没有新增
+顶层编号，而是把 L2 **拆成两个子层**，让“原子能力”和“组合能力”的边界显式化。
 
 ```text
-┌────────────────────────────────────────────────────────────────────┐
-│ L4 交互/接入层                                                      │
-│  手机网页语音、HTTP /api/voice、ROS /edge/voice_command、dashboard   │
-└───────────────────────────────┬────────────────────────────────────┘
-                                │ 文本 / 状态
-┌───────────────────────────────▼────────────────────────────────────┐
-│ L3 场景编排层（Scenario）                                            │
-│  voice_scenario_node + FindObjectScenario                          │
-│  “听懂了 → 开始找 → 播报进度 → 找到/失败 → 播报结果”                  │
-└───────────────────────────────┬────────────────────────────────────┘
-                                │ Action / Topic（只调用能力）
-┌───────────────────────────────▼────────────────────────────────────┐
-│ L2 基础能力层（Capability）                                          │
-│  语音播报 / 目标检测 / 建图定位 / 导航 / 搜索探索 / 安全 / 底盘        │
-│  纯逻辑模块 + 薄 ROS 适配节点，可以被任何场景复用                       │
-└───────────────────────────────┬────────────────────────────────────┘
-                                │ ROS2 / 串口 / I2C / UART / ALSA
-┌───────────────────────────────▼────────────────────────────────────┐
-│ L1 平台与驱动层（Platform / Driver）                                 │
-│  ROS2 Humble、相机/雷达/IMU 驱动、STM32 固件、蓝牙音箱、Linux          │
-└────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│ L4 接入/交互层                                                        │
+│  手机语音 Web Speech、POST /api/voice、POST /api/scenario/execute、   │
+│  dashboard 文本输入、VLA / 外部 ASR、未来调度器                       │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │ 文本 / JSON / 状态
+┌───────────────────────────────▼──────────────────────────────────────┐
+│ L3 场景编排层（scenario_node + core/scenarios/*）                     │
+│  IntentRouter → ScenarioRuntime → Scenario（纯状态机）→ ScenarioEffect │
+│  找物 / 跟随 / 取物；负责“下一步做什么、说什么、何时取消”              │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │ ScenarioEffect: call/cancel/speak/mission
+┌───────────────────────────────▼──────────────────────────────────────┐
+│ L2 能力层（capability）                                               │
+│  ┌ L2b 组合能力（composite）──────────────────────────────────────┐   │
+│  │ search.object（探索+确认+接近）、search.explore、navigate_to、│   │
+│  │ follow_target（待接入）、arm.pick/place（待接入）              │   │
+│  └───────────────────────────────────────────────────────────────┘   │
+│  ┌ L2a 原子能力（atomic）─────────────────────────────────────────┐   │
+│  │ 底盘运动、定位、建图控制、目标检测/测距/跟踪、播报、电源、      │   │
+│  │ 安全、健康；core/* 纯逻辑 + ros_nodes/* 薄适配                  │   │
+│  └───────────────────────────────────────────────────────────────┘   │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │ ROS Action / Service / Topic
+┌───────────────────────────────▼──────────────────────────────────────┐
+│ L1 平台与驱动层                                                       │
+│  ROS 2 Humble、slam_toolbox、Nav2、EKF、相机/雷达/IMU 驱动、           │
+│  STM32 固件、Linux、蓝牙、systemd                                      │
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
 | 层 | 职责 | 主要位置 |
 |---|---|---|
 | L4 交互/接入 | 语音/HTTP/网页/dashboard，只收发文本与状态 | `web/`、`edge_server/edge_web.py` |
-| L3 场景编排 | 解析意图、推进场景状态机、决定“说什么/下一步做什么” | `core/scenarios/`、`ros_nodes/voice_scenario_node.py` |
-| L2 基础能力 | 搜索、导航、检测、建图、播报、安全、底盘 | `core/*.py` + `ros_nodes/*_node.py` |
+| L3 场景编排 | 解析意图、推进场景状态机、决定“说什么/下一步做什么” | `core/scenarios/`、`ros_nodes/scenario_node.py`、`skill_executor.py` |
+| L2b 组合能力 | 搜索、导航、探索等通用组合，可被任意场景复用 | `core/object_search.py`、`core/nav_supervisor.py` 等 + `ros_nodes/*_node.py` |
+| L2a 原子能力 | 底盘、定位、建图控制、检测、播报、安全、健康 | `core/*.py` + `ros_nodes/*_node.py` |
 | L1 平台/驱动 | ROS 2、传感器驱动、STM32 固件、蓝牙、Linux | `drivers/`、`launch/`、`software/body_control` |
 
-**分层规则：**
+### 2.2 依赖规则与目录映射
 
-- **L3 不直接发布 `/cmd_vel`，不解析串口，不调用 OpenCV。** 它只调用 L2 暴露的 Action/Topic，并根据结果决定“说什么、下一步做什么”。
-- **L2 不知道“找拖鞋”这种业务语义。** `object_search_node` 只负责“搜索某个 label”，`target_detector_node` 只负责“检测/测距/投影”。
-- **L2 的纯逻辑不 import rclpy。** `SearchCoordinator`、`InstructionParser`、`FindObjectScenario` 都能在 pytest 里直接实例化。
-- **安全永远在能力层兜底。** 场景层可以取消任务，但急停、障碍、超时、低电量仍由 `safety_manager_node` / `velocity_mux_node` 保证。
-- **依赖只向下。** 新增场景只写 L3 编排，不修改 L2。
+| 规则 | 说明 |
+|---|---|
+| 只允许向下依赖 | L3 → L2b → L2a → L1；L2 不允许依赖 L3 |
+| L3 不 import rclpy | `core/scenarios/*` 全部可 pytest 直接实例化 |
+| L3 不发布 `/cmd_vel` | 速度只能由导航/动作生成器/安全层发布 |
+| L2b 不知道用户语义 | `search.object` 只认 label，不认“拖鞋/找东西场景” |
+| L2a 不知道场景 | `object_search_node` 不判断“是不是语音触发” |
+| 安全永远最高优先级 | 场景取消 ≠ 安全急停；急停由 `safety_manager` 直接覆盖 |
+| 能力缺失显式失败 | `SkillCatalog` 声明，`skill.result(ok=false)` 回传 |
+| 契约变更走消息 | 高频/强类型接口用 `custom_msgs`，低频状态用 JSON |
 
-### 2.2 基础能力层（L2）
+```text
+software/edge_server/
+├── edge_server/core/
+│   ├── skills.py                  # L2 能力目录（atomic/composite）
+│   ├── scenarios/
+│   │   ├── framework.py           # L3 运行时/意图/效果/事件
+│   │   ├── find_object.py         # 找物场景（v3 行为兼容）
+│   │   ├── follow_person.py       # 跟随场景
+│   │   ├── fetch_object.py        # 取物场景
+│   │   └── voice_intent.py        # 文本 -> find/cancel
+│   ├── object_search.py           # L2b 搜索组合决策
+│   └── ...
+├── ros_nodes/
+│   ├── scenario_node.py           # L3 ROS 适配（取代 voice_scenario_node）
+│   ├── skill_executor.py          # L3→L2 效果执行器
+│   ├── voice_scenario_node.py     # 兼容入口（18 行）
+│   ├── object_search_node.py      # L2b 搜索能力
+│   └── ...
+└── config/
+    ├── robot.yaml                 # 实车：scenario/skills 配置
+    └── config.yaml                # 仿真/桌面
+```
+
+### 2.3 能力目录（SkillCatalog）
+
+#### 2.3.1 描述符
+
+```python
+@dataclass(frozen=True)
+class SkillDescriptor:
+    skill: str          # search.object
+    layer: str          # atomic / composite
+    transport: str      # action / service / topic / stream
+    endpoint: str       # /center/search_object
+    description: str
+    enabled: bool
+    timeout_sec: float
+```
+
+`SkillCatalog` 提供：
+
+```python
+catalog.has("search.object")                    # 是否可用
+catalog.missing(("search.object", "arm.pick"))  # ['arm.pick']
+catalog.available_skills()                      # 状态发布用
+catalog.as_dict()                               # 调试/API 用
+```
+
+endpoint 解析优先级：`scenario.*` 显式配置 > `skills.<id>.endpoint` > 代码默认值。
+这样既能让能力目录成为单一来源，也不破坏 v3 已经写好的 `scenario.*` 配置。
+
+#### 2.3.2 当前能力清单
+
+| skill id | 层 | 传输 | endpoint | 可用 | 使用场景 |
+|---|---|---|---|---|---|
+| `speech.say` | atomic | topic | `/body/say` | ✅ | 找物/跟随/取物 |
+| `perception.targets` | atomic | topic | `/center/target_detections` | ✅ | 跟随 |
+| `localization.pose` | atomic | topic | `/center/pose` | ✅ | 跟随/取物 |
+| `map.info` | atomic | topic | `/center/map_info` | ✅ | 建图/搜索 |
+| `mapping.control` | atomic | service | `/center/map_control` | ✅ | 建图场景 |
+| `search.object` | composite | action | `/center/search_object` | ✅ | 找物/跟随/取物 |
+| `search.explore` | composite | action | `/center/explore` | ✅ | 探索/建图 |
+| `navigation.navigate_to` | composite | action | `/center/navigate_to` | ✅ | 跟随/取物/回家 |
+| `task.mission` | atomic | topic | `/center/mission_request` | ✅ | 建图/探索/导航 |
+| `safety.emergency_stop` | atomic | service | `/center/emergency_stop` | ✅ | 全局 |
+| `arm.pick` | composite | action | `""` | ❌ | 取物（待接入） |
+| `arm.place` | composite | action | `""` | ❌ | 取物（待接入） |
+
+#### 2.3.3 能力实现映射
 
 | 能力 | 纯逻辑 | ROS/进程适配 | 对外契约 |
 |---|---|---|---|
-| 语音输入 | 浏览器 Web Speech / 外部 ASR | `audio.js` → `POST /api/voice`；或外部节点发布 | `/edge/voice_command`（`std_msgs/String`） |
-| 意图解析 | `instruction_parser.py` | 场景节点内调用 | `MissionSpec` / `VoiceCommand` |
+| 语音输入 | 浏览器 Web Speech / 外部 ASR | `audio.js` → `POST /api/voice`；或外部节点发布 | `/edge/voice_command`、`/edge/scenario_command` |
+| 意图解析 | `instruction_parser.py`、`scenarios/framework.py` | `scenario_node` 内调用 | `Intent` / `MissionSpec` |
 | 语音播报/音箱 | `speaker.py` | `edge_server_node` | `/body/say`、`/api/speaker/*`、`/body/audio_status` |
 | 麦克风录音 | `microphone.py` | `edge_server_node` | `/api/microphone/*`、`/edge/audio`、`/body/mic_status` |
 | 电源监控 | `power.py` | `edge_server_node` | `/api/power`、`/body/power_status` |
@@ -127,127 +331,398 @@
 | 搜索/探索 | `object_search.py` | `object_search_node` | `/center/search_object`、`/center/explore`（Action） |
 | 安全 | `safety_checker.py` | `safety_manager_node` | `/center/safety_state` |
 | 速度仲裁/底盘 | `velocity_mux.py`、`body_drive.py` | `velocity_mux_node`、`edge_server_node` | `/cmd_vel`、STM32 UART |
+| 场景编排 | `scenarios/*`、`skills.py` | `scenario_node`、`skill_executor.py` | `/center/scenario_status`、`/edge/scenario_command` |
 
-**“搜索”本身已是组合能力。** `object_search_node` 内部组合了“前沿探索 → 发现候选 → 停车确认 → 接近目标 → 返回 found + target_pose”，场景层只需调用：
+### 2.4 能力缺口与接入契约
 
-```text
-/center/search_object(target_label="slipper")
-```
+| 缺口 | 现状 | 接入时需要的契约 | 场景侧变化 |
+|---|---|---|---|
+| 人的持续跟踪 | 只有 `TargetList`，无稳定 track 状态 | `perception.targets` 提供稳定 track_id/位置；`follow_target` Action 或场景继续用 navigate 复规划 | 跟随场景可切换到 `follow_target` 组合能力 |
+| 机械臂抓取 | 只有 `/arm/trajectory` 发布点 | `arm.pick` Action：Goal(label, pose, approach_pose)，Result(ok, info)，Feedback(state) | 打开 `skills.arm.pick.enabled`；注册 handler |
+| 机械臂放置 | 无 | `arm.place` Action：Goal(label, delivery_pose) / Result | 打开 `skills.arm.place.enabled`；注册 handler |
+| 递物给移动中的人 | 无 owner pose 跟踪 | `delivery_pose` 可动态更新（人当前位置 + standoff） | 取物场景 delivery pose 由跟随能力提供 |
 
-这是分层的关键：**能力层可以是组合的，但语义必须通用**（“搜索某个标签”），而不是“语音找拖鞋”。
+> **原则：** 能力没接上时，场景的 `required_skills` 检查或降级路径必须让用户听到
+> 真实原因，而不是“任务成功”。
 
-**能力层稳定性要求。** 新增场景时不应修改 L2；只有以下情况才改：
+### 2.5 场景编排模型
 
-- 新增传感器/执行器；
-- 新增一种检测器（例如 YOLO-World 开放词表）；
-- 修改导航/搜索的安全策略；
-- 新增 ROS Action/Topic 契约。
-
-### 2.3 场景编排层（L3）
-
-“语音找拖鞋”表面上是一个功能，实际横跨语音识别、意图解析、自主探索、目标检测、导航、TTS 播报；写进一个节点会迅速变成不可测试的“大泥球”，第二个场景（跟随、巡逻、取物）还要复制大半逻辑。因此把“能做什么”（L2 能力）和“在什么场景下按什么顺序做”（L3 场景）拆开。
-
-一个场景不直接“干活”，而是：**接收事件 → 推进自己的状态机 → 产出一组效果（effect）→ 由 ROS 适配节点翻译成 Action/Topic 调用。**
-
-当前实现：
+#### 2.5.1 一次指令的完整链路
 
 ```text
-core/scenarios/voice_intent.py   文本 → VoiceCommand(find/cancel/ignore)
-core/scenarios/find_object.py    FindObjectScenario：找东西场景状态机
-ros_nodes/voice_scenario_node.py ROS 适配：订阅语音、调用 Action、播报
+用户说“跟着我”
+  │
+  ▼
+POST /api/scenario/execute（L4，edge_server_node）
+  │  publish /edge/scenario_command JSON
+  ▼
+scenario_node.on_scenario_command
+  │  ScenarioRuntime.handle_text
+  ▼
+IntentRouter.resolve
+  │  Intent(kind="follow", target_label="person")
+  ▼
+ScenarioRuntime._start_scenario
+  │  检查 enabled / required_skills
+  ▼
+FollowPersonScenario.start
+  │  effects: [speak("好的，我来跟着你。"), call(search.object, person)]
+  ▼
+RosSkillExecutor.execute
+  │  ActionClient /center/search_object
+  ▼
+object_search_node（L2b）
+  │  feedback: search.status
+  │  result:   search.result
+  ▼
+ScenarioNode._on_skill_event
+  │  ScenarioRuntime.handle_event
+  ▼
+FollowPersonScenario.handle_event / tick
+  │  effects: call(navigation.navigate_to, standoff)
+  ▼
+navigation_node → /nav/cmd_vel → velocity_mux → /cmd_vel → STM32
 ```
 
-**效果类型：**
+#### 2.5.2 四类对象
 
-| effect | 含义 | 适配节点动作 |
+| 对象 | 位置 | 职责 |
 |---|---|---|
-| `speak` | 播报一句话 | 发布 `/body/say` |
-| `start_search` | 开始搜索某个 label | 调用 `/center/search_object` Action |
-| `cancel_search` | 取消当前搜索 | `cancel_goal_async()` |
-| `publish_status` | 状态有变化 | 发布 `/center/scenario_status` |
+| `Intent` | `core/scenarios/framework.py` | 文本归一化后的意图：find/follow/fetch/cancel/map/... |
+| `Scenario` | `core/scenarios/*.py` | 纯状态机：输入事件，输出效果 |
+| `ScenarioEffect` | 同上 | 效果：say / call skill / cancel skill / mission |
+| `ScenarioEvent` | 同上 | 能力回灌：search.status/result、nav.result、targets、pose、safety |
 
-> 纯逻辑场景只返回 `ScenarioEffect`，不 import rclpy，因此可以像普通 Python 对象一样单测；ROS 适配节点只做“翻译”，不写业务判断。
+#### 2.5.3 效果协议
 
-**新增一个场景的步骤：**
+```python
+# 播报
+speak("好的，我来跟着你。")
 
-1. 在 `core/scenarios/` 写纯逻辑状态机，输入事件、输出 `ScenarioEffect`；
-2. 在 `ros_nodes/` 写薄适配节点，订阅输入、调用 L2 Action、发布播报/状态；
-3. 在 `config/*.yaml` 加 `scenario.<name>` 参数；
-4. 在 `launch/edge_server.launch.py` 增加 `start_<name>` 开关；
-5. 在 `tests/` 加纯逻辑单测；
-6. 更新本文档与 README 的入口说明。
+# 调用能力（参数由技能适配器解释）
+call_skill("search.object", target_label="person", explore_if_not_found=True)
+call_skill("navigation.navigate_to", x=1.2, y=0.8, yaw=0.0, frame_id="map")
 
-**约束：** 第 1 步不要 import rclpy；第 2 步不要写业务判断；场景节点不要直接发布 `/cmd_vel`。
+# 取消某类能力的所有在途调用
+cancel_skill("search.object", "person seen")
+cancel_skill("navigation.navigate_to", "replan")
 
-**设计取舍：**
-
-- **为什么不把场景逻辑塞进 `task_manager_node`？** `task_manager` 是通用任务状态机/任务入口，适合 VLA、建图、导航、搜索等一次性 mission；语音找东西包含“多轮播报、可打断、可切换目标”的交互语义，单独放场景层更清晰。两者可共存：场景层调用搜索 Action，`task_manager` 仍可被 HMI 或其他任务调用。
-- **为什么用 `std_msgs/String` 而不是新增自定义状态消息？** 场景状态是低频、可读性优先的观测数据，JSON 字符串便于网页直接使用，也避免因新增 `.msg` 而必须同时升级 `custom_msgs`。未来需要强类型/高频传输时，再替换成 `custom_msgs/ScenarioStatus`，场景纯逻辑不用改。
-- **为什么场景层不直接读 `/center/target_detections`？** “搜索/确认/接近”的完整策略已经在 `SearchCoordinator` 里，场景层重复消费检测结果会形成第二套搜索逻辑；场景层只消费搜索 Action 的进度/结果。
-
-**后续场景示例**（都不需要改 `object_search_node` / `target_detector_node`）：
-
-```text
-“跟着我” → FollowScenario：订阅 target_detections(label=person) → navigate_to / 速度能力
-           → “跟丢了” → 搜索能力 → “找到了，继续跟”
-“取杯子” → FindObjectScenario（找到杯子）→ ArmCapability（抓取）
-           → NavigateTo（送到指定点）→ Speak（“放好了”）
+# 转交长任务给 task_manager
+forward_mission(spec, text="建图", source="voice")
 ```
 
-### 2.4 交互/接入层（L4）
+| effect | 执行器动作 |
+|---|---|
+| `speak` | 发布 `/body/say` |
+| `start_search` | 兼容旧找物场景，转成 `search.object` |
+| `cancel_search` | 取消 `search.object` 调用 |
+| `call` | 按 `skill` 分发 Action/Service/Topic |
+| `cancel` | 取消该 skill 的在途调用 |
+| `mission` | 组装 `TaskRequest` 发布 `/center/mission_request`，回传 `mission.dispatched` |
 
-项目早期尝试过车载 ASR，但电机噪声导致识别率很差；当前把**语音识别**放在手机/终端（Web Speech API），树莓派只接收文本：
+#### 2.5.4 事件协议
 
-- 识别算力在手机，不占树莓派；
-- 不受电机噪声影响；
-- 任何能发 HTTP 的终端都能当语音入口。
+| event | 来源 | 关键字段 | 使用场景 |
+|---|---|---|---|
+| `search.started` | Action accepted | target_label, call_id | 找物/跟随 |
+| `search.status` | Action feedback | state, detail, explored_ratio, best_confidence, task_id | 找物/跟随/取物 |
+| `search.result` | Action result | found, info, confidence, target_pose, approach_pose, distance_m, task_id | 找物/跟随/取物 |
+| `search.start_failed` | Action 不可用/拒绝 | reason, task_id | 找物/跟随/取物 |
+| `nav.result` | NavigateTo result | success, info, final_pose, goal_id | 跟随/取物 |
+| `skill.result` | Service/其他 Action | skill, ok, detail | 取物/建图 |
+| `targets` | `/center/target_detections` | observations[]（label/track_id/x/y/frame_id/confidence） | 跟随 |
+| `pose` | `/center/pose` | x/y/yaw/frame_id | 跟随 |
+| `safety` | `/center/safety_state` | emergency_stop, reason | 全局 |
+| `mission.dispatched` | 执行器发布后 | online, text, source | 建图/导航转交 |
 
-**三条等价入口**最终都进入同一个场景节点，行为一致：
+#### 2.5.5 调用代际
 
-```text
-A. 手机网页语音
-   Web Speech API → POST /api/voice {"text":"帮我找一下拖鞋"}
-   → edge_server_node 发布 /edge/voice_command
+`search.object` 用 `task_id`，`navigate_to` 用 `goal_id` 标记一次调用；
+场景只接受“当前代”的结果，旧调用迟到的 result 不会污染新状态。
+这是跟随/取物能够安全取消、重规划的前提。
 
-B. 任意 HTTP 客户端
-   curl -X POST -d '帮我找一下拖鞋' http://<pi>/api/voice
+### 2.6 场景协议与运行时
 
-C. 任意 ASR 节点/脚本
-   ros2 topic pub /edge/voice_command std_msgs/String "{data: '帮我找一下拖鞋'}"
+#### 2.6.1 场景协议
+
+```python
+class Scenario(Protocol):
+    name: str
+    required_skills: Sequence[str]
+    optional_skills: Sequence[str]
+    emergency_speech: str
+
+    @property
+    def active(self) -> bool: ...
+    def start(self, intent, now, ctx) -> List[ScenarioEffect]: ...
+    def handle_event(self, event, now) -> List[ScenarioEffect]: ...
+    def tick(self, now) -> List[ScenarioEffect]: ...
+    def cancel(self, reason, now, speech="") -> List[ScenarioEffect]: ...
+    def status(self, now) -> Dict[str, Any]: ...
 ```
 
-**状态回显：** `voice_scenario_node` 以 1 Hz（变化即发）发布 `/center/scenario_status`：
+`ScenarioRuntime` 统一处理：
+
+- `enabled` 场景白名单；
+- `required_skills` 缺失时播报并拒绝启动；
+- 新场景抢占旧场景：先 `cancel` 旧场景，再 `start` 新场景；
+- 同一场景再次收到指令：交给场景自己决定“切换目标/重启”；
+- 急停：取消当前场景并播报该场景的 `emergency_speech`；
+- 每次事件/定时 tick 后刷新终态，终态场景不再接收事件；
+- 统一状态输出。
+
+#### 2.6.2 时序：取消/抢占
+
+```text
+用户：“跟着我”（当前在找拖鞋）
+  runtime._start_scenario(follow)
+    ├─ find_object.cancel("superseded", speech="好的，切换任务。")
+    │    -> [cancel_search, speak]
+    └─ follow_person.start(intent)
+         -> [speak("好的，我来跟着你。"), call(search.object, person)]
+  executor 先取消旧 search goal，再发新的 person search goal
+```
+
+### 2.7 三类场景编排配方
+
+#### 2.7.1 找拖鞋（`find_object`）
+
+**目标：** 用户说“帮我找一下拖鞋”，机器人建图/探索、检测、接近，播报结果。
+
+**能力组合：**
+
+```text
+search.object("slipper", explore_if_not_found=true)
+  = 前沿探索 + 目标检测 + 候选确认 + 导航接近（L2b 内部完成）
++ speech.say
+```
+
+**状态机：**
+
+```text
+IDLE ──“找拖鞋”──► SEARCHING ──found──► SUCCEEDED
+  ▲                    │  │
+  │                    │  └── failed/timeout ──► FAILED
+  │                    └── “别找了”/急停/切换 ──► CANCELED
+  └──────────────────── 下一次指令
+```
+
+**配置：** `scenario.max_duration_sec / min_confidence / standoff_distance /
+explore_if_not_found / save_map / announce_*`。
+
+**保持兼容：** 状态值仍为 `idle/searching/succeeded/failed/canceled`；
+`/body/say` 文案不变；`/api/voice`、`/api/scenario` 不变。
+
+**SLAM 的关系：** 找物前如果地图未就绪，`search.object` 的
+`explore_if_not_found=true` 会先通过 map 能力启动建图/探索；建图本身仍由
+`slam_toolbox` + `map_manager_node` 完成，场景不直接操作 SLAM。要单独建图时，
+用户说“建图”，场景层转交 `task_manager`。
+
+#### 2.7.2 跟着我（`follow_person`）
+
+**目标：** 用户说“跟着我”，机器人找到人并保持跟随；跟丢后搜索，找到后继续。
+
+**能力组合：**
+
+```text
+search.object("person")           找到人（探索/确认/接近）
+perception.targets                持续收到人的 map 系观测
+navigation.navigate_to            每次导航到“人前方 standoff 米”
+speech.say                        开始/看到/跟丢/恢复/停止播报
+```
+
+**状态机：**
+
+```text
+IDLE ──“跟着我”──► SEARCHING ──看到人（map 系，连续 confirm_hits）──► FOLLOWING
+                      │                                                │  │
+                      │ 搜索超时                                        │  │ 人 > lost_timeout 未更新
+                      ▼                                                │  ▼
+                    FAILED ◄── 搜索超时 ──────────────────────────── LOST
+                                                                       │
+                                                重新看到人 ◄───────────┘
+```
+
+**跟随控制（L3 暂时承担）：**
+
+```text
+person P, robot R, standoff d
+目标 G = P + d * unit(R - P)      # 机器人站在人与自己连线上，距人 d
+if |G - 上次目标| > replan_distance:
+    取消旧 nav goal，等 result 后发新 goal
+if 人距机器人 <= stop_distance:
+    取消 nav，保持距离，不反复发 goal
+```
+
+关键参数：
+
+| 参数 | 默认 | 作用 |
+|---|---|---|
+| `standoff_distance` | 1.2 m | 跟随时与人保持的距离 |
+| `stop_distance` | 0.8 m | 小于此距离不再前进 |
+| `lost_timeout_sec` | 3.0 s | 多久没看到人判定跟丢 |
+| `nav_restart_distance` | 1.0 m | 目标点移动多少后取消重规划 |
+| `nav_max_age_sec` | 8.0 s | 单次 nav goal 最长执行时间 |
+| `cancel_grace_sec` | 3.0 s | 取消旧 goal 后等待 result 的宽限 |
+| `replan_distance` | 0.5 m | 目标点变化小于此值保持不动 |
+| `search_timeout_sec` | 60 s | 跟丢后重新搜索的最长时间 |
+| `max_duration_sec` | 1800 s | 单次跟随总时长 |
+
+**并发安全：** 同一时刻最多一个 nav goal；重规划时先 `cancel` 并等待
+`nav.result`，再发新 goal，避免两个导航目标同时写 `/nav/cmd_vel`。
+`task_id/goal_id` 代际过滤保证旧结果不影响新状态。
+
+**当前限制：**
+
+- 人的位置依赖 `target_detector_node` 的 map 系投影；如果定位/相机不稳，会频繁
+  lost → search；
+- 人检测需要 YOLO/YOLO-World 输出 `person` label；
+- 控制循环目前放在 L3（便于快速验证）。当策略稳定后，应提升为 L2b 组合能力
+  `follow_target`（Action），L3 只负责说“跟着我/别跟了”和播报。
+
+#### 2.7.3 拿给我（`fetch_object`）
+
+**目标：** 用户说“把桌上的矿泉水拿给我”，机器人找到、抓取、带回、放下/递出。
+
+**能力组合：**
+
+```text
+search.object(目标)                 找到并接近
+arm.pick                            抓取（当前未接入）
+navigation.navigate_to(delivery)    返回主人/投放点
+arm.place                           放下/递出（当前未接入）
+speech.say                          开始/拿到/送达/失败播报
+```
+
+**状态机：**
+
+```text
+IDLE ──“把杯子拿给我”──► SEARCHING ──found──► AT_OBJECT
+                                                │
+                    ┌───────────────────────────┴──────────────────┐
+                    │ arm 不可用                                    │ arm 可用
+                    ▼                                               ▼
+                  FAILED ◄── pick 失败 ───────────────────────── PICKING
+                                                                    │ ok
+                                                                    ▼
+                  FAILED ◄── nav 失败 ───────────────────────── RETURNING
+                                                                    │ ok
+                                                                    ▼
+                  FAILED ◄── place 失败 ─────────────────────── PLACING
+                                                                    │ ok
+                                                                    ▼
+                                                                SUCCEEDED
+```
+
+**降级路径（当前实车）：**
+
+```text
+skills.arm.pick.enabled=false
+  -> 找到目标后播报：“找到杯子了，但机械臂还没接入，我先停在它旁边。”
+  -> state=failed, detail="arm.pick unavailable"
+```
+
+这比“任务成功”更诚实，也给机械臂接入留下明确接口：打开配置、实现
+pick/place Action 后，场景编排无需改动。
+
+**接入机械臂后需要补：**
+
+1. `arm_node`：订阅 `/arm/trajectory`，发布 `/arm/joint_states`；
+2. `arm.pick` Action：Goal 带目标 label/pose/approach_pose，Result 带 ok/info；
+3. `arm.place` Action：Goal 带 delivery_pose；
+4. 配置：
+   ```yaml
+   skills:
+     arm.pick:  {enabled: true, endpoint: "/arm/pick"}
+     arm.place: {enabled: true, endpoint: "/arm/place"}
+   ```
+5. 在 `scenario_node` 里注册 Action 适配器（或独立 arm adapter）：
+   ```python
+   node.skill_executor.register_handler("arm.pick", send_pick_goal)
+   node.skill_executor.register_handler("arm.place", send_place_goal)
+   ```
+   适配器把 Action Result 回传为
+   `ScenarioEvent("skill.result", {"skill": "arm.pick", "ok": ...})`。
+6. 场景侧已实现，无需改 `fetch_object.py`。
+
+**投放点：** `scenario.fetch.delivery_pose` 为空时使用 `instruction.home_pose`。
+未来“递到人手里”可通过跟随能力动态更新 delivery pose。
+
+### 2.8 场景状态契约
+
+`/center/scenario_status` 是 `std_msgs/String`（JSON），1 Hz + 变化即发，
+TRANSIENT_LOCAL。`GET /api/voice` / `GET /api/scenario` 返回最近一帧。
 
 ```json
 {
   "ok": true,
-  "state": "searching",
-  "target_label": "slipper",
-  "display_name": "拖鞋",
-  "detail": "explore frontier (1.20, 0.80)",
-  "search_state": "exploring",
+  "scenario": "follow_person",
+  "state": "following",
+  "active": true,
+  "target_label": "person",
+  "display_name": "你",
+  "detail": "following to (0.80, 0.00)",
   "elapsed_sec": 12.4,
-  "confidence": 0.0,
-  "last_utterance": "帮我找一下拖鞋",
+  "confidence": 0.92,
+  "target": [2.0, 0.0],
+  "distance_m": 2.0,
+  "nav_active": true,
+  "search_active": false,
+  "last_command": "跟着我",
+  "last_source": "voice",
+  "last_request_id": "scenario_voice_1760000000000",
+  "last_dispatch": "follow",
+  "emergency_stop": false,
+  "calls": [
+    {"call_id": "navigation_navigate_to_3", "skill": "navigation.navigate_to", "state": "active", "age_sec": 1.2, "canceled": false}
+  ],
+  "available_skills": ["speech.say", "search.object", "navigation.navigate_to"],
   "updated_ms": 1760000000000
 }
 ```
 
-Edge Server 缓存该 JSON，`GET /api/voice` 返回给网页；网页据此更新“正在找 / 找到了 / 没找到”，不需要轮询 ROS。
+状态含义：
 
-### 2.5 硬件与部署拓扑
+| 场景 | state |
+|---|---|
+| 找物 | `idle/searching/succeeded/failed/canceled` |
+| 跟随 | `idle/searching/following/lost/failed/canceled` |
+| 取物 | `idle/searching/at_object/picking/returning/placing/succeeded/failed/canceled` |
+
+配置片段：
+
+```yaml
+edge_server:
+  scenario:
+    enabled: ["find_object", "follow_person", "fetch_object"]
+    status_rate_hz: 1.0
+    tick_rate_hz: 5.0
+    follow:
+      target_label: "person"
+      standoff_distance: 1.2
+      lost_timeout_sec: 3.0
+    fetch:
+      arm_pick_skill: "arm.pick"
+      arm_place_skill: "arm.place"
+      delivery_pose: []
+  skills:
+    arm.pick:  {enabled: false, endpoint: ""}
+    arm.place: {enabled: false, endpoint: ""}
+```
+
+### 2.9 硬件与部署拓扑
 
 ```text
 ┌──────────────────────────────────────────────────────────────┐
 │ 云端 / PC（可选）                                             │
-│   edge_server：VLA、任务编排、HMI、日志、地图管理             │
+│   Center Server：SmolVLA 推理；Edge 可远程做任务编排/HMI/日志 │
 └──────────────────────────┬───────────────────────────────────┘
                            │ DDS / Wi-Fi（建议 5GHz 或有线）
 ┌──────────────────────────▼───────────────────────────────────┐
 │ 机载 Linux（Pi 4B/5 或 Orin Nano）                             │
 │   Edge Server :80/:8080（网页/API/图传 + STM32 串口）           │
 │   ROS2 Humble：激光/相机驱动、EKF、slam_toolbox、Nav2、          │
-│   edge_server 的导航/搜索/定位节点                            │
+│   scenario_node + 导航/搜索/定位/检测节点                      │
 └───────┬──────────────────┬──────────────────┬────────────────┘
         │ USB/UART         │ USB/CSI          │ I2C
 ┌───────▼────────┐ ┌───────▼────────┐ ┌───────▼────────┐
@@ -265,21 +740,53 @@ Edge Server 缓存该 JSON，`GET /api/voice` 返回给网页；网页据此更�
 
 | 选项 | 车上 | 云端/PC | 说明 |
 |---|---|---|---|
-| A（推荐） | Pi 跑驱动/EKF/SLAM/Nav2/搜索 | VLA/任务编排可远程 | 实时闭环在车上，网络差也可用 |
+| A（推荐） | Pi 跑驱动/EKF/SLAM/Nav2/搜索/场景 | VLA 可远程 | 实时闭环在车上，网络差也可用 |
 | B | Orin Nano 跑全部 | 无 | 本地 VLA，成本高 |
 | C | 仅 Pi + STM32 | edge_server 远程 | 降级演示；Web/底盘仍在 Pi 本地闭环 |
 
-代码对 A/B/C 相同；区别只是节点放在哪台机器、DDS 网络怎么配。网络方面，Pi 可用 hostapd/dnsmasq 提供 `RUSH-MOG` AP（`192.168.3.26`），也可接入现有局域网；手机/PC 直接访问 Pi 的 80 端口。
+代码对 A/B/C 相同；区别只是节点放在哪台机器、DDS 网络怎么配。网络方面，
+Pi 可用 hostapd/dnsmasq 提供 `RUSH-MOG` AP（`192.168.3.26`），也可接入现有局域网；
+手机/PC 直接访问 Pi 的 80 端口。
 
-### 2.6 Edge Server 与 ROS 的边界
+### 2.10 Edge Server 与 ROS 的边界
 
 ESP32 与树莓派两个模块已合并为**一台树莓派 Edge Server**：
 
 - `edge_server_node` 在 Pi 上提供 80 端口网页/API、8080 MJPEG；
-- 直接通过 Pi UART 连接 STM32 USART3（115200 8N1），发送 ASCII 方向+PWM 命令，解析 `$B,...` 编码器/悬崖遥测；
-- 网页手柄/摇杆手动控制与 ROS `/cmd_vel` 共用同一个串口出口：**网页手动优先**，松开/停止后 ROS 导航恢复；ROS raw 命令保留第二字节并带 1s 租约；
-- ROS 侧仍由 `edge_server` 的 VLA/SLAM/导航/搜索节点组成，与 Edge Server 同机运行；`health_monitor_node` 的 HTTP `:8090` 由 Edge Server 同机代理；
-- 旧的 `esp32_bridge_node`（Wi-Fi HTTP 桥）和 `base_bridge_node`（二进制串口）仅作为历史兼容保留，`robot.yaml` 默认 `base.transport=edge_serial`。
+- 直接通过 Pi UART 连接 STM32 USART3（115200 8N1），发送 ASCII 方向+PWM 命令，
+  解析 `$B,...` 编码器/悬崖遥测；
+- 网页手柄/摇杆手动控制与 ROS `/cmd_vel` 共用同一个串口出口：**网页手动优先**，
+  松开/停止后 ROS 导航恢复；ROS raw 命令保留第二字节并带 1s 租约；
+- ROS 侧仍由 `edge_server` 的 VLA/SLAM/导航/搜索/场景节点组成，与 Edge Server 同机运行；
+  `health_monitor_node` 的 HTTP `:8090` 由 Edge Server 同机代理；
+- 旧的 `esp32_bridge_node`（Wi-Fi HTTP 桥）和 `base_bridge_node`（二进制串口）
+  仅作为历史兼容保留，`robot.yaml` 默认 `base.transport=edge_serial`。
+
+### 2.11 交互/接入层（L4）
+
+项目早期尝试过车载 ASR，但电机噪声导致识别率很差；当前把**语音识别**放在手机/终端
+（Web Speech API），树莓派只接收文本：
+
+- 识别算力在手机，不占树莓派；
+- 不受电机噪声影响；
+- 任何能发 HTTP 的终端都能当语音入口。
+
+三条等价入口最终都进入同一个场景节点：
+
+```text
+A. 手机网页语音
+   Web Speech API → POST /api/voice {"text":"帮我找一下拖鞋"}
+   → edge_server_node 发布 /edge/voice_command
+
+B. 任意 HTTP 客户端
+   curl -X POST -d '帮我找一下拖鞋' http://<pi>/api/voice
+
+C. 任意 ASR 节点/脚本
+   ros2 topic pub /edge/voice_command std_msgs/String "{data: '帮我找一下拖鞋'}"
+```
+
+场景节点以 1 Hz（变化即发）发布 `/center/scenario_status`，Edge Server 缓存后由
+`GET /api/voice` / `GET /api/scenario` 返回；网页不需要轮询 ROS。
 
 ---
 
@@ -299,6 +806,7 @@ ESP32 与树莓派两个模块已合并为**一台树莓派 Edge Server**：
 | 地图 | `/map` | OccupancyGrid |
 | 定位 | `/amcl_pose`、TF | map→odom→base_link |
 | 任务 | `/center/execute_task`、`/center/execute_mission`、`/center/mission_request` | 用户/HMI/语音 |
+| 场景 | `/edge/scenario_command`、`/edge/voice_command` | 文本/语音场景入口；`source=text/voice` |
 
 ### 3.2 输出
 
@@ -311,7 +819,7 @@ ESP32 与树莓派两个模块已合并为**一台树莓派 Edge Server**：
 | 安全覆盖 | `/safety/cmd_vel_override` | 最高优先级 |
 | 机械臂 | `/arm/trajectory` | JointTrajectory |
 | 任务请求 | `/task/request`、`/center/mission_request` | 内部/外部 |
-| 状态 | `/center/status`、`/center/mission_status`、`/center/nav_status`、`/center/search_status`、`/center/localization_status`、`/center/safety_state`、`/center/velocity_status`、`/center/map_info`、`/center/frontiers`、`/center/target_detections` | 可观测性 |
+| 状态 | `/center/status`、`/center/mission_status`、`/center/nav_status`、`/center/search_status`、`/center/localization_status`、`/center/safety_state`、`/center/velocity_status`、`/center/map_info`、`/center/frontiers`、`/center/target_detections`、`/center/scenario_status` | 可观测性 |
 | 健康 | `/center/health`、`/center/healthcheck`、HTTP `:8090/ros/health` | 系统/设备健康 |
 | 位姿 | `/center/pose` | map 系，供导航/搜索/目标投影 |
 
@@ -325,19 +833,19 @@ ESP32 与树莓派两个模块已合并为**一台树莓派 Edge Server**：
 software/
 ├── edge_server/
 │   ├── docs/
-│   │   ├── design/DESIGN.md       # 本文档（设计 + 架构 + 代码地图）
-│   │   ├── deploy/DEPLOY.md       # 部署与运维
+│   │   ├── DESIGN.md              # 本文档（分层 + 场景 + 模块 + 接口）
+│   │   ├── DEPLOY.md              # 部署与运维
 │   │   └── HEALTHCHECK.md         # 健康检查契约
 │   ├── edge_server/               # Python 库（尽量不依赖 ROS）
 │   │   ├── edge_control.py        # 命令映射 / MotionState / 遥测解析
 │   │   ├── edge_web.py            # HTTP 服务器 / 路由 / 静态文件 / 模块代理
 │   │   ├── http_health.py         # 健康接口数据组装
 │   │   ├── core/                  # 业务核心与纯逻辑
-│   │   ├── core/scenarios/        # L3：voice_intent、find_object
+│   │   ├── core/scenarios/        # L3：framework、find/follow/fetch、voice_intent
 │   │   ├── drivers/icm45686.py    # ICM-45686 6 轴寄存器级 I2C 驱动
 │   │   ├── utils/                 # 配置、时钟、日志
 │   │   └── config/                # config.yaml（仿真）、robot.yaml（实车）
-│   ├── ros_nodes/                 # 19 个节点入口（setup.py console_scripts）
+│   ├── ros_nodes/                 # ROS 节点入口（scenario_node / skill_executor / ...）
 │   ├── web/                       # 手柄页 / dashboard / JS / CSS
 │   ├── launch/                    # edge_server / robot_bringup / slam / nav2 / lidar / astra
 │   ├── tests/                     # pytest + 端到端 / 联调脚本
@@ -350,7 +858,7 @@ software/
 └── tools/                         # 联调脚本
 ```
 
-`core/` 中的纯逻辑：`action_planner`、`data_preprocessor`、`body_drive`、`health_monitor`、`imu_monitor`、`instruction_parser`、`nav_supervisor`、`object_detector`、`object_search`、`occupancy_map`、`odometry`、`pose_utils`、`reverse_handler`、`safety_checker`、`speaker`、`microphone`、`power`、`state_machine`、`target_localizer`、`target_tracker`、`velocity_mux`、`vla_engine`。
+`core/` 中的纯逻辑：`action_planner`、`data_preprocessor`、`body_drive`、`health_monitor`、`imu_monitor`、`instruction_parser`、`nav_supervisor`、`object_detector`、`object_search`、`occupancy_map`、`odometry`、`pose_utils`、`reverse_handler`、`safety_checker`、`speaker`、`microphone`、`power`、`state_machine`、`target_localizer`、`target_tracker`、`velocity_mux`、`vla_engine`、`skills`，以及 `scenarios/`（framework / find_object / follow_person / fetch_object / voice_intent）。
 
 ### 4.2 进程形态
 
@@ -360,16 +868,18 @@ software/
 |---|---|---|---|
 | `edge_server_node` | `ros_nodes/edge_server_node.py:main` | 网页/API、串口、`/cmd_vel`→STM32、STM32→`/odom`、蓝牙音箱/语音播报、HFP 麦克风录音、电源监控 | 80、8080 |
 | `health_monitor_node` | `ros_nodes/health_monitor_node.py:main` | 话题/设备健康检查 | 127.0.0.1:8090 |
+| `scenario_node`（全栈） | `ros_nodes/scenario_node.py:main` | L3 场景编排：意图路由、`ScenarioRuntime`、技能调用、状态发布 | 无 |
 | `lidar_node`（可选服务/全栈） | `ros_nodes/lidar_node.py:main` | LD19/D6 UART → `/scan`、静态 TF、`/lidar/status` | 无 |
 
-**全栈（可选）**：`robot_bringup.launch.py` 会再拉起 `edge_server.launch.py` 里的 VLA/感知/导航/定位/速度仲裁/目标搜索等节点。**它会自己再起一个 `edge_server_node`**，所以和 systemd 服务二选一，不能同时跑（80 端口冲突）。
+**全栈（可选）**：`robot_bringup.launch.py` 会再拉起 `edge_server.launch.py` 里的 VLA/感知/导航/定位/速度仲裁/目标搜索/`scenario_node` 等节点。**它会自己再起一个 `edge_server_node`**，所以和 systemd 服务二选一，不能同时跑（80 端口冲突）。
 
 | launch | 内容 |
 |---|---|
-| `edge_server.launch.py` | 全量节点，参数裁剪用 `start_*=true/false` |
+| `edge_server.launch.py` | 全量节点（含 `scenario_node`），参数裁剪用 `start_*=true/false` |
 | `robot_bringup.launch.py` | 实车：全量 + `base_transport:=edge_serial` |
 | `slam_stack.launch.py` | 只包 `slam_toolbox`，不占 80 端口 |
 | `nav2_stack.launch.py` | 只包 Nav2 navigation + localization |
+| `edge_server_deploy.launch.py` | systemd 最小栈：网页 + 健康；**不含场景/感知/导航** |
 
 ### 4.3 节点总览
 
@@ -387,7 +897,7 @@ software/
 | 10 | `navigation_node` | `/center/navigate_to`，Nav2/直航后端 | → `/nav/cmd_vel`、`/center/nav_status` |
 | 11 | `target_detector_node` | 颜色/YOLO 检测、测距、map 投影、跟踪 | → `/center/target_detections` |
 | 12 | `object_search_node` | 前沿探索、目标确认、接近 | → `/center/search_status` |
-| 12a | `voice_scenario_node` | 场景编排（L3）：语音文本 → 解析 → 搜索 → TTS 播报、取消/切换/急停 | ↔ `/edge/voice_command`、`/center/scenario_status`、`/body/say`、`/center/search_object` |
+| 12a | `scenario_node` | 场景编排（L3）：意图路由 + 运行时，组合找物/跟随/取物；`voice_scenario_node` 为兼容别名 | ↔ `/edge/scenario_command`、`/center/scenario_status`、`/body/say`、`/center/{search_object,navigate_to,explore}` |
 | 13 | `edge_server_node` | Pi Edge Server：80 网页/API、8080 MJPEG、STM32 ASCII 串口、运动仲裁、悬崖遥测 | ↔ `/cmd_vel`、`/odom`、`/joint_states`、`/base/status`、`/body/cliff_status`、`/center/safety_state`、`/api/voice` |
 | 13a | `lidar_node` | LD19/D6 UART 驱动，47 字节帧解析/分箱 | → `/scan`、`/lidar/status`、`base_link→laser_link` TF |
 | 13b | `base_bridge_node` | 旧版二进制串口桥（legacy） | ↔ `/odom`、`/imu/data`、`/battery_state` |
@@ -760,73 +1270,67 @@ health_monitor_node
 
 接口契约、JSON 字段、设备反馈协议和 Edge Server/dashboard 接入示例见[健康检查契约](HEALTHCHECK.md)。
 
-### 5.15 场景执行与语音找东西（`voice_scenario_node` + `core/scenarios/`）
+### 5.15 场景运行时（`scenario_node` + `core/scenarios/`）
 
-在能力层之上增加 L3 场景层，避免把“语音交互 + 搜索 + 播报”写进 `object_search_node` 或 `task_manager_node`。分层机制见 §2.3。
+本节只写 v4 的实现落点；分层、能力契约、效果/事件与三类场景配方见 §2.3–§2.8。
 
-**通用场景执行接口（v3）：** 语音和文本是同一个执行器的两种输入适配器：
+**纯逻辑模块（不 import rclpy）：**
 
-- **文本入口**：`POST /api/scenario/execute`（JSON `{text, source}` / form / raw）→ `edge_server_node` 发布 `/edge/scenario_command`（JSON `{text, source, request_id}`）；
-- **语音入口**：`POST /api/voice` 与外部 `/edge/voice_command` → 同一个场景节点，`source=voice`；`/api/voice` 保留兼容；
-- **统一执行**：`voice_scenario_node` 解析文本；找物/取消走 `FindObjectScenario`；建图/探索/导航/回家等 mission 转交 `/center/mission_request`（`TaskRequest`）由 `task_manager_node` 执行；
-- **统一状态**：`GET /api/scenario` 返回场景状态及 `last_command` / `last_source` / `last_dispatch`；`GET /api/voice` 继续可用。
+| 模块 | 职责 |
+|---|---|
+| `core/skills.py` | `SkillDescriptor` / `SkillCatalog`：能力是否存在、传输方式、endpoint、超时 |
+| `core/scenarios/framework.py` | `IntentRouter`、`ScenarioRuntime`、`ScenarioEffect`、`ScenarioEvent`、`Intent` |
+| `core/scenarios/find_object.py` | 找物状态机（v3 行为兼容） |
+| `core/scenarios/follow_person.py` | 跟随状态机（搜索/锁定/导航保持/跟丢/恢复） |
+| `core/scenarios/fetch_object.py` | 取物状态机（搜索/抓取/返航/放置/降级） |
+| `core/scenarios/voice_intent.py` | 文本 → find/cancel/ignore（v3 兼容） |
 
-**纯逻辑：**
+**ROS 适配：**
 
-- `VoiceIntentResolver`：文本 → `find / cancel / ignore`；复用 `InstructionParser`，支持“拖鞋在哪”“帮我找一下拖鞋”“find my slippers”；
-- `FindObjectScenario`：`idle → searching → succeeded/failed/canceled`；输入语音、搜索进度、搜索结果、急停；输出 `ScenarioEffect`（`speak` / `start_search` / `cancel_search`）；不 import rclpy，可单测；
-- `InstructionParser` 增加自由 label 兜底：`找充电器` → `充电器`，便于接开放词表检测器；别名匹配优先于自由抽取。
+| 模块 | 职责 |
+|---|---|
+| `ros_nodes/scenario_node.py` | 订阅命令/位姿/目标/安全，调用 `ScenarioRuntime`，发布状态；5 Hz tick + 1 Hz status |
+| `ros_nodes/skill_executor.py` | 唯一把 `ScenarioEffect` 翻译成 Action/Service/Topic 的地方；管理在途调用、取消与代际 |
+| `ros_nodes/voice_scenario_node.py` | 18 行兼容壳，指向 `scenario_node.main` |
 
-**场景状态机：**
-
-```text
-                语音“找拖鞋”
-IDLE ─────────────────────────────► SEARCHING
-  ▲                                   │  │  │
-  │                                   │  │  └── 搜索失败 ──► FAILED
-  │                                   │  └───── 搜索超时 ──► FAILED
-  │                                   └──────── 找到 ──────► SUCCEEDED
-  │
-  ├──────── 语音“别找了”/急停/新目标 ◄── SEARCHING（取消/切换）
-  │
-  └──────── 结果播报完成 / 下一次指令
-```
-
-状态值：`idle` / `searching` / `succeeded` / `failed` / `canceled`。
-
-**输入事件：**
-
-| 事件 | 来源 | 场景处理 |
-|---|---|---|
-| 场景文本 | `/edge/scenario_command`（文本/语音统一） | 解析 find/cancel → 场景状态机；mission → task_manager |
-| 搜索进度 | `/center/search_status` | 更新 detail；里程碑播报 |
-| 搜索结果 | `SearchObject` Action Result | 成功/失败播报，终止状态 |
-| 动作不可用 | ActionClient 等待超时 | 播报“寻找功能未就绪” |
-| 急停 | `/center/safety_state` | 取消搜索 + 播报 |
-| 新目标 | `/edge/scenario_command` | 取消旧搜索，启动新搜索 |
-
-**ROS 适配（`voice_scenario_node`）：**
+**订阅与发布：**
 
 | 方向 | 接口 | 说明 |
 |---|---|---|
-| 订阅 | `/edge/scenario_command` | 通用场景文本（`source=text/voice`） |
+| 订阅 | `/edge/scenario_command` | 通用场景文本（JSON `{text, source, request_id}` 或纯文本） |
 | 订阅 | `/edge/voice_command` | 兼容外部 ASR / 旧接口 |
-| 发布 | `/center/mission_request` | 非找物 mission 转交 `task_manager` |
-| 订阅 | `/center/search_status` | 搜索状态/进度，用于确认/接近里程碑播报 |
-| 订阅 | `/center/safety_state` | 急停取消 |
-| 订阅 | `/center/pose` | 计算找到目标后的距离播报 |
+| 订阅 | `/center/pose` | 跟随/取物的位姿事件；找到目标后的距离播报 |
+| 订阅 | `/center/target_detections` | 跟随的 map 系目标观测（base_link 观测被忽略） |
+| 订阅 | `/center/safety_state` | 急停取消当前场景 |
 | 发布 | `/body/say` | TTS 播报 |
-| 发布 | `/center/scenario_status` | JSON 状态，1 Hz + 变化即发，TRANSIENT_LOCAL |
-| Action | `/center/search_object` | 调用搜索能力；支持 cancel |
+| 发布 | `/center/scenario_status` | 统一 JSON 状态，1 Hz + 变化即发，TRANSIENT_LOCAL |
+| 发布 | `/center/mission_request` | 建图/探索/导航/回家转交 `task_manager_node` |
+| Action | `/center/search_object` | 找物/跟随/取物的搜索能力 |
+| Action | `/center/navigate_to` | 跟随/取物的导航能力 |
+| Service | `/center/map_control` | 可选建图控制，由能力目录配置 |
+
+> 与 v3 的差异：v3 节点显式订阅 `/center/search_status`；v4 由
+> `skill_executor` 消费 `SearchObject` Action feedback 并转成 `search.status`
+> 事件，避免“topic + feedback”两套进度源。`/center/search_status` 仍由
+> `object_search_node` 发布，供其它消费者使用。
+
+**生命周期实现：**
+
+- 同一时刻只有一个活动场景；新场景启动前先取消旧场景（`ScenarioRuntime`）；
+- 每个 Action goal 带 `task_id`/`goal_id`，旧调用迟到的 result 被过滤；
+- 急停：`ScenarioRuntime` 取消当前场景并播报 `emergency_speech`，随后
+  `skill_executor.cancel_all()` 兜底；
+- 终态场景不再接收事件；状态保留在 `_last`，直到下一次指令。
 
 **HTTP 与网页：**
 
-- `POST /api/voice`：raw/form/JSON → 通用场景接口（`source=voice`）；`POST /api/scenario/execute` → 同一接口（`source=text`），发布 `/edge/scenario_command`；
-- `GET /api/voice` / `GET /api/scenario`：返回 `/center/scenario_status` 最近一帧；
-- 网页 `audio.js` 用 Web Speech API 识别；命中“找/在哪”走场景接口，命中“别找了/停止寻找”取消并同时停车；普通方向/按键指令仍走 `/cmd`；
-- dashboard「实时监控信息」提供文本场景指令输入框，提交到 `/api/scenario/execute`。
+- `POST /api/voice` / `POST /api/scenario/execute` 行为不变；
+- `GET /api/voice` / `GET /api/scenario` 返回 `/center/scenario_status` 最近一帧；
+- `web/audio.js`、`web/dashboard.js` 已识别 `following/lost/at_object/picking/
+  returning/placing` 等新状态；只改显示，不改接口。
 
-**配置：** `scenario.*`（voice/search/say/status topic、时长、standoff、播报开关/间隔）；`instruction.object_labels` 维护 canonical label 与中文别名；拖鞋 canonical label 为 `slipper`，需要 YOLO-World/自定义 YOLO 输出同名 label。
+**配置：** `scenario.*`（topic、时长、standoff、播报开关、`follow.*`、`fetch.*`、
+`enabled`）与 `skills.*`（能力开关/endpoint）。完整片段见 §2.8。
 
 **失败与降级**见 §10.2。
 
@@ -946,7 +1450,7 @@ POST /api/voice  "帮我找一下拖鞋"
 edge_server_node ──publish──► /edge/voice_command
   │
   ▼
-voice_scenario_node
+scenario_node（兼容名 voice_scenario_node）
   ├─ InstructionParser：找 → search，拖鞋 → slipper
   ├─ FindObjectScenario：SEARCHING
   ├─ publish /body/say "好的，我去找拖鞋"
@@ -962,10 +1466,47 @@ object_search_node
   └─ Result(found=true, target_pose, confidence)
         │
         ▼
-voice_scenario_node
+scenario_node（兼容名 voice_scenario_node）
   ├─ publish /body/say "找到拖鞋了，就在前面大约0.6米"
   └─ publish /center/scenario_status → Edge /api/voice → 网页状态
 ```
+
+### 6.8 跟随端到端
+
+```text
+“跟着我”
+  → IntentRouter: follow
+  → FollowPersonScenario.start
+      ├─ /body/say “好的，我来跟着你。”
+      └─ search.object(person)
+            → 搜索 Action 找到人 / 或 targets 事件连续确认
+  → FOLLOWING
+      ├─ /center/target_detections（map 系 person）
+      ├─ /center/pose
+      ├─ 计算 standoff 目标 G
+      └─ navigation.navigate_to(G)
+            → /nav/cmd_vel → velocity_mux → /cmd_vel
+  → 人移动 > replan_distance：取消旧 goal，等 nav.result 后发新 goal
+  → 3 s 没有 map 系目标：LOST → search.object(person) 重搜
+  → “别跟了”/急停：取消 search/nav，播报并回 IDLE
+```
+
+### 6.9 取物端到端
+
+```text
+“把桌上的矿泉水拿给我”
+  → IntentRouter: fetch, label=bottle, display=矿泉水
+  → FetchObjectScenario.start
+      ├─ search.object(bottle)
+      └─ 找到后：
+          ├─ arm.pick 不可用 → /body/say “找到了，但机械臂还没接入”，state=failed
+          └─ arm.pick 可用 → PICKING
+                → arm.pick 成功 → RETURNING → navigate_to(delivery_pose)
+                → 到达 → PLACING → arm.place
+                → SUCCEEDED → /body/say “矿泉水拿来了。”
+```
+
+机械臂缺失时不会伪造成功；这是 v4 的显式降级路径。
 
 ---
 
@@ -1123,6 +1664,27 @@ voice_scenario_node
 
 代码与 `robot.yaml` 默认监听 `127.0.0.1:8090`，由同机 Edge Server 代理；跨机监控再改 `0.0.0.0` 并设置 `api_key`。完整字段、设备清单、反馈协议和接入示例见[健康检查契约](HEALTHCHECK.md)。
 
+### 7.7 场景状态接口
+
+| 接口 | 类型 | 说明 |
+|---|---|---|
+| `/edge/scenario_command` | `std_msgs/String` | 通用场景文本；JSON `{text, source, request_id}` 或纯文本 |
+| `/edge/voice_command` | `std_msgs/String` | 兼容语音入口 |
+| `/center/scenario_status` | `std_msgs/String` | 场景状态 JSON，1 Hz + 变化即发，TRANSIENT_LOCAL |
+| `POST /api/voice` | HTTP | 语音文本适配器 |
+| `POST /api/scenario/execute` | HTTP | 文本场景适配器 |
+| `GET /api/voice` / `GET /api/scenario` | HTTP | 返回最近一帧场景状态 + `scenario_online` |
+
+状态值按场景区分：
+
+| 场景 | state |
+|---|---|
+| 找物 | `idle/searching/succeeded/failed/canceled` |
+| 跟随 | `idle/searching/following/lost/failed/canceled` |
+| 取物 | `idle/searching/at_object/picking/returning/placing/succeeded/failed/canceled` |
+
+完整 JSON 字段、示例和配置片段见 §2.8；设置/取消/急停行为见 §2.6、§2.7。
+
 ---
 
 ## 8. 底盘协议与 STM32 固件
@@ -1279,6 +1841,15 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | `search.confirm_hits` | 3 | 目标确认次数 |
 | `velocity_mux.priorities` | safety>reverse>teleop>nav>vla | 仲裁 |
 | `task_manager.execution_hold_sec` | 1.0 | VLA 成功保持窗口 |
+| `scenario.status_rate_hz` / `tick_rate_hz` | 1.0 / 5.0 | 场景状态发布/决策 tick |
+| `scenario.enabled` | find/follow/fetch | 场景白名单 |
+| `scenario.follow.standoff_distance` | 1.2 | 跟随保持距离 |
+| `scenario.follow.stop_distance` | 0.8 | 小于此距离不再前进 |
+| `scenario.follow.lost_timeout_sec` | 3.0 | 跟丢判定 |
+| `scenario.follow.max_duration_sec` | 1800 | 单次跟随上限 |
+| `scenario.fetch.delivery_pose` | []（=home_pose） | 取物投放点 |
+| `scenario.fetch.search_timeout_sec` | 120 | 取物搜索上限 |
+| `skills.arm.pick/place.enabled` | false | 机械臂能力开关 |
 | `health.publish_rate` | 1.0 | 健康话题/HTTP 快照频率 |
 | `health.startup_grace_sec` | 5.0/8.0 | 启动宽限期（仿真/实车） |
 | `health.min_rate_ratio` | 0.5 | 低于期望频率比例判 degraded |
@@ -1325,8 +1896,13 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | 没装 Nav2 | `navigation.backend=auto` → 内置直航 |
 | 检测器未配置/模型缺失 | 搜索超时 → 播报“没有找到拖鞋”，网页显示 failed |
 | 搜索 Action 未启动 | 2 s 等待后播报“寻找功能还没准备好”，不进入 searching |
+| 场景 `required_skills` 缺失 | `ScenarioRuntime` 拒绝启动并播报缺少的能力，不进入场景 |
+| 机械臂 `arm.pick/place` 缺失 | 取物场景找到目标后播报“机械臂还没接入”，state=failed，不伪造成功 |
+| 跟随目标没有 map 系位置 | 视为未看到，超过 `lost_timeout` 进入 LOST 并重搜 |
+| 跟随导航 Action 未启动/持续失败 | `nav.result` 失败 → 按 `retry_after` 重试；超时进入失败/重搜 |
+| 场景节点未启动 | `GET /api/scenario` 返回 `scenario_online=false`，指令只入队不执行 |
 | TTS/音箱不可用 | 仍发布状态；网页显示结果，日志记录失败 |
-| 急停（语音场景） | 立即取消搜索并播报“已急停，停止寻找” |
+| 急停（任意场景） | 立即取消当前场景并播报该场景的 `emergency_speech`（找物为“已急停，停止寻找”） |
 | 浏览器不支持 Web Speech | 用 `/api/voice` 文本入口或外部 ASR 发布 topic |
 | 浏览器语音需要联网 | 可改用外部离线 ASR（Vosk/Whisper）发布 `/edge/voice_command`，场景层无需改动 |
 | 找不到 label | 使用支持该 label 的检测器（YOLO 自定义模型/YOLO-World），并保持 `instruction.object_labels` 的 canonical label 与检测输出一致 |
@@ -1351,6 +1927,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | IMU | 100 Hz |
 | 编码器/里程计 | 30–50 Hz（当前 STM32 固件 20Hz） |
 | dashboard 底盘遥测 | SSE 20Hz；断线回退 4Hz 轮询 |
+| 场景 tick / 状态 | 5 Hz / 1 Hz（变化即发） |
 | 建图 | 室内 30 m²，5–10 分钟 |
 | 导航到点 | 1–5 m，误差 < 0.2 m |
 | 目标检测 | 5–10 Hz（颜色/YOLO-lite） |
@@ -1375,7 +1952,12 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | 6 | 建图（`slam_stack` + `execute_mission` map） | `/map`、`/center/frontiers`、保存成功 |
 | 7 | 定位/导航（`nav2_stack` + AMCL） | `/center/pose`、`/center/navigate_to` |
 | 8 | 导航/搜索 Action | 结果成功，误差 < 0.2 m |
+| 8b | `scenario_node`（`edge_server.launch.py` 默认启动） | `/center/scenario_status`、`GET /api/scenario` 的 `scenario_online=true` |
 | 9 | 健康检查 | `/ros/health`、`/ros/readyz` |
+
+> `edge_server_deploy.launch.py`（systemd 默认）只启动网页 + 健康检查，
+> 不含 `scenario_node` 及其依赖的搜索/导航/感知节点；场景功能需要完整栈
+> （`robot_bringup.launch.py` / `edge_server.launch.py`）。
 
 仿真/桌面：
 
@@ -1409,7 +1991,7 @@ python3 tests/slam_nav_check.py          # 6/6
 ```bash
 cd software/edge_server
 PYTHONPATH=.:$PYTHONPATH python3 -m pytest tests -q
-# 180 passed
+# 201 passed
 ```
 
 健康检查专项：
@@ -1426,6 +2008,7 @@ PYTHONPATH=.:$PYTHONPATH python3 -m pytest \
 - 指令解析、栅格/前沿/存图、相机/激光定位、跟踪、搜索协调器、导航校验/直航、IMU 监控/航向、速度仲裁、麦轮里程计、串口协议 CRC/分帧、ICM-45686 驱动（v2）；
 - 远程 VLA 地址发现/握手、请求构造、`auto` 回退、`remote` 失败停车、degraded 窗口（v3）；
 - 语音场景解析/状态机/播报、`/api/voice` 请求体、音箱/麦克风/电源监控、雷达解析、底盘映射（v3）；
+- v4 场景框架：能力目录、意图路由、运行时抢占/急停/缺能力、跟随重规划/跟丢/代际过滤、取物降级/完整流程、`/api/scenario`（v4）；
 - 设备健康状态机、启动宽限期、频率/超时/非法数据、节点缺失、急停、设备过滤、HTTP 存活/就绪/鉴权/单设备/metrics 开关（healthcheck）。
 
 ### 13.2 VLA/安全端到端
@@ -1455,7 +2038,9 @@ python3 tests/slam_nav_check.py
 
 `fake_slam_robot.py` 模拟地图、激光、位姿、定位状态和目标检测，不依赖真实硬件。
 
-### 13.4 语音找东西联调
+### 13.4 语音找东西联调（v3 基线）
+
+> v4 重构未改动该脚本；找物链路在 v4 下的端到端覆盖见 §13.5。
 
 ```bash
 python3 tests/voice_scenario_check.py
@@ -1469,6 +2054,24 @@ python3 tests/voice_scenario_check.py
 3. `/center/scenario_status` 的 `searching/succeeded/canceled` 状态链。
 
 前置：`fake_slam_robot.py` + `edge_server.launch.py`（见 §12）。`tests/test_voice_scenario.py` 另有 9 项纯逻辑单测，覆盖解析、状态机、播报文案；`/api/voice` 的 raw/form/JSON 请求体在 `test_edge_web.py` 覆盖。
+
+### 13.5 场景链路无硬件检查
+
+```bash
+python3 tests/scenario_chain_check.py
+# RESULT: 8/8 passed
+```
+
+覆盖：
+
+1. 找物：文本 → `search.object` → “找到拖鞋了”；
+2. 跟随：`search.object(person)` → map 系目标观测 → `navigate_to`；
+3. 急停：跟随中急停 → 取消 + “已急停，停止跟随”；
+4. 取物降级：机械臂未接入 → “找到了，但机械臂还没接入”；
+5. mission 转交：无 `task_manager` 时提示离线。
+
+脚本自带假 `SearchObject` / `NavigateTo` Action server 与假传感器发布器，
+不需要真车/相机/雷达/Nav2；不要与完整栈同时运行（节点名/话题冲突）。
 
 ---
 
@@ -1488,11 +2091,196 @@ python3 tests/voice_scenario_check.py
 10. **未做硬件在环**：`fake_slam_robot` 验证了软件链路，真实串口/IMU/激光需实车联调。
 11. **健康反馈缺口**：机械臂 `/arm/joint_states` 尚未发布，健康接口报 `unknown`；音箱已发布 `/body/audio_status`，接入新设备仍无需改 `health_monitor_node`。
 12. **健康 HTTP 无 TLS/限流**：默认仅回环；跨机需 `api_key` + 防火墙/反向代理。
+13. **跟随依赖人员检测与 map 投影**：需要 YOLO/YOLO-World 稳定输出 `person`，且定位/相机能给出 map 系位置；否则会频繁 LOST。
+14. **跟随控制暂在 L3**：参数（standoff、lost_timeout、重规划距离）需实车调；策略稳定后应下沉为 L2b `follow_target` Action。
+15. **机械臂未接入**：`arm.pick/place` 只有契约和降级路径，真实抓取/递物未验证。
+16. **场景单活动/无队列**：同一时刻只执行一个场景；并行/排队/多机器人隔离未实现。
+17. **VLA 尚未路由到场景**：当前 VLA 主要输出单步动作；把高层意图交给 `IntentRouter` 仍属 Phase 3。
 
 ### 14.2 后续优先级
 
-1. STM32 固件：4 路编码器 + 4 路 PWM + 轮速 PID + 二进制协议；
-2. 实车 TF/标定：轮半径/CPR、IMU 安装、激光/相机外参；
-3. Nav2 调参 + 真实地图闭环；
-4. YOLO 接入；深度相机已接入 Astra Pro；
-5. 多地图/动态目标/远程 HMI。
+1. 实车验证找物 + 建图闭环，确认 `search.object` 的探索/接近参数；
+2. 跟随实车调参：人员检测、standoff/lost_timeout/replan，记录跟丢恢复率；
+3. 机械臂：`arm_node` + `/arm/joint_states` + `arm.pick/place` Action，打开 `skills.arm.*`；
+4. VLA 高层意图接入 `IntentRouter`（find/follow/fetch/navigate），不直接写 `/cmd_vel`；
+5. STM32 固件（4 路编码器/PWM/PID/二进制协议）、实车 TF/标定、Nav2 调参；
+6. 多地图/动态目标/远程 HMI；场景调度器（优先级/队列）。
+
+### 14.3 设计决策记录（ADR）
+
+| 决策 | 理由 | 代价 |
+|---|---|---|
+| 用 `ScenarioEffect` 而不是场景直接调 ROS | 纯逻辑可测、可组合、可替换传输 | 多一层执行器 |
+| 保留 `start_search/cancel_search` 旧效果名 | 找物场景/测试/状态兼容 | 执行器多两个分支 |
+| 跟随控制暂时放 L3 | 先验证策略与参数，避免过早固化 L2 接口 | L3 逻辑偏重，后续需下沉 |
+| 不新增自定义消息 | 降低构建/部署风险，现有 Action 足够 | 状态仍用 JSON，强类型化留待后续 |
+| 不重写 `task_manager_node` | 长任务逻辑已验证，重写风险高 | 双编排中心仍在，边界靠“场景转交 mission”约束 |
+| 机械臂缺失时取物失败而非跳过 | 不伪造能力，用户知道真实原因 | 演示时“拿不到”，但可解释 |
+| `scenario_node` 改名 + `voice_scenario_node` 别名 | 名称反映通用职责，同时不破坏部署 | health expected_nodes 需同步 |
+
+---
+
+## 15. v4 重构落地、兼容与迁移
+
+### 15.1 新增文件
+
+| 文件 | 作用 |
+|---|---|
+| `edge_server/core/skills.py` | 能力描述符/目录/可用性 |
+| `edge_server/core/scenarios/framework.py` | Intent/Event/Effect/Router/Runtime |
+| `edge_server/core/scenarios/follow_person.py` | 跟随纯状态机 |
+| `edge_server/core/scenarios/fetch_object.py` | 取物纯状态机 |
+| `ros_nodes/scenario_node.py` | 通用 L3 ROS 适配节点 |
+| `ros_nodes/skill_executor.py` | 效果 → ROS Action/Service/Topic |
+| `tests/test_scenario_framework.py` | 目录/路由/运行时测试 |
+| `tests/test_follow_scenario.py` | 跟随/重规划/跟丢/代际测试 |
+| `tests/test_fetch_scenario.py` | 取物/降级/失败测试 |
+| `tests/scenario_chain_check.py` | 无硬件端到端检查（假 Action server） |
+
+### 15.2 修改文件
+
+| 文件 | 变化 |
+|---|---|
+| `core/scenarios/find_object.py` | 改用 `framework.ScenarioEffect`，增加 `start/handle_event/tick` 协议适配；行为不变 |
+| `core/scenarios/__init__.py` | 导出框架与三类场景 |
+| `core/scenarios/voice_intent.py` | 增加“别跟了/停止跟随/别拿了”等取消短语 |
+| `core/instruction_parser.py` | `bottle` 增加“矿泉水”等别名，服务取物场景 |
+| `ros_nodes/voice_scenario_node.py` | 561 行 → 18 行兼容壳 |
+| `setup.py` | 新增 `scenario_node`，`voice_scenario_node` 指向同一 main |
+| `launch/edge_server.launch.py` | executable 改 `scenario_node`，参数名不变 |
+| `config/robot.yaml` / `config/config.yaml` | 增加 scenario.follow/fetch/skills，更新 expected_nodes |
+| `web/dashboard.js` / `web/audio.js` | 识别 following/lost/picking/returning 等新状态；只改显示，不改接口 |
+
+### 15.3 兼容性
+
+| 旧入口 | 现在 |
+|---|---|
+| `POST /api/voice` | ✅ 不变 |
+| `POST /api/scenario/execute` | ✅ 不变 |
+| `/edge/voice_command` | ✅ 仍然订阅 |
+| `/edge/scenario_command` | ✅ 仍然订阅 |
+| `/center/scenario_status` | ✅ 字段兼容，新增字段只增不改 |
+| `voice_scenario_node` executable | ✅ 别名到 `scenario_node` |
+| `start_voice_scenario` launch 参数 | ✅ 保留 |
+| 找物播报文案/状态值 | ✅ 不变 |
+| `custom_msgs` | ✅ 无变化，不需要重建 |
+
+### 15.4 部署
+
+```bash
+# 只改了 Python，不需要重建 custom_msgs
+cd <ros2_ws>
+colcon build --packages-select edge_server
+source install/setup.bash
+ros2 launch edge_server robot_bringup.launch.py
+```
+
+> `edge_server_deploy.launch.py`（systemd 默认）只启动网页 + 健康检查，
+> 不含 `scenario_node` 及其依赖的搜索/导航/感知节点。场景功能需要完整栈
+> （`robot_bringup.launch.py` 或 `edge_server.launch.py`）；否则
+> `GET /api/scenario` 会显示 `scenario_online=false`。
+
+验证：
+
+```bash
+# 找拖鞋
+curl -X POST -d '帮我找一下拖鞋' http://192.168.6.36/api/voice
+
+# 跟随
+curl -X POST -H 'Content-Type: application/json' \
+  -d '{"text":"跟着我","source":"text"}' \
+  http://192.168.6.36/api/scenario/execute
+
+# 看场景状态
+curl http://192.168.6.36/api/scenario
+
+# 停止跟随
+curl -X POST -d '别跟了' http://192.168.6.36/api/voice
+```
+
+无硬件联调（假 Action server，覆盖找物/跟随/急停/取物降级/mission）：
+
+```bash
+cd software/edge_server
+PYTHONPATH=.:$PYTHONPATH python3 tests/scenario_chain_check.py
+# RESULT: 8/8 passed
+```
+
+---
+
+## 附录 A：代码地图（v4）
+
+```text
+L4 接入
+  web/dashboard.html / web/audio.js
+  edge_server/edge_web.py（HTTP 路由）
+  ros_nodes/edge_server_node.py（/api/voice、/api/scenario/execute）
+        │ /edge/scenario_command
+L3 场景
+  ros_nodes/scenario_node.py
+  ros_nodes/skill_executor.py
+  edge_server/core/scenarios/
+    framework.py        IntentRouter / ScenarioRuntime / Effect / Event
+    find_object.py      FindObjectScenario
+    follow_person.py    FollowPersonScenario
+    fetch_object.py     FetchObjectScenario
+    voice_intent.py     文本 -> find/cancel
+        │ skill calls
+L2 能力
+  L2b 组合能力
+    ros_nodes/object_search_node.py  + core/object_search.py
+    ros_nodes/navigation_node.py     + core/nav_supervisor.py
+  L2a 原子能力
+    ros_nodes/map_manager_node.py    + core/occupancy_map.py
+    ros_nodes/target_detector_node.py + core/object_detector.py / target_localizer.py
+    ros_nodes/{velocity_mux,safety_manager,localization,imu,lidar,edge_server}_node.py
+    core/{velocity_mux,safety_checker,imu_monitor,odometry,body_drive,...}.py
+        │
+L1 平台与驱动
+  launch/*.launch.py、slam_toolbox、Nav2、EKF、STM32 固件、systemd
+```
+
+## 附录 B：新增测试覆盖点
+
+| 测试 | 覆盖 |
+|---|---|
+| `test_skill_catalog_defaults_and_overrides` | 默认能力/配置覆盖/缺失检测 |
+| `test_intent_router_find_follow_fetch_cancel_mission` | 找物/跟随/取物/取消/建图/导航/忽略 |
+| `test_runtime_find_flow_and_status` | 找物状态链、播报、终态 |
+| `test_runtime_cancel_supersede_and_emergency` | 场景抢占、急停、急停中拒绝 |
+| `test_runtime_cancel_without_active_and_mission` | 空取消、mission 转交 |
+| `test_runtime_ignore_hint_and_disabled_scenario` | 文本提示、场景白名单 |
+| `test_runtime_missing_required_skill` | 缺能力拒绝启动 |
+| `test_runtime_empty_enabled_list_disables_all` | 空 enabled 列表语义 |
+| `test_follow_start_search_and_confirm_target` | 搜索→锁定、base_link 观测过滤 |
+| `test_follow_nav_goal_hold_and_replan` | 到点保持、移动重规划 |
+| `test_follow_lost_reacquire_and_cancel` | 跟丢→重搜→恢复→取消 |
+| `test_follow_close_distance_and_timeout` | 停止距离、总超时 |
+| `test_follow_ignores_stale_search_and_nav_results` | task_id/goal_id 代际 |
+| `test_fetch_without_arm_degrades_honestly` | 机械臂缺失降级 |
+| `test_fetch_full_flow_with_arm` | 抓取→返航→放置 |
+| `test_fetch_missing_target_and_no_delivery_pose` | 缺目标、缺投放点 |
+| `test_fetch_missing_target_does_not_drop_active_task` | 缺目标不丢当前任务 |
+| `test_fetch_cancel_and_failure` | 取消、搜索失败 |
+| `scenario_chain_check.py` | 找物/跟随/急停/取物降级/mission 端到端（假 Action server） |
+
+## 附录 C：常用命令
+
+```bash
+# 纯逻辑测试
+cd software/edge_server && python3 -m pytest tests -q
+
+# 只跑场景层
+python3 -m pytest tests/test_scenario_framework.py \
+  tests/test_follow_scenario.py tests/test_fetch_scenario.py -q
+
+# 无硬件端到端（需要先 source 已构建的 custom_msgs）
+PYTHONPATH=.:$PYTHONPATH python3 tests/scenario_chain_check.py
+
+# 查看当前可用能力（节点运行后）
+ros2 topic echo /center/scenario_status --once | grep available_skills
+
+# 手动发场景指令
+ros2 topic pub --once /edge/scenario_command std_msgs/msg/String \
+  "{data: '{\"text\":\"跟着我\",\"source\":\"text\"}'}"
+```
