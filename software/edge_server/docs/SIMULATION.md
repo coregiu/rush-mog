@@ -40,13 +40,34 @@ Tier 1 要补 host 测试的原因。
 ## 3. 快速开始
 
 ```bash
-# 1) 构建（只需一次；改了 Python 重新 build edge_server）
-cd <ros2_ws>
-colcon build --packages-select custom_msgs edge_server
-source /opt/ros/humble/setup.bash
-source install/setup.bash
+# 1) 同步文件
+cd /mnt/f/CODE/rush-mog
 
-# 2) 一键仿真：body_sim + sim_sensors + 全量 edge_server + slam_toolbox
+rsync -avz --delete \
+  --exclude='__pycache__' --exclude='.pytest_cache' \
+  software/edge_server/ \
+  /opt/edge_server/src/edge_server/
+
+rsync -avz --delete \
+  --exclude='__pycache__' --exclude='.pytest_cache' \
+  software/custom_msgs/ \
+  /opt/edge_server/src/custom_msgs/
+
+# 注意：远端登录 shell 是 zsh，必须显式用 bash -lc 包一层
+
+ssh ubuntu@192.168.3.26 'bash -lc "
+  source /opt/ros/humble/setup.bash &&
+  cd /opt/edge_server &&
+  colcon build --packages-select custom_msgs edge_server &&
+  sudo systemctl restart edge_server
+
+# 2) 构建（只需一次；改了 Python 重新 build edge_server）
+cd /opt/edge_server
+colcon build --packages-select custom_msgs edge_server
+source /opt/ros/humble/setup.zsh
+source install/setup.zsh
+
+# 3) 一键仿真：body_sim + sim_sensors + 全量 edge_server + slam_toolbox
 ros2 launch edge_server sim_stack.launch.py
 ```
 
