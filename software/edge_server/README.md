@@ -1,6 +1,7 @@
 # edge_server（ROS2：Pi Edge Server + VLA + SLAM + 导航 + 目标搜索 + 场景编排 + 健康检查）
 
 设计、分层与场景编排：[`docs/DESIGN.md`](docs/DESIGN.md)。
+仿真与无硬件调试：[`docs/SIMULATION.md`](docs/SIMULATION.md)。
 健康检查接口契约：[`docs/HEALTHCHECK.md`](docs/HEALTHCHECK.md)。
 部署、发布、启停与排障：[`docs/DEPLOY.md`](docs/DEPLOY.md)。
 硬件目标架构与接线/标定：[`hardware/README.md`](../../hardware/README.md)。
@@ -39,11 +40,12 @@
 | 项目 | 结果 |
 |---|---|
 | `colcon build --packages-select custom_msgs edge_server` | 通过 |
-| `pytest tests -q` | 201 passed（含 18 项场景框架/跟随/取物 + 9 项找物 + 2 项场景 HTTP） |
+| `pytest tests -q` | 215 passed（含 14 项仿真/配置 + 18 项场景框架/跟随/取物 + 9 项找物 + 2 项场景 HTTP） |
 | `tests/end_to_end_check.py` | 7/7 passed |
 | `tests/slam_nav_check.py` + `fake_slam_robot.py` | 6/6 passed |
 | `tests/voice_scenario_check.py` + `fake_slam_robot.py` | 3/3 passed（找到/取消/状态链） |
 | `tests/scenario_chain_check.py` | 8/8 passed（找物/跟随/急停/取物降级/mission，无需硬件） |
+| `tests/test_sim_body.py` / `test_sim_world.py` / `test_config_extends.py` | 14 passed（body 协议/运动学、2D 世界、配置继承） |
 
 > VLA 默认 `backend: auto`：Center Server 在线时走真实 SmolVLA，离线时回退规则桩；
 > 当前 STM32 ASCII 固件已由 `edge_server_node` 直连，若需二进制闭环再按设计文档 §8.4 的 legacy 小节升级；
@@ -850,6 +852,34 @@ ros2 topic echo /center/scenario_status
 
 ---
 
+### 5.11 无硬件仿真（body_control + edge_server）
+
+小车不在身边时，用协议级 SIL 在 PC 上调：
+
+```bash
+cd <ros2_ws>
+colcon build --packages-select custom_msgs edge_server
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch edge_server sim_stack.launch.py
+```
+
+- `body_sim`：PTY 模拟 STM32 ASCII 命令 + `$B` 编码器遥测；
+- `sim_sensors_node`：8m×6m 房间的 `/scan`、合成 `/camera`、`/imu`、
+  `/center/target_detections`（真值）和静态 TF；
+- 完整 `edge_server` + `slam_toolbox`，场景/导航/安全链路都是真的；
+- 端口：网页 `8081`、MJPEG `8082`、健康 `8091`（避开真车 80/8080/8090）。
+
+```bash
+# 自动冒烟（sim_stack 已启动）
+python3 tests/sim_http_check.py
+```
+
+已知边界：目标检测是真值、无轮胎/碰撞动力学、不编译固件 C 代码、Gazebo 未附带。
+完整说明见[仿真与无硬件调试](docs/SIMULATION.md)。
+
+---
+
 ## 6. 配置
 
 默认配置安装到 `share/edge_server/config/`：
@@ -910,7 +940,7 @@ ros2 topic echo /center/scenario_status
 ```bash
 cd software/edge_server
 PYTHONPATH=.:$PYTHONPATH python3 -m pytest tests -q
-# 201 passed
+# 215 passed
 ```
 
 单独跑健康检查（不依赖 ROS 图）：
@@ -1047,6 +1077,7 @@ software/edge_server/          # ROS 包根目录
 │   ├── core/microphone.py     # HFP 麦克风录音 + WAV/ROS AudioData
 │   ├── core/power.py          # 树莓派 vcgencmd/rpi_volt 电源监控
 │   ├── core/lidar.py          # LD19/D6 47 字节协议解析/360° 分箱
+│   ├── sim/                   # body_sim / sim 世界（无硬件调试）
 │   ├── edge_web.py            # Edge 网页/API/MJPEG（stdlib）
 │   ├── http_health.py         # 健康检查 HTTP 网关（stdlib）
 │   └── utils/
@@ -1056,6 +1087,7 @@ software/edge_server/          # ROS 包根目录
 ├── tests/                     # 单元 + 仿真 + 联调（含 test_edge_*.py / test_health_*.py）
 ├── docs/
 │   ├── DESIGN.md              # 分层、场景编排、模块/接口/代码地图
+│   ├── SIMULATION.md          # 无硬件仿真与调试
 │   ├── DEPLOY.md              # 部署、发布、启停与排障
 │   └── HEALTHCHECK.md         # 健康检查接口契约（HTTP + ROS）
 ├── README.md

@@ -224,6 +224,7 @@ cd software/center_server && python3 -m pytest tests -q
 | [`body_control/README.md`](body_control/README.md) | STM32 固件、协议、引脚、烧录 |
 | [`edge_server/README.md`](edge_server/README.md) | Edge/ROS 功能、配置、话题、部署 |
 | [`edge_server/docs/DESIGN.md`](edge_server/docs/DESIGN.md) | 分层架构、能力契约、场景编排、接口、代码地图 |
+| [`edge_server/docs/SIMULATION.md`](edge_server/docs/SIMULATION.md) | 无硬件仿真：body_sim、sim_sensors、port/调试/排障 |
 | [`edge_server/docs/DEPLOY.md`](edge_server/docs/DEPLOY.md) | Edge 部署/启停/排障 |
 | [`edge_server/docs/HEALTHCHECK.md`](edge_server/docs/HEALTHCHECK.md) | 健康检查契约 |
 | [`center_server/README.md`](center_server/README.md) | SmolVLA 设计/API/配置/ROS 接入 |
