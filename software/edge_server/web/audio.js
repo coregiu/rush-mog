@@ -14,7 +14,7 @@ function stopVoiceMotion() {
 
 // ==================== 语音找东西（场景编排） ====================
 // 语音识别仍然在浏览器完成；识别出的文本 POST /api/voice，
-// 由树莓派上的 voice_scenario_node 解析并编排“搜索 -> 确认 -> 接近 -> 播报”。
+// 由树莓派上的 scenario_node 解析并编排“找物/跟随/取物 -> 能力调用 -> 播报”。
 const FIND_UTTERANCE_RE = /(找|寻找|搜索|look\s*for|find|where\s+is|在哪)/i;
 const SCENARIO_CANCEL_RE = /(别找|不要找|不用找|不找|停止寻找|停止搜索|取消寻找|取消搜索|stop\s+looking|cancel\s+search)/i;
 // 非找物场景：建图/探索/导航/回家等，交给通用场景执行接口。
@@ -88,19 +88,33 @@ function startVoiceScenarioPolling() {
             if (!scenario) return;
             const display = scenario.display_name || scenario.target_label || '东西';
             const state = scenario.state;
+            const scenarioName = scenario.scenario || '';
+            const detail = scenario.detail || '';
             if (state === 'searching') {
                 setVoiceScenarioStatus(`🔎 正在找${display}…`);
-            } else if (state === 'succeeded') {
-                updateStatus(`✅ 找到${display}了`);
+            } else if (state === 'following') {
+                setVoiceScenarioStatus(`👣 正在跟着你…`);
+            } else if (state === 'lost') {
+                setVoiceScenarioStatus(`🔎 跟丢了，正在找你…`);
+            } else if (state === 'at_object') {
                 setVoiceScenarioStatus(`✅ 找到${display}了`);
+            } else if (state === 'picking' || state === 'returning' || state === 'placing') {
+                setVoiceScenarioStatus(`🤖 正在处理${display}…`);
+            } else if (state === 'succeeded') {
+                updateStatus(`✅ ${scenarioName === 'fetch_object' ? '已送达' : '找到'}${display}`);
+                setVoiceScenarioStatus(`✅ 已完成 · ${display}`);
                 stopVoiceScenarioPolling();
             } else if (state === 'failed') {
-                updateStatus(`❌ 没找到${display}`);
-                setVoiceScenarioStatus(`❌ 没找到${display}`);
+                const armMissing = detail.includes('arm.pick unavailable');
+                const text = armMissing
+                    ? `已找到${display}，但机械臂还没接入`
+                    : `❌ 没找到${display}`;
+                updateStatus(text);
+                setVoiceScenarioStatus(text);
                 stopVoiceScenarioPolling();
             } else if (state === 'canceled') {
-                updateStatus('⏹ 已停止寻找');
-                setVoiceScenarioStatus('⏹ 已停止寻找');
+                updateStatus('⏹ 已停止当前场景');
+                setVoiceScenarioStatus('⏹ 已停止当前场景');
                 stopVoiceScenarioPolling();
             }
         } catch (error) {

@@ -267,7 +267,7 @@ http://<edge-ip>/dashboard.html   # 数字孪生 dashboard
 | [硬件架构与 SLAM/导航方案](hardware/README.md) | 目标架构、BOM、PCB、装配、接线、电源/安全、标定 |
 | [软件架构说明](software/README.md) | 各子系统与代码地图 |
 | [Edge Server / ROS 2](software/edge_server/README.md) | 网页、图传、SLAM、导航、目标搜索、健康检查 |
-| [Edge 设计文档](software/edge_server/docs/DESIGN.md) | 分层架构、接口、话题/服务 |
+| [Edge 设计文档](software/edge_server/docs/DESIGN.md) | 分层架构、能力契约、找物/跟随/取物编排、接口、模块与部署 |
 | [Center Server 设计与 API](software/center_server/README.md) | SmolVLA 推理、HTTP 契约、动作映射、配置 |
 | [Center 部署与运维](software/center_server/deploy/DEPLOY.md) | Windows / Linux Docker、GPU、日志、升级回滚 |
 | [ROS 健康检查契约](software/edge_server/docs/HEALTHCHECK.md) | 设备健康字段与状态语义 |
@@ -282,6 +282,7 @@ http://<edge-ip>/dashboard.html   # 数字孪生 dashboard
 - 手机 PS2 网页手柄、MJPEG 图传、数字孪生 dashboard；
 - STM32 串口桥、编码器遥测、里程计、速度仲裁、急停/看门狗；
 - ROS 2 建图、定位、Nav2/直航、目标检测与目标搜索；
+- 场景编排框架（找物/跟随/取物可组合，机械臂缺失时显式降级）；
 - 蓝牙音箱/麦克风、TTS 播报、健康监控；
 - SmolVLA Center Server、自动握手/发现、CPU/stub 与 GPU 部署；
 - Windows 计划任务、Linux Docker/Compose、离线镜像。
@@ -289,6 +290,7 @@ http://<edge-ip>/dashboard.html   # 数字孪生 dashboard
 **🚧 进行中**
 
 - 用本车数据微调 SmolVLA，让动作空间真正对齐底盘；
+- 跟随策略实车调参（人员检测稳定性、重规划手感、跟丢恢复）；
 - 机械臂 IK、抓取/递物轨迹与“把桌上的水拿给我”端到端场景；
 - 多机器人/多会话隔离、异步推理队列；
 - 实车 Wi-Fi、相机断流、GPU 降频等压力测试。

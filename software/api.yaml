@@ -1385,13 +1385,14 @@ paths:
       description: |
         语音识别在手机/终端完成，这里只接收文本。支持 raw `text/plain`、
         form `text=...`、JSON `{"text": "..."}` 三种请求体。文本会发布到
-        `/edge/voice_command`，由 `voice_scenario_node` 解析并调用
-        `/center/search_object`；找到后通过 `/body/say` 播报。
+        `/edge/voice_command`，由 `scenario_node` 解析并调用对应能力
+        （找物/跟随/取物），结果通过 `/body/say` 播报。
 
         示例：
         - `帮我找一下拖鞋` → 搜索 `slipper`
-        - `拖鞋在哪` → 搜索 `slipper`
-        - `别找了` / `停止寻找` → 取消当前搜索
+        - `跟着我` → 跟随 `person`
+        - `把杯子拿给我` → 取物（机械臂未接入时降级）
+        - `别找了` / `别跟了` / `停止` → 取消当前场景
       operationId: edgeVoiceCommand
       requestBody:
         required: true
@@ -1461,8 +1462,8 @@ paths:
       summary: 执行文本场景指令
       description: |
         通用场景执行接口的文本适配器。发布 `/edge/scenario_command`（JSON
-        `{text, source, request_id}`），由 `voice_scenario_node` 统一解析：
-        找物/取消进入 `FindObjectScenario`；建图/探索/导航/回家转交
+        `{text, source, request_id}`），由 `scenario_node` 统一解析：
+        找物/跟随/取物进入对应场景；建图/探索/导航/回家转交
         `/center/mission_request`。支持 raw `text/plain`、form `text=...`、
         JSON `{"text": "...", "source": "text"}`。
       operationId: edgeScenarioExecute

@@ -6,7 +6,7 @@
 instruction:
   object_labels:
     cup: ["杯子", "水杯", "cup", "mug"]
-    bottle: ["瓶子", "水瓶", "bottle"]
+    bottle: ["瓶子", "水瓶", "矿泉水", "bottle", "water bottle"]
   waypoints:
     kitchen: [1.2, 0.8, 0.0]
     charging: [0.0, 0.0, 0.0]
@@ -23,7 +23,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 DEFAULT_OBJECT_LABELS: Dict[str, List[str]] = {
     "cup": ["杯子", "水杯", "马克杯", "cup", "mug"],
-    "bottle": ["瓶子", "水瓶", "bottle"],
+    "bottle": ["瓶子", "水瓶", "矿泉水", "bottle", "water bottle"],
     "person": ["人", "人员", "person"],
     "box": ["盒子", "箱子", "box"],
     "ball": ["球", "小球", "ball"],

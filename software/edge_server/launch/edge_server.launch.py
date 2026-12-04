@@ -94,7 +94,7 @@ def generate_launch_description():
         ),
         Node(
             package="edge_server",
-            executable="voice_scenario_node",
+            executable="scenario_node",
             output="screen",
             parameters=params,
             condition=IfCondition(start_scenario),
@@ -187,7 +187,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "start_voice_scenario",
                 default_value="true",
-                description="Start voice scenario node (L3: find-object orchestration)",
+                description="Start scenario node (L3: find/follow/fetch orchestration)",
             ),
             DeclareLaunchArgument(
                 "start_base_bridge",

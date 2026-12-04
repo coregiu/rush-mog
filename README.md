@@ -292,7 +292,7 @@ Deployment and operations: software/center_server/deploy/DEPLOY.md
 | [Hardware Architecture & SLAM/Navigation Plan](hardware/README.md) | Target architecture, BOM, PCB, assembly, wiring, power/safety, calibration |
 | [Software Architecture](software/README.md) | Subsystems and code map |
 | [Edge Server / ROS 2](software/edge_server/README.md) | Web, video, SLAM, navigation, target search, health |
-| [Edge Design](software/edge_server/docs/DESIGN.md) | Layered architecture, interfaces, topics/services |
+| [Edge Design](software/edge_server/docs/DESIGN.md) | Layered architecture, skill contract, find/follow/fetch scenarios, interfaces, modules, deployment |
 | [Center Server design and API](software/center_server/README.md) | SmolVLA inference, HTTP contract, action mapping, configuration |
 | [Center Deployment & Operations](software/center_server/deploy/DEPLOY.md) | Windows / Linux Docker, GPU, logs, upgrades/rollback |
 | [ROS Health Contract](software/edge_server/docs/HEALTHCHECK.md) | Device health fields and status semantics |
@@ -309,6 +309,8 @@ Deployment and operations: software/center_server/deploy/DEPLOY.md
   E-stop/watchdog;
 - ROS 2 mapping, localization, Nav2/direct navigation, object detection, and
   target search;
+- Scenario orchestration (composable find/follow/fetch with explicit degraded
+  behaviour when the arm is absent);
 - Bluetooth speaker/mic, TTS announcements, and health monitoring;
 - SmolVLA Center Server, auto handshake/discovery, CPU/stub and GPU deployment;
 - Windows scheduled task, Linux Docker/Compose, and offline images.
@@ -316,6 +318,8 @@ Deployment and operations: software/center_server/deploy/DEPLOY.md
 **🚧 In progress**
 
 - Fine-tuning SmolVLA on this vehicle so the action space truly matches the base;
+- Tuning the follow behaviour on the real robot (person detection stability,
+  replanning feel, lost-person recovery);
 - Arm IK, grasp-and-hand-over trajectories, and the end-to-end “bring me the water” scenario;
 - Multi-robot/multi-session isolation and an asynchronous inference queue;
 - Stress tests for Wi-Fi jitter, camera dropouts, and GPU throttling.

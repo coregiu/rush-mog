@@ -14,8 +14,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
+from .framework import (
+    Intent,
+    ScenarioContext,
+    ScenarioEffect,
+    ScenarioEvent,
+)
 from .voice_intent import VoiceCommand, VoiceIntentResolver
 
 
@@ -33,17 +39,6 @@ class ScenarioState(str, Enum):
             ScenarioState.FAILED,
             ScenarioState.CANCELED,
         )
-
-
-@dataclass(frozen=True)
-class ScenarioEffect:
-    """场景输出的副作用；由 ROS 适配节点翻译成 Topic/Action 调用。"""
-
-    kind: str  # speak / start_search / cancel_search
-    text: str = ""
-    target_label: str = ""
-    display_name: str = ""
-    reason: str = ""
 
 
 @dataclass
@@ -71,6 +66,11 @@ class FindObjectScenario:
         # -> speak("找到拖鞋了，就在前面大约0.7米。")
     """
 
+    name = "find_object"
+    required_skills = ("search.object", "navigation.navigate_to")
+    optional_skills = ()
+    emergency_speech = "已急停，停止寻找。"
+
     def __init__(
         self,
         cfg: Optional[FindObjectConfig] = None,
@@ -91,6 +91,8 @@ class FindObjectScenario:
         self.updated_at = 0.0
         self.last_progress_at = 0.0
         self._milestones: set[str] = set()
+        self._search_counter = 0
+        self._search_id = ""
 
     # ------------------------------------------------------------------ state
     @property
@@ -150,6 +152,8 @@ class FindObjectScenario:
                 )
             )
 
+        self._search_counter += 1
+        self._search_id = f"find_search_{self._search_counter}"
         self.state = ScenarioState.SEARCHING
         self.target_label = command.target_label
         self.display_name = command.display_name or command.target_label
@@ -178,9 +182,75 @@ class FindObjectScenario:
                 target_label=self.target_label,
                 display_name=self.display_name,
                 reason=command.reason,
+                params={
+                    "target_label": self.target_label,
+                    "min_confidence": self.cfg.min_confidence,
+                    "max_duration": self.cfg.max_duration_sec,
+                    "standoff_distance": self.cfg.standoff_distance,
+                    "explore_if_not_found": self.cfg.explore_if_not_found,
+                    "save_map": self.cfg.save_map,
+                    "task_id": self._search_id,
+                },
             )
         )
         return effects
+
+    # ------------------------------------------------- v4 场景协议适配
+    def start(
+        self, intent: Intent, now: float = 0.0, ctx: Optional[ScenarioContext] = None
+    ) -> List[ScenarioEffect]:
+        """运行时入口：复用原有 handle_utterance，保持 v3 行为不变。"""
+        del ctx  # 找物场景目前不需要能力目录；search 是硬依赖，由运行时先校验
+        return self.handle_utterance(intent.raw_text, now)
+
+    def handle_event(
+        self, event: ScenarioEvent, now: float = 0.0
+    ) -> List[ScenarioEffect]:
+        data: Dict[str, Any] = dict(event.data or {})
+        if event.name == "search.status":
+            if not self._is_current_search(data):
+                return []
+            label = str(data.get("target_label") or "")
+            if label and self.target_label and label != self.target_label:
+                return []
+            return self.handle_search_feedback(
+                str(data.get("state") or ""),
+                detail=str(data.get("detail") or ""),
+                explored_ratio=float(data.get("explored_ratio") or 0.0),
+                confidence=float(data.get("best_confidence") or 0.0),
+                now=now,
+            )
+        if event.name == "search.result":
+            if data.get("canceled") or not self._is_current_search(data):
+                return []
+            return self.handle_search_result(
+                bool(data.get("found")),
+                info=str(data.get("info") or ""),
+                confidence=float(data.get("confidence") or 0.0),
+                distance_m=data.get("distance_m"),
+                now=now,
+            )
+        if event.name == "search.started":
+            return self.handle_search_started(now)
+        if event.name == "search.start_failed":
+            if not self._is_current_search(data):
+                return []
+            return self.handle_search_start_failed(
+                str(data.get("reason") or ""), now
+            )
+        return []
+
+    def _is_current_search(self, data: Dict[str, Any]) -> bool:
+        task_id = str(data.get("task_id") or "")
+        return not task_id or not self._search_id or task_id == self._search_id
+
+    def tick(self, now: float = 0.0) -> List[ScenarioEffect]:
+        """兜底超时：能力层没回结果时，场景也不能永远停在 SEARCHING。"""
+        if not self.active or self.started_at <= 0.0:
+            return []
+        if now - self.started_at > self.cfg.max_duration_sec + 5.0:
+            return self.handle_search_result(False, "search timeout", now=now)
+        return []
 
     # ---------------------------------------------------------------- events
     def handle_search_started(self, now: float = 0.0) -> List[ScenarioEffect]:
