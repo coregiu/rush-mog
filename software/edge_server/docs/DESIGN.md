@@ -7,6 +7,7 @@
 >
 > 配套文档：
 > - [部署与运维手册](DEPLOY.md)
+> - [仿真与无硬件调试](SIMULATION.md)
 > - [健康检查契约](HEALTHCHECK.md)
 > - [硬件架构与选型](../../../hardware/README.md)
 >
@@ -30,6 +31,7 @@
 | §13 | 测试策略与结果 |
 | §14 | 当前限制、路线图、设计决策（ADR） |
 | §15 | v4 重构落地、兼容与迁移 |
+| §16 | 仿真与无硬件调试（body SIL / 传感器 SIL / 可选 Gazebo） |
 | 附录 | 代码地图、测试覆盖点、常用命令 |
 
 ---
@@ -41,7 +43,7 @@
 | 代码 | `software/edge_server`（ament_python，ROS 2 Humble） |
 | 消息/动作 | `software/custom_msgs`（v0.2.0；v4 **未修改**任何 `.msg/.srv/.action`） |
 | 构建 | `colcon build --packages-select custom_msgs edge_server` 通过 |
-| 单元测试 | `pytest tests -q`：201 passed（含场景框架/跟随/取物 18 项、找物 9 项、远程 VLA/握手 26 项、场景 HTTP 2 项） |
+| 单元测试 | `pytest tests -q`：215 passed（含仿真/配置 14 项、场景框架/跟随/取物 18 项、找物 9 项、远程 VLA/握手 26 项、场景 HTTP 2 项） |
 | 健康检查 | `test_health_monitor.py` + `test_health_http.py`：29 passed |
 | VLA/安全端到端 | `end_to_end_check.py`：7/7 passed |
 | SLAM/导航/搜索联调 | `slam_nav_check.py` + `fake_slam_robot.py`：6/6 passed |
@@ -842,6 +844,7 @@ software/
 │   │   ├── http_health.py         # 健康接口数据组装
 │   │   ├── core/                  # 业务核心与纯逻辑
 │   │   ├── core/scenarios/        # L3：framework、find/follow/fetch、voice_intent
+│   │   ├── sim/                   # 无硬件仿真：body、body_sim、world
 │   │   ├── drivers/icm45686.py    # ICM-45686 6 轴寄存器级 I2C 驱动
 │   │   ├── utils/                 # 配置、时钟、日志
 │   │   └── config/                # config.yaml（仿真）、robot.yaml（实车）
@@ -879,6 +882,7 @@ software/
 | `robot_bringup.launch.py` | 实车：全量 + `base_transport:=edge_serial` |
 | `slam_stack.launch.py` | 只包 `slam_toolbox`，不占 80 端口 |
 | `nav2_stack.launch.py` | 只包 Nav2 navigation + localization |
+| `sim_stack.launch.py` | 无硬件仿真：body_sim + sim_sensors + 全量 edge_server + slam_toolbox |
 | `edge_server_deploy.launch.py` | systemd 最小栈：网页 + 健康；**不含场景/感知/导航** |
 
 ### 4.3 节点总览
@@ -904,6 +908,7 @@ software/
 | 13c | `esp32_bridge_node` | 旧 ESP32 Wi-Fi HTTP 桥（legacy） | ↔ 旧 ESP32 协议 |
 | 14 | `imu_node` | Pi I2C 直连 ICM-45686 | → `/imu/data` |
 | 15 | `health_monitor_node` | 节点/设备健康、HTTP 网关 | → `/center/health`、`/center/healthcheck`、`:8090` |
+| 16 | `sim_sensors_node`（仅仿真） | 2D 世界射线/相机/IMU/真值目标、静态 TF | → `/scan`、`/camera/*`、`/imu/data`、`/center/target_detections` |
 
 ### 4.4 启动命令
 
@@ -1991,7 +1996,7 @@ python3 tests/slam_nav_check.py          # 6/6
 ```bash
 cd software/edge_server
 PYTHONPATH=.:$PYTHONPATH python3 -m pytest tests -q
-# 201 passed
+# 215 passed
 ```
 
 健康检查专项：
@@ -2009,6 +2014,7 @@ PYTHONPATH=.:$PYTHONPATH python3 -m pytest \
 - 远程 VLA 地址发现/握手、请求构造、`auto` 回退、`remote` 失败停车、degraded 窗口（v3）；
 - 语音场景解析/状态机/播报、`/api/voice` 请求体、音箱/麦克风/电源监控、雷达解析、底盘映射（v3）；
 - v4 场景框架：能力目录、意图路由、运行时抢占/急停/缺能力、跟随重规划/跟丢/代际过滤、取物降级/完整流程、`/api/scenario`（v4）；
+- 仿真：body 协议/运动学/遥测、2D 世界射线/遮挡、sim.yaml 继承（v4）；
 - 设备健康状态机、启动宽限期、频率/超时/非法数据、节点缺失、急停、设备过滤、HTTP 存活/就绪/鉴权/单设备/metrics 开关（healthcheck）。
 
 ### 13.2 VLA/安全端到端
@@ -2208,6 +2214,104 @@ PYTHONPATH=.:$PYTHONPATH python3 tests/scenario_chain_check.py
 
 ---
 
+## 16. 仿真与无硬件调试
+
+真车不在身边时，用**协议级 SIL（software-in-the-loop）**替代 STM32 和传感器：
+
+```text
+┌──────────────────────────── 一台 PC / 笔记本 ────────────────────────────┐
+│                                                                          │
+│  body_sim (PTY)                edge_server_node                          │
+│   /tmp/rush-mog-body ◄──────►  base.port=/tmp/rush-mog-body               │
+│   ASCII 命令/遥测               /odom、/joint_states、/base/status         │
+│        ▲                              │                                  │
+│        │ 网页 /cmd、ROS /cmd_vel       │                                  │
+│  sim_sensors_node ◄───────────────────┘                                  │
+│   /scan、/camera、/imu、/center/target_detections、静态 TF                 │
+│        │                                                                 │
+│        ▼                                                                 │
+│  slam_toolbox → /map → map_manager → object_search / navigation           │
+│  scenario_node → /center/scenario_status → dashboard                     │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+### 16.1 三个仿真层级
+
+| 层级 | 做法 | 能验证什么 | 当前状态 |
+|---|---|---|---|
+| **Tier 0 协议级 SIL** | `edge_server.sim.body_sim` 用 PTY 模拟 STM32；`sim_sensors_node` 用 2D 世界生成传感器 | 网页/API、串口协议、odom、SLAM、导航、找物/跟随/取物、安全降级 | ✅ 已实现 |
+| **Tier 1 固件逻辑** | 将 `command.c`/`motor_direct_executor.c` 的纯映射抽到 host 测试，或 Renode 跑 STM32F103 ELF | 固件内部命令表、队列、PWM/编码器逻辑 | 📋 规划（Tier 0 已覆盖对外协议） |
+| **Tier 2 物理仿真** | Gazebo + `ros2_control`/差速插件、真实相机/激光插件 | 动力学、碰撞、真实传感器噪声 | 📋 可选；本机未安装 Gazebo |
+
+> Tier 0 是“把 STM32 当成一个会回遥测的黑盒”，**不编译固件 C 代码**；
+> 因此它验证的是主机侧协议/应用链路。固件改命令表时，需要同步更新
+> `edge_server/sim/body.py`（或后续补 Tier 1 的 host 测试）。
+
+### 16.2 body_sim（STM32 协议替身）
+
+- 创建 PTY，软链接 `/tmp/rush-mog-body`；`edge_server_node` 用普通 pyserial 打开；
+- 解析 `0`/`1…9`/`A`/`B`/`C`/`E`/`F`/`G`/`H`/`I`/`J`，支持两位方向+PWM；
+- 麦克纳姆轮运动学 + 一阶惯性；生成四轮原始编码器速度（左轮镜号为负）；
+- 20 Hz 输出 `$B,<seq>,<uptime_ms>,<fl>,<fr>,<rl>,<rr>,<distance_mm>,<cliff_mask>`；
+- `--cliff-x` 可模拟越过某位置触发悬崖，用于验证 `safety_manager`/`cliff_status`。
+
+```bash
+ros2 run edge_server body_sim --link /tmp/rush-mog-body --verbose
+```
+
+### 16.3 sim_sensors（传感器替身）
+
+- `/scan`：8m×6m 房间 + 隔断/家具的 360° 射线投射，10 Hz；
+- `/camera/color/image_raw` + `camera_info`：目标色块，供 MJPEG/dashboard；
+- `/imu/data`：由位姿 yaw 生成，100 Hz；
+- `/center/target_detections`：map 系目标真值，带 80° FOV 与遮挡判断，5 Hz；
+- 静态 TF：`base_link→laser_link/camera_link/imu_link`；
+- 位姿优先 `/center/pose`，超时回退 `/odom`。
+
+世界与目标在 `edge_server/sim/world.py`：`cup`、`bottle`、`slipper`（藏在矮墙后）、
+`person`（绕圈移动）；`sim.person_omni=true` 时人目标 360° 可见，便于调跟随。
+改目标位置/新增 label 只改这个文件。
+
+### 16.4 一键启动与端口
+
+```bash
+# 在已 colcon build 的工作区
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch edge_server sim_stack.launch.py
+```
+
+| 服务 | 默认端口 | 说明 |
+|---|---|---|
+| PS2 手柄 | 8081 | `http://localhost:8081/` |
+| dashboard | 8081 | `http://localhost:8081/dashboard.html` |
+| MJPEG | 8082 | `http://localhost:8082/stream` |
+| 健康检查 | 8091 | `http://127.0.0.1:8091/ros/health` |
+| 场景状态 | 8081 | `GET /api/scenario` |
+
+不建图：`start_slam:=false`；无传感器：`start_sensors:=false`。
+仿真端口与 systemd 真车的 80/8080/8090 分离，**不要同时启动真车实例**。
+
+### 16.5 配置继承
+
+`config/sim.yaml` 通过 `extends: robot.yaml` 只覆盖仿真项（PTY、端口、SLAM、
+健康 expected_nodes、speaker/power 关闭等），不需要复制整份 600 行配置。
+加载规则见 `edge_server/utils/config.py`：字典深合并，列表整体覆盖。
+
+### 16.6 已知边界
+
+- `sim_sensors` 的目标是**真值**，用于场景/导航联调，不验证 YOLO/颜色检测；
+  要验证检测器，把 `sim.publish_targets: false` 并启动 `target_detector_node`；
+- 没有轮胎打滑/碰撞/坡度；只适合应用逻辑，不适合动力学参数辨识；
+- 固件 C 代码本身未被仿真（见 Tier 1）；
+- Gazebo 未安装；若需要真实物理，按 Tier 2 另建 Gazebo 世界；
+- 仿真使用 wall clock，不发布 `/clock`，`use_sim_time=false`。
+
+详细操作、故障排查和检查脚本见[仿真与无硬件调试](SIMULATION.md)。
+
+---
+
 ## 附录 A：代码地图（v4）
 
 ```text
@@ -2226,6 +2330,13 @@ L3 场景
     fetch_object.py     FetchObjectScenario
     voice_intent.py     文本 -> find/cancel
         │ skill calls
+仿真（无硬件）
+  edge_server/sim/
+    body.py             STM32 协议/运动学/遥测模型
+    body_sim.py         PTY 入口
+    world.py            2D 世界/射线/目标可见性
+  ros_nodes/sim_sensors_node.py
+        │ 替换真实串口/传感器
 L2 能力
   L2b 组合能力
     ros_nodes/object_search_node.py  + core/object_search.py
@@ -2263,6 +2374,11 @@ L1 平台与驱动
 | `test_fetch_missing_target_does_not_drop_active_task` | 缺目标不丢当前任务 |
 | `test_fetch_cancel_and_failure` | 取消、搜索失败 |
 | `scenario_chain_check.py` | 找物/跟随/急停/取物降级/mission 端到端（假 Action server） |
+| `sim_http_check.py` | 对运行中的 sim_stack 做 HTTP 冒烟（8 项） |
+| `test_sim_body.py` | body 协议/运动学/PWM/遥测/悬崖 |
+| `test_sim_world.py` | 世界射线/遮挡/目标可见性/人员运动 |
+| `test_config_extends.py` | sim.yaml 深合并/列表覆盖/循环检测 |
+| `sim_http_check.py` | 对运行中的 sim_stack 做 HTTP 冒烟 |
 
 ## 附录 C：常用命令
 

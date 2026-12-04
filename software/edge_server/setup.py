@@ -52,6 +52,9 @@ setup(
             "imu_node = ros_nodes.imu_node:main",
             # 健康检查：ROS 话题/服务 + 供同机 Edge Server 调用的 HTTP 网关
             "health_monitor_node = ros_nodes.health_monitor_node:main",
+            # 无硬件仿真：PTY 版 STM32 + 仿真传感器
+            "body_sim = edge_server.sim.body_sim:main",
+            "sim_sensors_node = ros_nodes.sim_sensors_node:main",
         ],
     },
 )

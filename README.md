@@ -257,7 +257,21 @@ http://<edge-ip>/                 # phone PS2 controller
 http://<edge-ip>/dashboard.html   # digital twin dashboard
 ```
 
-**4. Optional: start the VLA inference center** (Windows scheduled task or Linux
+**4. No hardware? Start the simulator**:
+
+```bash
+cd <ros2_ws>
+colcon build --packages-select custom_msgs edge_server
+source /opt/ros/humble/setup.bash && source install/setup.bash
+ros2 launch edge_server sim_stack.launch.py
+# http://localhost:8081/dashboard.html  (8081/8082/8091, isolated from the robot)
+```
+
+`body_sim` (PTY STM32) + `sim_sensors` (lidar/camera/IMU/ground-truth targets)
++ the full edge_server/slam_toolbox. See
+[Simulation & headless debugging](software/edge_server/docs/SIMULATION.md).
+
+**5. Optional: start the VLA inference center** (Windows scheduled task or Linux
 Docker):
 
 ```text
@@ -293,6 +307,7 @@ Deployment and operations: software/center_server/deploy/DEPLOY.md
 | [Software Architecture](software/README.md) | Subsystems and code map |
 | [Edge Server / ROS 2](software/edge_server/README.md) | Web, video, SLAM, navigation, target search, health |
 | [Edge Design](software/edge_server/docs/DESIGN.md) | Layered architecture, skill contract, find/follow/fetch scenarios, interfaces, modules, deployment |
+| [Simulation & headless debugging](software/edge_server/docs/SIMULATION.md) | body_sim, sim_sensors, scenario/SLAM debugging, troubleshooting |
 | [Center Server design and API](software/center_server/README.md) | SmolVLA inference, HTTP contract, action mapping, configuration |
 | [Center Deployment & Operations](software/center_server/deploy/DEPLOY.md) | Windows / Linux Docker, GPU, logs, upgrades/rollback |
 | [ROS Health Contract](software/edge_server/docs/HEALTHCHECK.md) | Device health fields and status semantics |

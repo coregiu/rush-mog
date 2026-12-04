@@ -1,0 +1,94 @@
+# 无硬件仿真配置：继承 robot.yaml，只覆盖仿真相关项。
+#
+# 用法：
+#   ros2 launch edge_server sim_stack.launch.py
+#   ros2 launch edge_server sim_stack.launch.py config_file:=<本文件> start_slam:=true
+#
+# 端口避开真车 systemd 的 80/8080/8090，默认网页 8081、MJPEG 8082、健康 8091。
+edge_server:
+  extends: "robot.yaml"
+
+  base:
+    transport: "edge_serial"
+    port: "/tmp/rush-mog-body"      # body_sim 创建的 PTY 软链接
+    baud: 115200
+    publish_tf: true                # 仿真无 EKF，由 edge_server_node 发 odom->base_link
+
+  edge:
+    web:
+      host: "0.0.0.0"
+      port: 8081
+      stream_port: 8082
+    camera:
+      enabled: true
+      topic: "/camera/color/image_raw"
+      fps: 10
+    speaker:
+      enabled: false                # 仿真不出声，避免 BlueZ/PipeWire 依赖
+      microphone:
+        enabled: false
+    power:
+      enabled: false                # 非树莓派主机无 vcgencmd/rpi_volt
+    state_file: "/tmp/rush-mog-sim/edge_params.json"
+    ros_health_url: "http://127.0.0.1:8091/ros/health"
+    ros_params_url: "http://127.0.0.1:8091/ros/params"
+
+  imu:
+    enabled: false                  # sim_sensors_node 发布 /imu/data，不启动 imu_node
+
+  vla_engine:
+    backend: "stub"                 # 无 Center 时直接用规则桩，避免 discovery 等待
+
+  navigation:
+    backend: "direct"               # 仿真环境不要求安装 Nav2
+
+  localization:
+    min_quality: 0.20
+
+  map_manager:
+    map_dir: "/tmp/rush-mog-sim/maps"
+    default_map_name: "sim_map"
+
+  perception:
+    enabled: false                  # 目标由 sim_sensors_node 以真值发布
+
+  health:
+    http:
+      port: 8091
+    expected_nodes:
+      - bridge_node
+      - vla_inference_node
+      - action_generator_node
+      - reverse_operation_node
+      - safety_manager_node
+      - task_manager_node
+      - velocity_mux_node
+      - localization_node
+      - map_manager_node
+      - navigation_node
+      - object_search_node
+      - scenario_node
+      - edge_server_node
+      - health_monitor_node
+    devices:
+      camera:
+        expected_rate_hz: 10.0
+      lidar:
+        expected_rate_hz: 10.0
+      imu:
+        expected_rate_hz: 100.0
+
+  # sim_sensors_node 参数
+  sim:
+    publish_scan: true
+    publish_camera: true
+    publish_imu: true
+    publish_targets: true
+    publish_battery: true
+    scan_count: 360
+    scan_range: 8.0
+    target_fov_deg: 80.0
+    target_max_range: 5.0
+    person_motion: true
+    # 调试跟随用：人目标 360° 可见，避免搜索阶段把时间花在转圈/探索。
+    person_omni: true
