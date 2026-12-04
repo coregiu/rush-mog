@@ -1879,17 +1879,37 @@ function renderScenarioStatus() {
   const online = payload.scenario_online !== false;
   const scenario = payload.scenario || {};
   const stateName = String(scenario.state || '');
+  const scenarioName = String(scenario.scenario || '');
+  const detail = String(scenario.detail || '');
   const target = scenario.display_name || scenario.target_label || '';
+  const targetText = target ? ` · ${target}` : '';
+  const isFind = scenarioName === 'find_object' || (!scenarioName && stateName === 'searching');
   const dispatch = String(scenario.last_dispatch || '');
   const result = $('#scenario-result');
   if (!online) {
     setScenarioResult('节点离线', 'warn');
   } else if (stateName === 'searching') {
-    setScenarioResult(`搜索中${target ? ` · ${target}` : ''}`, 'ok');
+    setScenarioResult(`搜索中${targetText}`, 'ok');
+  } else if (stateName === 'following') {
+    setScenarioResult(`跟随中${targetText}`, 'ok');
+  } else if (stateName === 'lost') {
+    setScenarioResult(`跟丢，正在找${targetText}`, 'warn');
+  } else if (stateName === 'at_object') {
+    setScenarioResult(`已找到${targetText}`, 'ok');
+  } else if (stateName === 'picking') {
+    setScenarioResult(`抓取中${targetText}`, 'ok');
+  } else if (stateName === 'returning') {
+    setScenarioResult(`返回中${targetText}`, 'ok');
+  } else if (stateName === 'placing') {
+    setScenarioResult(`放置中${targetText}`, 'ok');
   } else if (stateName === 'succeeded') {
-    setScenarioResult(`已找到${target ? ` · ${target}` : ''}`, 'ok');
+    setScenarioResult(`${isFind ? '已找到' : '已完成'}${targetText}`, 'ok');
   } else if (stateName === 'failed') {
-    setScenarioResult('未找到', 'warn');
+    if (detail.includes('arm.pick unavailable')) {
+      setScenarioResult(`已找到${targetText} · 机械臂未接入`, 'warn');
+    } else {
+      setScenarioResult(isFind ? '未找到' : '未完成', 'warn');
+    }
   } else if (dispatch === 'mission') {
     setScenarioResult('任务已下发', 'ok');
   } else if (dispatch === 'mission_offline') {

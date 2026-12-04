@@ -17,8 +17,8 @@ RUSH-MOG 的软件分为五层，实时控制、机载自主、中心推理和�
 | 层级 | 组成 | 职责 | 主要入口 |
 |---|---|---|---|
 | **L4 交互/接入** | 手机/PC 浏览器、PS2 手柄页、数字孪生 dashboard、语音/HTTP API | 人机操作、状态展示、语音/文本输入 | Edge `:80` |
-| **L3 场景编排** | `voice_scenario_node`、`task_manager_node`、任务/动作编排 | 把“找拖鞋/去厨房/建图”拆成搜索、导航、播报 | ROS 2 Action/Topic |
-| **L2 能力层** | SLAM/定位/导航、目标检测/搜索、安全、健康、VLA 推理 | 建图、定位、避障、搜索、速度仲裁、推理 | ROS 2 / HTTP |
+| **L3 场景编排** | `scenario_node`（找物/跟随/取物）、`task_manager_node`（建图/导航等长任务） | 意图路由、场景状态机、把“找拖鞋/跟着我/拿给我”拆成能力调用 | ROS 2 Action/Topic |
+| **L2 能力层** | SLAM/定位/导航、目标检测/搜索、安全、健康、VLA 推理 | 建图、定位、避障、搜索、速度仲裁、推理；对 L3 暴露稳定技能契约 | ROS 2 / HTTP |
 | **L1 平台层** | ROS 2 Humble、Edge Server、STM32 固件、Linux/Python 驱动 | 节点调度、串口/网络、实时电机控制 | systemd / UART |
 | **L0 硬件层** | 树莓派 4B、STM32、D6 激光、Astra Pro、IMU、底盘/编码器 | 感知、计算、执行、供电 | 见硬件 README |
 
@@ -30,6 +30,9 @@ RUSH-MOG 的软件分为五层，实时控制、机载自主、中心推理和�
   始终留在机载 ROS/STM32。
 - **可降级**：Center 不可用时回退规则桩；ROS 未启动时仍可用网页手动驾驶。
 - **接口解耦**：机载与中心只通过 HTTP/JSON 通信；各模块可独立升级、独立部署。
+- **场景只编排**：场景层输出 `speak/call skill/cancel/mission` 效果，由统一执行器
+  翻译成 ROS 调用；能力缺失显式降级，不伪造成功。分层与能力契约见
+  [`edge_server/docs/DESIGN.md`](edge_server/docs/DESIGN.md) §2。
 
 > 计算平台说明：ESP32 与树莓派模块已合并；Wi-Fi/网页/底盘串口与
 > ROS 2 / slam_toolbox / Nav2 全部由机载树莓派 Edge Server 承担，旧 ESP32 固件已移除。
@@ -114,7 +117,7 @@ RUSH-MOG 的软件分为五层，实时控制、机载自主、中心推理和�
 - Center 启动时向 Edge 注册自己，机载 VLA 节点通过 `/api/center` 自动发现；
 - 文档：
   - [`edge_server/README.md`](edge_server/README.md)（功能、配置、部署、排障）
-  - [`edge_server/docs/DESIGN.md`](edge_server/docs/DESIGN.md)（分层/接口/代码地图）
+  - [`edge_server/docs/DESIGN.md`](edge_server/docs/DESIGN.md)（分层/场景/接口/代码地图）
   - [`edge_server/docs/DEPLOY.md`](edge_server/docs/DEPLOY.md)（部署/启停/排障）
   - [`edge_server/docs/HEALTHCHECK.md`](edge_server/docs/HEALTHCHECK.md)（健康契约）
 
@@ -220,7 +223,8 @@ cd software/center_server && python3 -m pytest tests -q
 | [`../hardware/README.md`](../hardware/README.md) | 硬件目标架构、BOM、接线、电源、安全、标定 |
 | [`body_control/README.md`](body_control/README.md) | STM32 固件、协议、引脚、烧录 |
 | [`edge_server/README.md`](edge_server/README.md) | Edge/ROS 功能、配置、话题、部署 |
-| [`edge_server/docs/DESIGN.md`](edge_server/docs/DESIGN.md) | 分层架构、接口、代码地图 |
+| [`edge_server/docs/DESIGN.md`](edge_server/docs/DESIGN.md) | 分层架构、能力契约、场景编排、接口、代码地图 |
+| [`edge_server/docs/SIMULATION.md`](edge_server/docs/SIMULATION.md) | 无硬件仿真：body_sim、sim_sensors、port/调试/排障 |
 | [`edge_server/docs/DEPLOY.md`](edge_server/docs/DEPLOY.md) | Edge 部署/启停/排障 |
 | [`edge_server/docs/HEALTHCHECK.md`](edge_server/docs/HEALTHCHECK.md) | 健康检查契约 |
 | [`center_server/README.md`](center_server/README.md) | SmolVLA 设计/API/配置/ROS 接入 |

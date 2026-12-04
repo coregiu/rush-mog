@@ -28,9 +28,19 @@ _CANCEL_PHRASES = (
     "不找了",
     "取消寻找",
     "取消搜索",
+    # v4：跟随/取物场景复用同一个取消入口
+    "停止跟随",
+    "别跟了",
+    "不要跟了",
+    "不用跟了",
+    "别拿了",
+    "不要拿了",
+    "停止取物",
     "stop searching",
     "stop looking",
     "cancel search",
+    "stop following",
+    "stop fetch",
 )
 _CANCEL_EXACT = {
     "停",

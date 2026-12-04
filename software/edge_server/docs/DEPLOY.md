@@ -632,7 +632,7 @@ stop      → 端口全部释放，is-active=inactive；start 后 3 个端口恢
 [ ] P5 deploy.yaml 关键值正确（web 80/8080、state 指 /var/lib、required/strict_unknown 符合档位）
 [ ] P6 /var 四个目录属于运行用户；单元安装并 daemon-reload；is-active=active、is-enabled=enabled
 [ ] P7 80/8080/8090 在监听；/ 返回 200；journal 有 Loaded config 与 started
-[ ] 收尾：本地 pytest 基线 180 passed；留 /opt/edge_server/backup 回滚点（§4.6）
+[ ] 收尾：本地 pytest 基线 215 passed；留 /opt/edge_server/backup 回滚点（§4.6）
 ```
 
 ## 3. 日常启停与验证
@@ -740,7 +740,7 @@ ssh-copy-id ubuntu@192.168.3.26
 cd <repo>/software/edge_server        # 开发机 ~/workspace/projects/rush-mog；WSL /mnt/f/CODE/rush-mog
 PYTHONPATH=.:$PYTHONPATH python3 -m pytest -q tests
 ```
-当前基线：`180 passed`（2026-11-21，开发机 x86_64 / Python 3.10 / ROS Humble）。
+当前基线：`215 passed`（2026-12-04，开发机 x86_64 / Python 3.10 / ROS Humble）。
 
 ### 4.2 同步 → 构建 → 重启
 在 WSL 下执行：

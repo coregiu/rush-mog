@@ -1,6 +1,7 @@
-# edge_server（ROS2：Pi Edge Server + VLA + SLAM + 导航 + 目标搜索 + 健康检查）
+# edge_server（ROS2：Pi Edge Server + VLA + SLAM + 导航 + 目标搜索 + 场景编排 + 健康检查）
 
-设计、架构与代码地图：[`docs/DESIGN.md`](docs/DESIGN.md)。
+设计、分层与场景编排：[`docs/DESIGN.md`](docs/DESIGN.md)。
+仿真与无硬件调试：[`docs/SIMULATION.md`](docs/SIMULATION.md)。
 健康检查接口契约：[`docs/HEALTHCHECK.md`](docs/HEALTHCHECK.md)。
 部署、发布、启停与排障：[`docs/DEPLOY.md`](docs/DEPLOY.md)。
 硬件目标架构与接线/标定：[`hardware/README.md`](../../hardware/README.md)。
@@ -11,12 +12,11 @@
 - **定位**：ICM-45686 + 轮式里程计 EKF、AMCL/TF、定位健康度与初始位姿；
 - **自主导航**：Nav2 或内置直航，目标校验、停滞检测、超时/急停；
 - **目标搜索**：颜色/YOLO 检测、激光测距、map 投影、前沿探索、确认、接近；
-- **语音找东西（场景编排层）**：网页/HTTP 语音文本 → `voice_scenario_node`（L3）
-  → `/center/search_object`（L2）→ 自主探索/确认/接近 → `/body/say` 播报
-  “找到拖鞋了”；支持“别找了”取消、目标切换、急停取消；
-- **分层架构**：基础能力层（`core/*` + ROS 能力节点）与场景编排层
-  （`core/scenarios/*` + `voice_scenario_node`）解耦，新增场景只写编排。
-  详见设计文档 [`docs/DESIGN.md`](docs/DESIGN.md) §2.3；
+- **场景编排层（L3）**：网页/HTTP 语音文本 → `scenario_node` → 统一技能调用
+  → 找物 / 跟随 / 取物；`voice_scenario_node` 保留为兼容入口；
+- **分层架构**：沿用 L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排、
+  L4 接入；L2 用 `SkillCatalog` 暴露稳定技能契约，L3（`core/scenarios/*` +
+  `scenario_node`）只写编排。详见 [`docs/DESIGN.md`](docs/DESIGN.md) §2；
 - **速度仲裁**：VLA/Nav2/反向/安全统一到唯一 `/cmd_vel`；
 - **远程 VLA 推理**：Center Server（`software/center_server`）启动时向 Edge 握手，
   Edge 在 `/api/center` 记录其 IP/端口；`vla_inference_node` 从注册表自动发现并
@@ -40,10 +40,12 @@
 | 项目 | 结果 |
 |---|---|
 | `colcon build --packages-select custom_msgs edge_server` | 通过 |
-| `pytest tests -q` | 180 passed（含 26 项远程 VLA/握手 + 9 项场景 + 2 项场景 HTTP） |
+| `pytest tests -q` | 215 passed（含 14 项仿真/配置 + 18 项场景框架/跟随/取物 + 9 项找物 + 2 项场景 HTTP） |
 | `tests/end_to_end_check.py` | 7/7 passed |
 | `tests/slam_nav_check.py` + `fake_slam_robot.py` | 6/6 passed |
 | `tests/voice_scenario_check.py` + `fake_slam_robot.py` | 3/3 passed（找到/取消/状态链） |
+| `tests/scenario_chain_check.py` | 8/8 passed（找物/跟随/急停/取物降级/mission，无需硬件） |
+| `tests/test_sim_body.py` / `test_sim_world.py` / `test_config_extends.py` | 14 passed（body 协议/运动学、2D 世界、配置继承） |
 
 > VLA 默认 `backend: auto`：Center Server 在线时走真实 SmolVLA，离线时回退规则桩；
 > 当前 STM32 ASCII 固件已由 `edge_server_node` 直连，若需二进制闭环再按设计文档 §8.4 的 legacy 小节升级；
@@ -265,7 +267,7 @@ ros2 launch edge_server ekf.launch.py
 | `navigation_node` | `/center/navigate_to`，Nav2/直航后端 |
 | `target_detector_node` | 颜色/YOLO 检测、深度/激光/bbox 测距、map 投影、跟踪 |
 | `object_search_node` | `/center/explore`、`/center/search_object` |
-| `voice_scenario_node` | 场景编排（L3）：语音文本 → 解析 → 调 `/center/search_object` → `/body/say` 播报；发布 `/center/scenario_status` |
+| `scenario_node` | 场景编排（L3）：统一意图路由 + `ScenarioRuntime`，组合找物/跟随/取物；发布 `/center/scenario_status`。`voice_scenario_node` 为兼容别名 |
 | `lidar_node` | LD19/D6 串口驱动：UART4 → `/scan`，可选 `base_link→laser_link` TF、`/lidar/status` |
 | `edge_server_node` | Pi Edge Server：80 网页/API、8080 MJPEG、STM32 串口、悬崖状态、蓝牙音箱/语音播报、HFP 录音与 `/edge/audio`、树莓派电源监控、`/odom`、`/joint_states`、`/base/status`、`/body/cliff_status`、`/body/audio_status`、`/body/mic_status`、`/body/power_status` |
 | `base_bridge_node` | 旧版 Pi ↔ STM32 二进制串口桥（legacy） |
@@ -723,11 +725,15 @@ curl -s -o /dev/null -w 'stream=%{http_code}\n' http://192.168.3.26:8080/stream 
 curl -s http://192.168.3.26/api/modules/ros/health | python3 -m json.tool | grep -A3 depth_camera
 ```
 
-### 5.10 语音找东西（场景编排层）
+### 5.10 场景编排（找物 / 跟随 / 取物）
 
-架构分层见设计文档 [`docs/DESIGN.md`](docs/DESIGN.md) §2：
-基础能力层负责“检测/建图/导航/搜索/播报”，场景编排层只负责
-“听懂 → 调能力 → 播报结果”。新增场景（跟随、巡逻、取物）只写编排。
+> 需要完整栈（`robot_bringup.launch.py` / `edge_server.launch.py`）。systemd 的
+> `edge_server_deploy.launch.py` 只起网页 + 健康检查，不含场景节点及其依赖。
+
+架构与场景编排见 [`docs/DESIGN.md`](docs/DESIGN.md) §2：
+L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排只负责
+“听懂 → 调能力 → 播报结果”。场景输出 `ScenarioEffect`，由
+`skill_executor.py` 统一翻译成 Action/Service/Topic；新增场景只写纯逻辑状态机。
 
 **三条等价入口：**
 
@@ -751,8 +757,10 @@ curl -X POST -H 'Content-Type: application/json' \
 
 ```text
 /api/voice、/api/scenario/execute 或 /edge/scenario_command
-  -> voice_scenario_node（统一解析、状态机、播报）
-     ├─ 找物/取消 -> /center/search_object（探索/确认/接近）
+  -> scenario_node（IntentRouter + ScenarioRuntime）
+     ├─ 找物/取消 -> FindObjectScenario -> /center/search_object
+     ├─ 跟随     -> FollowPersonScenario -> search.object + navigate_to
+     ├─ 取物     -> FetchObjectScenario -> search.object + arm.pick/place + navigate_to
      └─ 建图/探索/导航/回家 -> /center/mission_request -> task_manager_node
   -> /body/say（TTS）
   -> /center/scenario_status -> GET /api/voice 或 /api/scenario（网页状态）
@@ -765,7 +773,10 @@ curl -X POST -H 'Content-Type: application/json' \
 | `帮我找一下拖鞋` / `拖鞋在哪` / `find my slippers` | 开始搜索 `slipper` |
 | `别找了` / `停止寻找` / `取消搜索` | 取消当前搜索并播报 |
 | 搜索中再说另一个目标 | 取消旧搜索，切换到新目标 |
-| 急停 | 场景节点取消搜索并播报“已急停，停止寻找” |
+| 急停 | 场景节点取消当前场景并播报“已急停，停止…” |
+| `跟着我` / `跟紧我` / `follow me` | 跟随人（`person`） |
+| `别跟了` / `停止跟随` | 取消跟随 |
+| `把杯子拿给我` / `给我拿一下杯子` | 取物（找到 → 抓取 → 返航；机械臂未接入时诚实降级） |
 | `去厨房` / `建图` / `探索` / `回家` | 转交 `task_manager` 执行对应 mission |
 
 **播报示例：**“好的，我去找拖鞋。”→“好像看到拖鞋了，我确认一下。”→
@@ -801,7 +812,12 @@ curl -X POST -H 'Content-Type: application/json' \
 | `search_action` | `/center/search_object` | 调用的搜索能力 |
 | `say_topic` | `/body/say` | TTS 输出 |
 | `status_topic` | `/center/scenario_status` | 场景状态 JSON |
-| `max_duration_sec` | `300` | 单次搜索上限 |
+| `pose_topic` / `targets_topic` / `safety_topic` | `/center/pose` 等 | 场景事件来源 |
+| `enabled` | 全部三类 | 启用 `find_object/follow_person/fetch_object` |
+| `follow.*` | 见 `robot.yaml` | 跟随 standoff/丢失/重规划参数 |
+| `fetch.*` | 见 `robot.yaml` | 取物 standoff/投放点/机械臂 skill |
+| `skills.arm.pick/place.enabled` | `false` | 机械臂接入后打开 |
+| `max_duration_sec` | `300` | 单次找物上限 |
 | `standoff_distance` | `0.6` | 目标前停距 |
 | `announce_start` / `announce_milestones` | `true` | 开始/确认/接近播报 |
 | `announce_progress_sec` | `30` | 长搜索进度播报间隔，0 关闭 |
@@ -819,14 +835,48 @@ python3 tests/fake_slam_robot.py
 python3 tests/voice_scenario_check.py
 # RESULT: 3/3 passed
 
+# 新场景链路（假 Action server，覆盖找物/跟随/急停/取物降级/mission）
+PYTHONPATH=.:$PYTHONPATH python3 tests/scenario_chain_check.py
+# RESULT: 8/8 passed
+
 # 或手动观察：
 ros2 topic pub --once /edge/voice_command std_msgs/msg/String "{data: '帮我找一下杯子'}"
+ros2 topic pub --once /edge/scenario_command std_msgs/msg/String \
+  "{data: '{\"text\":\"跟着我\",\"source\":\"text\"}'}"
 ros2 topic echo /body/say
 ros2 topic echo /center/scenario_status
 ```
 
 `tests/test_voice_scenario.py` 覆盖解析/状态机/播报文案；`/api/voice` 在
 `tests/test_edge_web.py` 中覆盖 raw/form/JSON 三种请求体。
+
+---
+
+### 5.11 无硬件仿真（body_control + edge_server）
+
+小车不在身边时，用协议级 SIL 在 PC 上调：
+
+```bash
+cd <ros2_ws>
+colcon build --packages-select custom_msgs edge_server
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch edge_server sim_stack.launch.py
+```
+
+- `body_sim`：PTY 模拟 STM32 ASCII 命令 + `$B` 编码器遥测；
+- `sim_sensors_node`：8m×6m 房间的 `/scan`、合成 `/camera`、`/imu`、
+  `/center/target_detections`（真值）和静态 TF；
+- 完整 `edge_server` + `slam_toolbox`，场景/导航/安全链路都是真的；
+- 端口：网页 `8081`、MJPEG `8082`、健康 `8091`（避开真车 80/8080/8090）。
+
+```bash
+# 自动冒烟（sim_stack 已启动）
+python3 tests/sim_http_check.py
+```
+
+已知边界：目标检测是真值、无轮胎/碰撞动力学、不编译固件 C 代码、Gazebo 未附带。
+完整说明见[仿真与无硬件调试](docs/SIMULATION.md)。
 
 ---
 
@@ -890,7 +940,7 @@ ros2 topic echo /center/scenario_status
 ```bash
 cd software/edge_server
 PYTHONPATH=.:$PYTHONPATH python3 -m pytest tests -q
-# 180 passed
+# 215 passed
 ```
 
 单独跑健康检查（不依赖 ROS 图）：
@@ -1020,23 +1070,25 @@ software/edge_server/          # ROS 包根目录
 ├── edge_server/               # Python 包
 │   ├── config/                # config.yaml / robot.yaml / ekf.yaml / slam_toolbox.yaml / nav2_params.yaml
 │   ├── core/                  # 纯算法，可单测（含 health_monitor.py）
-│   ├── core/scenarios/        # L3 场景编排：voice_intent.py / find_object.py（不依赖 ROS）
+│   ├── core/scenarios/        # L3 场景编排：framework / find / follow / fetch（不依赖 ROS）
 │   ├── drivers/               # ICM-45686
 │   ├── edge_control.py        # 按钮/摇杆/运动保活/STM32 遥测纯逻辑
 │   ├── core/speaker.py        # 蓝牙音箱自动连接 + TTS/音频排队播放
 │   ├── core/microphone.py     # HFP 麦克风录音 + WAV/ROS AudioData
 │   ├── core/power.py          # 树莓派 vcgencmd/rpi_volt 电源监控
 │   ├── core/lidar.py          # LD19/D6 47 字节协议解析/360° 分箱
+│   ├── sim/                   # body_sim / sim 世界（无硬件调试）
 │   ├── edge_web.py            # Edge 网页/API/MJPEG（stdlib）
 │   ├── http_health.py         # 健康检查 HTTP 网关（stdlib）
 │   └── utils/
-├── ros_nodes/                 # 19 个 ROS2 节点（含 voice_scenario_node / edge_server_node / health_monitor_node）
+├── ros_nodes/                 # ROS2 节点（含 scenario_node / skill_executor / edge_server_node / health_monitor_node）
 ├── web/                       # 手柄页、dashboard、静态资源
 ├── launch/                    # edge_server / robot_bringup / slam_stack / nav2_stack
 ├── tests/                     # 单元 + 仿真 + 联调（含 test_edge_*.py / test_health_*.py）
 ├── docs/
-│   ├── design/DESIGN.md       # 设计、架构与代码地图
-│   ├── deploy/DEPLOY.md       # 部署、发布、启停与排障
+│   ├── DESIGN.md              # 分层、场景编排、模块/接口/代码地图
+│   ├── SIMULATION.md          # 无硬件仿真与调试
+│   ├── DEPLOY.md              # 部署、发布、启停与排障
 │   └── HEALTHCHECK.md         # 健康检查接口契约（HTTP + ROS）
 ├── README.md
 ├── package.xml

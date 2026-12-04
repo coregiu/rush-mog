@@ -257,7 +257,21 @@ http://<edge-ip>/                 # phone PS2 controller
 http://<edge-ip>/dashboard.html   # digital twin dashboard
 ```
 
-**4. Optional: start the VLA inference center** (Windows scheduled task or Linux
+**4. No hardware? Start the simulator**:
+
+```bash
+cd <ros2_ws>
+colcon build --packages-select custom_msgs edge_server
+source /opt/ros/humble/setup.bash && source install/setup.bash
+ros2 launch edge_server sim_stack.launch.py
+# http://localhost:8081/dashboard.html  (8081/8082/8091, isolated from the robot)
+```
+
+`body_sim` (PTY STM32) + `sim_sensors` (lidar/camera/IMU/ground-truth targets)
++ the full edge_server/slam_toolbox. See
+[Simulation & headless debugging](software/edge_server/docs/SIMULATION.md).
+
+**5. Optional: start the VLA inference center** (Windows scheduled task or Linux
 Docker):
 
 ```text
@@ -292,7 +306,8 @@ Deployment and operations: software/center_server/deploy/DEPLOY.md
 | [Hardware Architecture & SLAM/Navigation Plan](hardware/README.md) | Target architecture, BOM, PCB, assembly, wiring, power/safety, calibration |
 | [Software Architecture](software/README.md) | Subsystems and code map |
 | [Edge Server / ROS 2](software/edge_server/README.md) | Web, video, SLAM, navigation, target search, health |
-| [Edge Design](software/edge_server/docs/DESIGN.md) | Layered architecture, interfaces, topics/services |
+| [Edge Design](software/edge_server/docs/DESIGN.md) | Layered architecture, skill contract, find/follow/fetch scenarios, interfaces, modules, deployment |
+| [Simulation & headless debugging](software/edge_server/docs/SIMULATION.md) | body_sim, sim_sensors, scenario/SLAM debugging, troubleshooting |
 | [Center Server design and API](software/center_server/README.md) | SmolVLA inference, HTTP contract, action mapping, configuration |
 | [Center Deployment & Operations](software/center_server/deploy/DEPLOY.md) | Windows / Linux Docker, GPU, logs, upgrades/rollback |
 | [ROS Health Contract](software/edge_server/docs/HEALTHCHECK.md) | Device health fields and status semantics |
@@ -309,6 +324,8 @@ Deployment and operations: software/center_server/deploy/DEPLOY.md
   E-stop/watchdog;
 - ROS 2 mapping, localization, Nav2/direct navigation, object detection, and
   target search;
+- Scenario orchestration (composable find/follow/fetch with explicit degraded
+  behaviour when the arm is absent);
 - Bluetooth speaker/mic, TTS announcements, and health monitoring;
 - SmolVLA Center Server, auto handshake/discovery, CPU/stub and GPU deployment;
 - Windows scheduled task, Linux Docker/Compose, and offline images.
@@ -316,6 +333,8 @@ Deployment and operations: software/center_server/deploy/DEPLOY.md
 **🚧 In progress**
 
 - Fine-tuning SmolVLA on this vehicle so the action space truly matches the base;
+- Tuning the follow behaviour on the real robot (person detection stability,
+  replanning feel, lost-person recovery);
 - Arm IK, grasp-and-hand-over trajectories, and the end-to-end “bring me the water” scenario;
 - Multi-robot/multi-session isolation and an asynchronous inference queue;
 - Stress tests for Wi-Fi jitter, camera dropouts, and GPU throttling.

@@ -1,5 +1,22 @@
 # 开发环境说明
 
+## 无硬件仿真
+
+`body_control` 不在身边时，可以用 `edge_server` 的 **Tier 0 协议级 SIL** 调试
+主机侧链路：`body_sim` 创建 PTY，按本固件的 ASCII 命令/`$B` 遥测格式模拟
+STM32；`edge_server_node` 像连真车一样打开它。
+
+```bash
+cd <ros2_ws>
+colcon build --packages-select custom_msgs edge_server
+source /opt/ros/humble/setup.bash && source install/setup.bash
+ros2 launch edge_server sim_stack.launch.py
+```
+
+注意：`body_sim` 复现的是**对外协议**，不编译/执行本目录的 C 代码。固件内部
+命令表/队列/PWM 逻辑的仿真路线（host 测试 / Renode）见
+[仿真与无硬件调试](../edge_server/docs/SIMULATION.md)。
+
 ## IDE等
 - 开发IDE： VSCODE
 
