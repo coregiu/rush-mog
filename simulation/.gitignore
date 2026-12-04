@@ -1,0 +1,6 @@
+# build outputs and scratch
+dist/
+build/
+hub/node_modules/
+recordings/
+tests/results-*.json
