@@ -348,10 +348,12 @@ function moduleInfo(id) {
 function moduleIds() { return ['edge', 'center']; }
 
 function overallStatus() {
-  const statuses = moduleIds().map((id) => {
-    const info = moduleInfo(id);
-    return info ? info.status : 'unknown';
-  });
+  // CENTER 是可选模块：未上报时不应把整机状态拉成“未知/降级”。
+  const statuses = moduleIds()
+    .map((id) => moduleInfo(id))
+    .filter(Boolean)
+    .map((info) => info.status);
+  if (statuses.length === 0) return 'unknown';
   if (statuses.includes('error')) return 'error';
   if (statuses.includes('degraded')) return 'degraded';
   if (statuses.includes('starting')) return 'starting';
@@ -1184,7 +1186,7 @@ function hardwareState(id) {
       if (metrics.accel_norm != null) chips.push(`ACC ${fmtNumber(metrics.accel_norm, 2)}`);
       if (metrics.gyro_norm != null) chips.push(`GYRO ${fmtNumber(metrics.gyro_norm, 2)}`);
       if (metrics.has_mag === true) chips.push('MAG OK');
-      else if (device) chips.push('MAG --');
+      else if (device) chips.push('MAG N/A');
       return {
         status: device ? device.status : 'unknown',
         detail: device
@@ -1300,11 +1302,13 @@ function hardwareState(id) {
           : (mic.recording || mic.available
             ? 'ok'
             : (mic.error ? 'error' : 'degraded'));
-        const detail = mic.recording
-          ? `HFP 录音中 · ${fmtDuration((mic.duration_ms || 0) / 1000)}`
-          : (mic.available
-            ? `${speakerDeviceLabel()} HFP 麦克风就绪（录音时自动切 HFP）`
-            : (mic.error || '音箱未连接或不支持 HFP 麦克风'));
+        const detail = mic.enabled === false
+          ? '当前配置未启用 · 蓝牙音箱 HFP 麦克风（仿真默认关闭）'
+          : (mic.recording
+            ? `HFP 录音中 · ${fmtDuration((mic.duration_ms || 0) / 1000)}`
+            : (mic.available
+              ? `${speakerDeviceLabel()} HFP 麦克风就绪（录音时自动切 HFP）`
+              : (mic.error || '音箱未连接或不支持 HFP 麦克风')));
         return {
           status,
           detail,
@@ -1325,7 +1329,18 @@ function hardwareState(id) {
     case 'speaker': {
       const device = rosDevice('speaker');
       const speaker = state.speaker;
-      if (speaker && speaker.enabled !== false && !speaker.connected) {
+      if (speaker && speaker.enabled === false) {
+        return {
+          status: 'disabled',
+          detail: '当前配置未启用 · 蓝牙音箱 A2DP（仿真默认关闭）',
+          chips: [
+            String(speaker.state || 'disabled').toUpperCase(),
+            'A2DP --',
+            '未启用',
+          ],
+        };
+      }
+      if (speaker && !speaker.connected) {
         const reason = String(speaker.last_error || '').trim();
         return {
           status: speaker.status === 'error' ? 'error' : 'degraded',
@@ -1424,9 +1439,11 @@ function renderHardware() {
   const grid = $('#device-grid');
   if (!grid) return;
   let okCount = 0;
+  let disabledCount = 0;
   const cards = HARDWARE_MODULES.map((module) => {
     const info = hardwareInfo(module.id);
     if (info.status === 'ok') okCount += 1;
+    else if (info.status === 'disabled') disabledCount += 1;
     const chips = (info.chips || []).slice(0, 3)
       .map((chip) => `<span class="metric-chip">${escapeHtml(chip)}</span>`)
       .join('');
@@ -1446,7 +1463,11 @@ function renderHardware() {
   }).join('');
   grid.innerHTML = cards;
   const count = $('#device-count');
-  if (count) count.textContent = `${okCount} / ${HARDWARE_MODULES.length} 正常`;
+  if (count) {
+    count.textContent = disabledCount
+      ? `${okCount} / ${HARDWARE_MODULES.length} 正常 · ${disabledCount} 未启用`
+      : `${okCount} / ${HARDWARE_MODULES.length} 正常`;
+  }
 }
 
 function commandParts(command) {

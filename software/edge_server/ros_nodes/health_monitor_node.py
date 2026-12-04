@@ -311,16 +311,22 @@ class HealthMonitorNode(Node):
             gz = float(msg.angular_velocity.z)
             accel_norm = math.sqrt(ax * ax + ay * ay + az * az)
             gyro_norm = math.sqrt(gx * gx + gy * gy + gz * gz)
-            mag_norm = math.sqrt(
-                float(msg.magnetic_field.x) ** 2
-                + float(msg.magnetic_field.y) ** 2
-                + float(msg.magnetic_field.z) ** 2
-            )
+            # sensor_msgs/Imu 标准定义里没有磁力计字段（只有自定义消息才可能带），
+            # 不能假设 magnetic_field 一定存在，否则整条 IMU 设备会被判成故障。
+            mag = getattr(msg, "magnetic_field", None)
+            if mag is None:
+                mag_norm = 0.0
+                has_mag = False
+            else:
+                mag_norm = math.sqrt(
+                    float(mag.x) ** 2 + float(mag.y) ** 2 + float(mag.z) ** 2
+                )
+                has_mag = mag_norm > 0.0
             metrics.update(
                 accel_norm=round(accel_norm, 3),
                 gyro_norm=round(gyro_norm, 3),
                 mag_norm=round(mag_norm, 3),
-                has_mag=mag_norm > 0.0,
+                has_mag=has_mag,
             )
             if not all(
                 math.isfinite(value)

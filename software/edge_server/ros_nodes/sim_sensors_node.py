@@ -4,7 +4,8 @@
 
 - ``/scan``：对 ``World`` 的线段地图做 360° 射线投射（10 Hz）；
 - ``/camera/color/image_raw``：按目标方位画简单色块，供 MJPEG/dashboard；
-- ``/imu/data``：由位姿 yaw 生成姿态（100 Hz）；
+- ``/camera/depth/image_raw``：同一世界按像素射线投射的 16UC1 深度图（10 Hz）；
+- ``/imu/data``：由位姿 yaw 生成姿态，静止时带 +g 重力分量（100 Hz）；
 - ``/center/target_detections``：map 系目标真值，带 FOV/遮挡判断（5 Hz）；
 - 静态 TF：``base_link -> laser_link/camera_link/imu_link``。
 
@@ -62,6 +63,8 @@ class SimSensorsNode(Node):
         sim_cfg = dict(self.cfg.get("sim") or {})
         self.publish_scan = _flag(sim_cfg, "publish_scan", True)
         self.publish_camera = _flag(sim_cfg, "publish_camera", True)
+        # 深度图与彩色图同源；默认跟随 publish_camera。
+        self.publish_depth = _flag(sim_cfg, "publish_depth", self.publish_camera)
         self.publish_imu = _flag(sim_cfg, "publish_imu", True)
         self.publish_targets = _flag(sim_cfg, "publish_targets", True)
         self.publish_battery = _flag(sim_cfg, "publish_battery", True)
@@ -69,6 +72,8 @@ class SimSensorsNode(Node):
         self.target_max_range = _num(sim_cfg, "target_max_range", 5.0)
         self.scan_range = _num(sim_cfg, "scan_range", 8.0)
         self.scan_count = int(_num(sim_cfg, "scan_count", 360))
+        self.depth_min_m = _num(sim_cfg, "depth_min_m", 0.15)
+        self.depth_max_m = _num(sim_cfg, "depth_max_m", 8.0)
         self.use_person_motion = _flag(sim_cfg, "person_motion", True)
         self.person_omni = _flag(sim_cfg, "person_omni", False)
 
@@ -88,6 +93,9 @@ class SimSensorsNode(Node):
         )
         self.pub_camera_info = self.create_publisher(
             CameraInfo, "/camera/color/camera_info", 10
+        )
+        self.pub_depth = self.create_publisher(
+            Image, "/camera/depth/image_raw", 10
         )
         self.pub_imu = self.create_publisher(
             Imu, "/imu/data", qos_profile_sensor_data
@@ -114,6 +122,8 @@ class SimSensorsNode(Node):
             self.create_timer(0.1, self.on_scan_timer)
         if self.publish_camera:
             self.create_timer(0.1, self.on_camera_timer)
+        if self.publish_depth:
+            self.create_timer(0.1, self.on_depth_timer)
         if self.publish_imu:
             self.create_timer(0.01, self.on_imu_timer)
         if self.publish_targets:
@@ -123,7 +133,8 @@ class SimSensorsNode(Node):
         self.get_logger().info(
             "sim_sensors_node started "
             f"(scan={self.publish_scan}, camera={self.publish_camera}, "
-            f"imu={self.publish_imu}, targets={self.publish_targets})"
+            f"depth={self.publish_depth}, imu={self.publish_imu}, "
+            f"targets={self.publish_targets})"
         )
 
     # ------------------------------------------------------------- callbacks
@@ -241,6 +252,71 @@ class SimSensorsNode(Node):
         info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
         self.pub_camera_info.publish(info)
 
+    def on_depth_timer(self) -> None:
+        width, height = 320, 240
+        fx = fy = 320.0
+        cx, cy = width / 2.0, height / 2.0
+        # 和彩色图共用针孔模型：每列反投影成世界射线，取墙面距离。
+        columns = np.arange(width, dtype=np.float64) + 0.5
+        angles = np.arctan((columns - cx) / fx)
+        ranges = [
+            self.world.raycast(
+                self.pose.x,
+                self.pose.y,
+                self.pose.yaw + float(angle),
+                self.depth_max_m,
+            )
+            for angle in angles
+        ]
+        depth_mm = np.clip(
+            np.asarray(ranges, dtype=np.float64) * 1000.0,
+            self.depth_min_m * 1000.0,
+            self.depth_max_m * 1000.0,
+        ).astype(np.uint16)
+        depth = np.repeat(depth_mm[None, :], height, axis=0)
+
+        # 目标画成和彩色图一致的近距色块，避免 RGB / 深度互相矛盾。
+        now = self._world_time()
+        yy, xx = np.ogrid[:height, :width]
+        for landmark, visibility in self.world.visible_targets(
+            self.pose,
+            now=now,
+            fov_deg=self.target_fov_deg,
+            max_range=self.target_max_range,
+        ):
+            screen_x = int(cx + math.tan(visibility.bearing_rad) * fx)
+            if screen_x < 0 or screen_x >= width:
+                continue
+            size = max(
+                4,
+                min(
+                    100,
+                    int(fy * landmark.height / max(0.3, visibility.distance_m)),
+                ),
+            )
+            radius = max(3, size // 2)
+            mask = (xx - screen_x) ** 2 + (yy - cy) ** 2 <= radius * radius
+            target_mm = np.uint16(
+                min(
+                    self.depth_max_m * 1000.0,
+                    max(
+                        self.depth_min_m * 1000.0,
+                        visibility.distance_m * 1000.0,
+                    ),
+                )
+            )
+            depth[mask] = target_mm
+
+        try:
+            msg = self.bridge.cv2_to_imgmsg(depth, encoding="16UC1")
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().warn(f"depth encode failed: {exc}")
+            return
+        msg.header = Header(
+            stamp=self.get_clock().now().to_msg(), frame_id="camera_link"
+        )
+        self.pub_depth.publish(msg)
+
     def on_imu_timer(self) -> None:
         msg = Imu()
         msg.header = Header(
@@ -256,6 +332,8 @@ class SimSensorsNode(Node):
         msg.orientation_covariance[8] = 0.02
         msg.angular_velocity.z = float(self.odom_twist[2])
         msg.angular_velocity_covariance[8] = 0.005
+        # 静止时加速度计仍会测到重力；全零样本会被健康检查判成无效数据。
+        msg.linear_acceleration.z = 9.80665
         msg.linear_acceleration_covariance[0] = 0.05
         msg.linear_acceleration_covariance[4] = 0.05
         msg.linear_acceleration_covariance[8] = 0.05
