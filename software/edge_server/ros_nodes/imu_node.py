@@ -133,8 +133,8 @@ class ImuNode(Node):
         for i in (0, 4, 8):
             msg.angular_velocity_covariance[i] = 0.01
             msg.linear_acceleration_covariance[i] = 0.05
-        # ICM-45686 没有磁力计；covariance[0] = -1 表示该字段不可用。
-        msg.magnetic_field_covariance[0] = -1.0
+        # sensor_msgs/Imu 没有磁力计字段（ICM-45686 也无磁力计），
+        # 用 orientation_covariance[0] = -1 表示姿态不可用即可。
         self.pub.publish(msg)
 
     def destroy_node(self):

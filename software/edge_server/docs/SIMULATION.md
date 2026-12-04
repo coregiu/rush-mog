@@ -21,6 +21,20 @@
 
 > 结论：**应用逻辑和协议链路可以完整调**；动力学和传感器精度必须回真车。
 
+### 1.1 dashboard 上哪些“异常”是预期的
+
+| 卡片 | 仿真状态 | 原因 |
+|---|---|---|
+| 深度相机 | 正常 | `sim_sensors_node` 同时发布彩色与深度 |
+| 陀螺仪 | 正常 | `/imu/data` 带姿态/角速度/重力分量 |
+| 麦克风、音箱、电源转换板 | 禁用 | 仿真不接 BlueZ 与 `vcgencmd`，`sim.yaml` 显式关闭 |
+| 板载计算机 | 跟随 ROS 健康 | 任一必需设备 `error` 时整机显示故障 |
+| 机械臂 | 未知 | 硬件未接入，健康检查如实报 `unknown` |
+
+> **禁用 ≠ 故障**。只有红色“故障”才代表链路/数据问题；先看
+> `/ros/health` 的 `reason` 和对应设备的 `detail`。健康检查复用了真实
+> `sensor_msgs/Imu` 契约（没有磁力计字段），不会因为缺 `magnetic_field` 误报。
+
 ---
 
 ## 2. 三个层级
@@ -52,14 +66,6 @@ rsync -avz --delete \
   --exclude='__pycache__' --exclude='.pytest_cache' \
   software/custom_msgs/ \
   /opt/edge_server/src/custom_msgs/
-
-# 注意：远端登录 shell 是 zsh，必须显式用 bash -lc 包一层
-
-ssh ubuntu@192.168.3.26 'bash -lc "
-  source /opt/ros/humble/setup.bash &&
-  cd /opt/edge_server &&
-  colcon build --packages-select custom_msgs edge_server &&
-  sudo systemctl restart edge_server
 
 # 2) 构建（只需一次；改了 Python 重新 build edge_server）
 cd /opt/edge_server
@@ -221,7 +227,8 @@ ros2 run edge_server body_sim \
 | `/scan` | 10 Hz | 360 线，`laser_link`，0.05–8m |
 | `/camera/color/image_raw` | 10 Hz | 320×240 合成色块，供 MJPEG |
 | `/camera/color/camera_info` | 10 Hz | fx/fy/cx/cy |
-| `/imu/data` | 100 Hz | 由位姿 yaw/odom 角速度生成 |
+| `/camera/depth/image_raw` | 10 Hz | 320×240 `16UC1`，按同一世界逐列射线投射 |
+| `/imu/data` | 100 Hz | 由位姿 yaw/odom 角速度生成，静止时 Z 轴带重力 |
 | `/center/target_detections` | 5 Hz | map 系真值，带 track_id/FOV/遮挡 |
 | `/battery_state` | 1 Hz | 12V/82% |
 | 静态 TF | 一次 | `base_link→laser_link/camera_link/imu_link` |

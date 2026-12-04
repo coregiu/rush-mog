@@ -268,16 +268,11 @@ class BaseBridgeNode(Node):
             msg.linear_acceleration.y,
             msg.linear_acceleration.z,
         ) = (float(v) for v in sample.accel)
-        (
-            msg.magnetic_field.x,
-            msg.magnetic_field.y,
-            msg.magnetic_field.z,
-        ) = (float(v) * 1e-6 for v in sample.mag)
+        # sensor_msgs/Imu 没有磁力计字段；ICM-45686 也无磁力计，
+        # 协议里的 mag 仅保留给旧固件，不再写入 ROS 消息。
         for i in (0, 4, 8):
             msg.angular_velocity_covariance[i] = 0.01
             msg.linear_acceleration_covariance[i] = 0.05
-        # ICM-45686 无磁力计；保留旧协议字段但标记为不可用。
-        msg.magnetic_field_covariance[0] = -1.0
         self.pub_imu.publish(msg)
 
     # ---------------------------------------------------------------- sending

@@ -106,11 +106,14 @@ class LocalizationNode(Node):
         self.last_imu_time = time.monotonic()
         mag = None
         if self.has_magnetometer:
-            mag = (
-                msg.magnetic_field.x * 1e6,
-                msg.magnetic_field.y * 1e6,
-                msg.magnetic_field.z * 1e6,
-            )
+            # sensor_msgs/Imu 标准定义没有磁力计；只有自定义消息才会带该字段。
+            mag_msg = getattr(msg, "magnetic_field", None)
+            if mag_msg is not None:
+                mag = (
+                    mag_msg.x * 1e6,
+                    mag_msg.y * 1e6,
+                    mag_msg.z * 1e6,
+                )
         self.imu_monitor.update(
             (msg.linear_acceleration.x, msg.linear_acceleration.y, msg.linear_acceleration.z),
             (msg.angular_velocity.x, msg.angular_velocity.y, msg.angular_velocity.z),
