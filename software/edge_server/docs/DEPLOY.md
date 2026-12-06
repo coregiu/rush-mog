@@ -7,6 +7,8 @@
 > **2026-11-21 更新（本次重新整理）**：§2 重写为「从空机器到开机自启」的 P0–P7 手动流程，新增 §2.0 目标机变量表、§2.5 配置裁剪清单、§2.6 单元全文与字段说明、§2.7 验收对照与打勾清单；部署 launch 版本化为 `launch/edge_server_deploy.launch.py`（随 `colcon build` 安装，不再手工复制）；systemd 单元版本化为 `software/tools/systemd/edge_server.service`；§7.5 补充单元残缺/端口权限/运行目录/linger 等新故障；实测环境为 x86_64 开发机（`eagle@172.31.4.88`），树莓派路径保持原样。
 >
 > **2026-11-28 更新（Astra Pro 实机部署）**：在 `192.168.3.26` 上定位并修复 dashboard「深度相机离线」：机器只装了 `ros-humble-orbbec-camera`，它会一路回退去驱动初代 `2bc5:0403`，日志每 11 s 报 `Device response size(0) < response header size(10)`。§6.6 补充驱动自检、`libusb-1.0-0-dev` 依赖、GitHub 直连失败时的 tarball 获取、重启与验收命令。
+>
+> **2026-12-06 更新（实车欠压复位 + 开机加固）**：实车操作电机后 `dashboard.html` 打不开，定位为 **LM2596 5V 供电被电机浪涌拖垮 → Pi 欠压硬复位**（1 小时内 5 次启动，内核多次 `Undervoltage detected!`），叠加"开机到网页可用要 2 min 16 s"，看起来就像彻底死机。本次新增 §7.6 完整现场、判定命令、根因与硬件整改清单；新增 `edge_server_watchdog`（HTTP 看门狗）与 `power_monitor`（欠压掉电留痕）两个单元，`edge_server.service` 改为 `network.target` + `Restart=always`，Web 的 listen backlog 由 5 提到 128；开机到网页从 2 min 16 s 降到约 69 s（服务端 30 s 内绑好端口），`systemd` userspace 从 3 min 40 s 降到 20 s。
 
 ## 目录
 - 0. 速查与三条铁律
@@ -50,6 +52,8 @@ ssh $PI 'sudo systemctl restart edge_server'
 ```text
 上电
  └─ systemd（multi-user.target）
+     ├─ power_monitor.service（常驻，5 s 一次记录欠压/掉电，写 /var/log/edge_server/power.log）
+     ├─ edge_server_watchdog.timer（每 30 s 探一次 /api/power，Web 卡死就 restart edge_server）
      └─ edge_server.service（User=ubuntu，开机自启）
          └─ /bin/bash -lc 'source /opt/ros/humble/setup.bash
                           && source /opt/edge_server/install/setup.bash
@@ -62,6 +66,12 @@ ssh $PI 'sudo systemctl restart edge_server'
   `install/.../share/edge_server/launch/`，**不再是手工复制的外挂文件**；它只启动 Edge Server +
   健康网关，不启动 SLAM/Nav2/感知全栈（全栈见 §5）。
 - 运行配置由 `EDGE_SERVER_CONFIG=/opt/edge_server/config/deploy.yaml` 指定，优先级高于 `install/.../config/robot.yaml`。
+- **开机时序（2026-12-06 实测）**：内核 7.7 s + userspace 20.3 s = 27.96 s 到达 `multi-user.target`，
+  `edge_server.service` 在开机后 13.0 s 启动，**30 s 内绑好 80 端口**（`edge_server_node started`）；
+  从 `systemctl reboot` 到上位机拿到 `dashboard.html` 200 实测 **69 s**（含关机 3 s、Wi-Fi 重新关联
+  和上位机 ARP 刷新）。改之前是 2 min 16 s 才起 Web，原因见 §7.6。
+- `power_monitor` 与看门狗是**可选加固件**，装在 `/opt/edge_server/tools/`，用
+  `software/tools/systemd/install-hardening.sh` 一键安装/回滚（§7.6.4）。
 
 | 层 | 内容 | 启停方式 |
 |---|---|---|
@@ -514,6 +524,10 @@ scp /tmp/edge_server.service $HOST:/tmp/
 ssh $HOST 'sudo install -m 644 /tmp/edge_server.service /etc/systemd/system/edge_server.service'
 ```
 
+> Windows 上 checkout 的单元是 CRLF，systemd 对行尾敏感；装完补一条
+> `sudo sed -i 's/\r$//' /etc/systemd/system/edge_server.service`。
+> `software/tools/systemd/install-hardening.sh` 已经自动做这个转换。
+
 **3) 启用并启动**
 
 ```bash
@@ -539,8 +553,10 @@ sudo journalctl -u edge_server -n 30 --no-pager | grep -E 'Loaded edge_server co
 [Unit]
 Description=Rush-MoG Edge Server (web :80, MJPEG :8080, ROS health :8090)
 Documentation=file:///opt/edge_server/src/edge_server/docs/DEPLOY.md
-After=network-online.target bluetooth.service user@1000.service
-Wants=network-online.target bluetooth.service
+After=network.target bluetooth.service user@1000.service
+Wants=network.target bluetooth.service
+# 掉电/崩溃后无限次拉起，不因 5 次失败被 systemd 判死（§7.6）
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -560,7 +576,7 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 # SIGINT 让 launch 正常收尾（两个节点一起退出）；超时强杀
 KillSignal=SIGINT
 TimeoutStopSec=10
-Restart=on-failure
+Restart=always
 RestartSec=5
 # 服务里写死 bash -lc：登录 shell 是 zsh 时 setup.bash 会算错前缀（§7.1）
 ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /opt/edge_server/install/setup.bash && exec ros2 launch edge_server edge_server_deploy.launch.py'
@@ -578,9 +594,9 @@ WantedBy=multi-user.target
 | `ROS_HOME` / `ROS_LOG_DIR` | 构建与运行日志固定落 `/var` | 日志散落 `~/.ros`，`sudo` 下会写不进 |
 | `XDG_RUNTIME_DIR` / `PULSE_SERVER` / `DBUS_SESSION_BUS_ADDRESS` | 连到用户级 PipeWire 与 D-Bus | 蓝牙播放/录音报连接失败 |
 | `KillSignal=SIGINT` + `TimeoutStopSec=10` | launch 正常收尾，10 s 后强杀（§3.6） | 默认 SIGTERM，节点可能不清理 |
-| `Restart=on-failure` + `RestartSec=5` | 崩溃自动拉起（配置写错会连挂 5 次后被 systemd 停下，看 `journalctl` 即可） | 崩了就一直是 failed |
+| `Restart=always` + `RestartSec=5` + `StartLimitIntervalSec=0` | 崩溃、被看门狗 restart、正常退出都重新拉起，且不因连续失败被 systemd 停下 | 崩了就一直是 failed；掉电复位后也可能停在 failed |
 | `ExecStart` 里 `bash -lc` + 两个 `source` | 与服务登录 shell 无关，环境确定 | zsh 下算错前缀，`ros2: command not found` |
-| `After=/Wants=network-online.target bluetooth.service` | 等网络与蓝牙就绪 | 开机抢跑，重连要等下一轮 |
+| `After=/Wants=network.target bluetooth.service` | 等网络栈与蓝牙就绪，但**不等** `network-online.target` | 改回 `network-online.target` 会多等 2 min（wait-online 超时，§7.6） |
 
 ### 2.7 部署结果对照与从零检查清单（P7）
 
@@ -1592,6 +1608,9 @@ sudo systemctl start edge_server
 | 服务反复重启 | 配置 YAML 写错/端口被占 | `journalctl -u edge_server -n 100` |
 | 日志时间比北京时间慢 8 小时 | Pi 时区是 UTC | `sudo timedatectl set-timezone Asia/Shanghai`（可选） |
 | 网页/接口全部超时 | 服务没起或 Pi 掉线 | `ping`、`systemctl status`、`journalctl -b` |
+| 操作电机一会儿后 dashboard 打不开，几分钟后自己恢复，`uptime` 只有几分钟 | Pi 欠压硬复位（LM2596 带不动电机浪涌） | 按 §7.6 判定并留证；硬件整改见 §7.6.5 |
+| 掉电/重启后要等 2 min 多网页才回来 | `network-online.target` 被 wait-online 的 2 min 超时拖住 | 已加固（§7.6.4）；确认 `systemctl is-enabled systemd-networkd-wait-online` 为 `masked` |
+| 页面时好时坏、SSH 一直正常 | Web 半死或客户端/Wi-Fi 侧 | 看门狗会兜底；按 §7.6.3 逐项排除 |
 | `Unit edge_server.service has a bad unit file setting` / `Assignment outside of section` / `Service has no ExecStart=` | 单元文件被写残：只剩 `Environment=` 行，没有 `[Unit]`/`[Service]`/`ExecStart` | 按 §2.6 重新安装模板（`sed 's/^User=.*/User=<user>/' 模板 \| sudo tee ...`），再 `daemon-reload` |
 | `is-enabled` 是 `static`、`enable` 报无 `[Install]` | 同上：单元缺少 `[Install] WantedBy=` | 重装单元后 `systemctl enable edge_server` |
 | `status=203/EXEC` 或 `ros2: No such file or directory` | `ExecStart` 没走 `bash -lc`，或 ROS 不在 `PATH` | 用模板里的 `ExecStart`（`bash -lc` + 两个 `source`） |
@@ -1599,6 +1618,152 @@ sudo systemctl start edge_server
 | `ROS_LOG_DIR`/`ROS_HOME` 报 Read-only / Permission denied | `/var/log/edge_server/ros`、`/var/lib/edge_server/ros` 没建或属主不对 | `sudo install -d -o <user> -g <user> /var/...`（§2.6 第 1 步） |
 | 开机没有 `/run/user/1000`，蓝牙/音频相关全失败 | 没执行 `loginctl enable-linger <user>` | `sudo loginctl enable-linger <user>`，`systemctl restart edge_server` |
 | 服务 5 秒一次反复重启 | `Restart=on-failure` 生效，配置/YAML 或端口有错 | `journalctl -u edge_server -n 100`；修好后 `systemctl reset-failed edge_server` 再 start |
+
+### 7.6 dashboard 打不开 / Pi 自动复位（欠压，2026-12-06 实车）
+
+> 一句话结论：**不是 Web 服务挂了，是树莓派被电机浪涌拖到欠压、直接掉电复位**；复位本身只要
+> 半分钟，但改之前"开机 → 网页可用"要 2 min 16 s，所以用户看到的是"操作一会儿 dashboard 就打不开"。
+
+#### 7.6.1 三步分清是哪一类故障
+
+```bash
+Pi=ubuntu@192.168.3.26
+ssh $Pi 'last -x | head -12; uptime'                    # ① 有没有多次 boot？现在 up 多久？
+ssh $Pi 'sudo journalctl -b -1 -k | tail -20'           # ② 上一次启动是怎么结束的？
+ssh $Pi 'vcgencmd get_throttled'                        # ③ 0x10000 = 本次启动内欠压过
+```
+
+| 观察到的 | 结论 | 去哪 |
+|---|---|---|
+| `last -x` 有多条 `runlevel`/`reboot`，`uptime` 只有几分钟 | Pi 在反复复位 | 本文 7.6.2 |
+| 上一次 boot 的日志出现 `Undervoltage detected!`；或最后几行突然截断、**没有** `systemd-shutdown` | 欠压/掉电硬复位（不是软件崩溃） | 本文 7.6.2 + 7.6.5 |
+| 上一次 boot 有 `Out of memory` / `kernel panic` | 内存或内核问题 | `journalctl -b -1 --no-pager \| grep -iE 'oom\|panic'` |
+| Pi 一直 up、SSH 正常，只有浏览器打不开 | Web 半死 / 客户端 / Wi-Fi | 本文 7.6.3 |
+
+判据细节：**正常关机/重启**在上一次 boot 的日志结尾一定有
+`systemd-shutdown[1]: Syncing filesystems` → `Sending SIGTERM`；**掉电**则是日志直接断在
+某条业务日志上。欠压位 `0x10000` 只活在当前这次启动里，一复位就清零，所以事后只能靠内核日志
+和 `power_monitor`（7.6.4）留痕。
+
+#### 7.6.2 2026-12-06 实车现场
+
+这个 Pi 从 11-29 连续跑了 7 天没重启，12-06 下午开始动车后的 1 小时内启动了 **5 次**（本地时间 UTC+8）：
+
+| 时间 | 事件 |
+|---|---|
+| 16:41:32 | 跑了 7 天的那次启动**硬复位**（无关机流程） |
+| 16:42:14 | 开机 |
+| **16:43:17** | 内核 `hwmon hwmon1: Undervoltage detected!` |
+| 16:59:17 | 正常关机（手动 reboot）→ 16:59:18 开机 |
+| 17:27:45 | **硬复位**（无关机流程）→ 17:28:29 开机 |
+| **17:32:12 / 17:32:16** | `i2c transfer timed out` + `Undervoltage detected!` |
+| 17:32:49 | **硬复位** → 17:33:32 开机 |
+| **17:42:54** | **硬复位**（正在操作小车）→ 17:43:55 开机 |
+| 17:46:11 | Web 才绑上 80 端口（开机后 2 min 16 s） |
+
+已排除的项：无 kernel panic、无 OOM（8 GB 只用 541 MB）、无过热（SoC 48 °C、`get_throttled=0x0`）、
+无 USB 过流、根分区 `Filesystem state: clean`、`edge_server` 的 `NRestarts=0`（说明不是服务崩，
+是整机没了）。
+
+**根因是供电，不是软件：**
+
+- 供电链是 `12V 电池 → LM2596 → 5V → Pi 4B + Astra Pro + 雷达 + 蓝牙`；
+- 5V 侧峰值约 3.5 A（Pi 4B 1.5 A + 相机 0.8 A + 雷达启动 >1 A），而 **LM2596 模块标称 3 A**，
+  还要靠散热片硬扛，瞬态响应很差；
+- 电机走 12V 经 L298N，启停/换向的浪涌把 12V 母线拉低 → LM2596 输入塌陷 → 5V 掉到 Pi 的
+  4.63 V 欠压阈值以下 → PMIC 直接复位，快到来不及写日志（所以有的复位连 `Undervoltage` 都没有）；
+- 相机还挂在一个 Genesys Logic USB Hub 上，Hub + 相机都吃 Pi 的 5V，与 §3.4「不经 Hub」的要求相反。
+
+**"打不开"为什么持续那么久**：改之前 `systemd-networkd-wait-online` 要等 `wlan0` 连上，而
+`wpa_supplicant` 排在 `sysinit.target` 之后、`cloud-init.service` 又 `Before=sysinit.target` 且
+`After=systemd-networkd-wait-online` —— 形成一个环，只能靠 **2 min 超时**打破。于是每次复位后
+Web 至少要 2~3 分钟才回来，看起来就像彻底死机。
+
+#### 7.6.3 Pi 还活着、只有页面打不开
+
+按顺序排除：
+
+1. **Web 线程卡死**（进程 active、SSH 正常、`/dashboard.html` 超时）：
+   `curl -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1/api/power` 超时 → 交给看门狗
+   （7.6.4）或手工 `sudo systemctl restart edge_server`。
+2. **客户端/浏览器**：`ping 192.168.3.26`、`Ctrl-F5` 硬刷新、换手机试。2026-12-06 17:50:05
+   的日志里是 4 条 `ConnectionResetError`（客户端 RST），服务端没有任何错误，属于这一类。
+3. **Wi-Fi 抖动**：`iw dev wlan0 link` 看 `signal`，`/proc/net/wireless` 看 link quality；
+   2.4 GHz 与蓝牙共存时优先 5 GHz（§6.4）。
+4. **上位机 center_server 轮询叠加**：`software/tools/edge_link.py` 会周期性打 Pi，复位后会让
+   "连不上"的体感更长，排查时先停掉它。
+
+#### 7.6.4 已做的软件加固（2026-12-06 已在 3.26 生效）
+
+| 加固件 | 作用 | 位置 |
+|---|---|---|
+| `edge_server.service` 改 `network.target` + `Restart=always` + `StartLimitIntervalSec=0` | 不再被 2 min 的 wait-online 拖住；任何退出都拉起 | `/etc/systemd/system/edge_server.service` |
+| `systemd-networkd-wait-online.service` **mask** | 去掉开机 2 min 空等的根源 | `/etc/systemd/system/`（→ `/dev/null`） |
+| `apt-daily.timer` / `apt-daily-upgrade.timer` **disable** | 开机不再抢 1 min 28 s 的 CPU/IO（Pi 上 load 会到 3） | 无 |
+| `power_monitor.service` | 每 5 s 记录 `get_throttled` + `lcrit_alarm`，**跨重启留痕** | `/opt/edge_server/tools/power_monitor.py` |
+| `edge_server_watchdog.timer` | 每 30 s 探 `/api/power`，连续 3 次失败就 `restart edge_server` | `/opt/edge_server/tools/edge_server_watchdog.sh` |
+| `edge_web.py` 的 `request_queue_size` 5 → 128 | dashboard 突发重连不再丢 SYN（原来 `ss -ltn` 的 backlog 只有 5，页面会偶发转圈） | `edge_server/edge_web.py` 的 `_EdgeHTTPServer` / `_MjpegHTTPServer` |
+
+> 最后一项是源码改动：2026-12-06 在实车上是**按仓库同版本热替换** `install/.../site-packages/edge_server/edge_web.py`
+> 后 restart 生效的（改前两边 md5 一致，`26ca5e3e…`）；仓库源码已同步，下次 `colcon build` 会自然带上。
+
+**实测效果**：userspace 从 **3 min 39.6 s → 20.3 s**（整机 27.96 s 到 `multi-user.target`），
+`edge_server` 开机后 **13.0 s** 启动、**30 s 内**绑好 80 端口；从 `systemctl reboot` 到上位机
+拿到 `dashboard.html` 200 实测 **69 s**（含关机 3 s、Wi-Fi 关联与上位机 ARP 刷新）。看门狗做过
+故障注入：把探活 URL 指向死端口后它按预期 `restart`，Web 7 s 内恢复。
+
+**安装 / 查看 / 回滚**（目标机没有仓库时，先把 `software/tools/systemd/` 传到 `/tmp/rush-hardening`）：
+
+```bash
+sudo bash /tmp/rush-hardening/install-hardening.sh            # 安装 + 启用
+sudo bash /tmp/rush-hardening/install-hardening.sh --restart  # 顺便重启 edge_server 生效
+sudo bash /tmp/rush-hardening/install-hardening.sh --rollback # 只恢复开机等待（撤销第 4 步）
+
+# 查看
+systemctl list-timers edge_server_watchdog.timer
+systemctl status power_monitor --no-pager
+tail -n 30 /var/log/edge_server/power.log
+cat /var/lib/edge_server/power_state.json
+```
+
+`power.log` 的关键用法：**复位后第一次启动**会写下
+
+```text
+2026-12-06T10:15:05+00:00 boot previous_updated_at=2026-12-06T10:11:46+00:00 previous_mask=0x0 previous_undervoltage=False
+```
+
+`previous_updated_at` 就是上一次运行**最后活着的时刻**（每 5 s 落一次盘）。它和 journal 最后一条
+日志对得上、且没有 `systemd-shutdown`，就能判定是掉电而不是软件崩溃；如果 `previous_mask` 里带
+`0x10000`/`0x1`，就是欠压实锤。
+
+#### 7.6.5 待做的硬件整改（根因，软件只能缩短恢复时间和留证据）
+
+1. **Pi 单独一路 5V/5A UBEC**（12V→5V 5A 同步降压，带散热），线径 ≥20 AWG、尽量短；
+2. Pi 5V 入口并 **1000 µF 低 ESR 电解 + 0.1 µF 陶瓷**，吸收电机浪涌；
+3. 电机 12V 与 Pi 5V 分开走线，**电池负极单点汇流**，电机大电流地不要穿过 Pi 的地；
+4. 相机直插 Pi USB3（不经 Hub）；Hub 必须用就**独立供电**；
+5. 电池入口加 **15~20 A 保险丝** + 低压保护（<10.5 V 报警/停车）；
+6. 想量化就加 **INA226**（I2C）测 5V 电流与电池电压，发 `/battery_state`（§4.3）；
+7. STM32 固件加 PWM 软启动斜坡（`controller.c` 的 `pwm_rate` 爬坡），降低电机启动浪涌。
+
+> 仓库 `hardware/README.md` §4.1 早就写了「5V/5A UBEC，Pi 单独一路」，实车装的是 LM2596 3A，
+> 这就是差距。硬件改完后用 7.6.6 复测。
+
+#### 7.6.6 验收
+
+```bash
+# 硬件是否真的够电：跑车过程中反复采样，应始终 0x0
+while true; do date +%T; vcgencmd get_throttled; sleep 2; done
+
+# 软件侧
+systemd-analyze                                   # userspace 应 < 30 s
+systemctl list-timers edge_server_watchdog.timer  # 每 30 s 一次
+cat /var/lib/edge_server/power_state.json         # updated_at 持续刷新
+grep -c 'boot' /var/log/edge_server/power.log     # 每次启动一条
+
+# 端到端：从上位机看
+curl -o /dev/null -w '%{http_code} %{time_total}\n' http://192.168.3.26/dashboard.html
+```
 
 ## 8. 速查表
 ### 8.1 路径与端口
@@ -1609,6 +1774,9 @@ sudo systemctl start edge_server
 | 运行配置 | `/opt/edge_server/config/deploy.yaml`（`EDGE_SERVER_CONFIG`） |
 | 部署 launch | `/opt/edge_server/install/edge_server/share/edge_server/launch/edge_server_deploy.launch.py`（源自 `launch/edge_server_deploy.launch.py`） |
 | systemd unit | `/etc/systemd/system/edge_server.service`（模板 `software/tools/systemd/edge_server.service`） |
+| 加固工具 | `/opt/edge_server/tools/`（`power_monitor.py`、`edge_server_watchdog.sh`） |
+| 欠压/掉电日志 | `/var/log/edge_server/power.log`（>2 MB 切 `.1`） |
+| 最后心跳 | `/var/lib/edge_server/power_state.json`（`updated_at` 即最后活着的时刻） |
 | 应用日志 | `journalctl -u edge_server` |
 | ROS 日志 | `/var/log/edge_server/ros/` |
 | ROS home | `/var/lib/edge_server/ros/` |

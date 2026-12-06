@@ -682,6 +682,9 @@ class EdgeHttpServer:
 class _EdgeHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    # dashboard 一次会开 SSE + 多个轮询连接，浏览器重连时是突发 SYN。
+    # 默认 backlog=5 会丢 SYN，表现为"页面偶尔转圈/打不开"。
+    request_queue_size = 128
     edge_app: EdgeHttpApp
     stop_event: threading.Event
 
@@ -1624,6 +1627,8 @@ class MjpegServer:
 class _MjpegHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    # 多客户端同时拉图传时默认 backlog=5 同样会丢 SYN。
+    request_queue_size = 128
     mjpeg_app: MjpegServer
 
 

@@ -1,0 +1,26 @@
+# RUSH-MOG 电源/欠压记录器
+#
+# 常驻进程，每 5 s 采样一次 vcgencmd get_throttled + lcrit_alarm，
+# 把事件写进 /var/log/edge_server/power.log，把最后状态写进
+# /var/lib/edge_server/power_state.json（掉电后用于判断"最后活着的时刻"）。
+#
+# 安装：随 install-hardening.sh 一起装；手工安装见 docs/DEPLOY.md §7.6。
+# 查看：systemctl status power_monitor；tail -f /var/log/edge_server/power.log
+
+[Unit]
+Description=RUSH-MOG power / undervoltage monitor
+Documentation=file:///opt/edge_server/src/edge_server/docs/DEPLOY.md
+After=local-fs.target
+Before=edge_server.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+ExecStart=/usr/bin/python3 /opt/edge_server/tools/power_monitor.py
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

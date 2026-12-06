@@ -21,8 +21,16 @@
 [Unit]
 Description=Rush-MoG Edge Server (web :80, MJPEG :8080, ROS health :8090)
 Documentation=file:///opt/edge_server/src/edge_server/docs/DEPLOY.md
-After=network-online.target bluetooth.service user@1000.service
-Wants=network-online.target bluetooth.service
+# 2026-12-06 改动：不再等 network-online.target。
+# 原因：systemd-networkd-wait-online 要等 wlan0 连上，而 wpa_supplicant 排在
+# sysinit.target 之后；cloud-init.service 又 Before=sysinit.target 且
+# After=systemd-networkd-wait-online → 形成环，只能靠 2 min 超时打破。
+# 实测开机到网页可用 2min16s；改成 network.target 后不再受这个超时拖累。
+# 本服务只绑 0.0.0.0/127.0.0.1，不需要"网络已在线"这个语义。
+After=network.target bluetooth.service user@1000.service
+Wants=network.target bluetooth.service
+# 掉电/崩溃后无限次拉起，不因 5 次失败就被 systemd 判死（机器人要可用性优先）
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -42,7 +50,8 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 # SIGINT 让 launch 正常收尾（两个节点一起退出）；超时强杀
 KillSignal=SIGINT
 TimeoutStopSec=10
-Restart=on-failure
+# always：正常退出（收到 SIGINT/被 watchdog 判死）也拉起
+Restart=always
 RestartSec=5
 # 服务里写死 bash -lc：登录 shell 是 zsh 时 setup.bash 会算错前缀（DEPLOY.md §7.1）
 ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /opt/edge_server/install/setup.bash && exec ros2 launch edge_server edge_server_deploy.launch.py'
