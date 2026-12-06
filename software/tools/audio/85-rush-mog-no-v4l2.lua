@@ -1,0 +1,14 @@
+-- RUSH-MOG: 不让 WirePlumber 去碰 Astra 相机。
+--
+-- 背景：WirePlumber 默认带 v4l2 监控，音频栈每次启动/重启都会枚举并 probe
+-- /dev/video*（Astra Pro 会暴露 video14/15/21/22 四个节点）。相机是 USB 2.0
+-- 且经过 Hub，被 probe 时会掉帧，表现为"蓝牙音箱一连接，图传就明显变卡"。
+-- 相机只给 ROS 的 astra_camera 用，PipeWire 侧完全不需要它。
+--
+-- 安装：cp 到 ~/.config/wireplumber/main.lua.d/85-rush-mog-no-v4l2.lua，
+--       再 `systemctl --user restart wireplumber`；
+--       用 `pw-cli list-objects Node | grep -c video` 验证，期望 0。
+--
+-- 注意：本文件必须排在 90-enable-all.lua 之前（85 < 90），后者会调用
+-- v4l2_monitor.enable()，这里把它替换成空函数即可。
+v4l2_monitor.enable = function() end

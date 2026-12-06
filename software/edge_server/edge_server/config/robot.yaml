@@ -153,12 +153,17 @@ edge_server:
           force_a2dp: true
       keepalive: true                 # 持续给 A2DP 送静音，避免音箱空闲休眠掉线
       auto_connect: true
-      connect_interval_sec: 20
+      # 2026-12-06：音箱打开后要等很久才连上，主要是开机时 WirePlumber 还没把
+      # A2DP endpoint 注册进 BlueZ，connect 一直报 br-connection-profile-unavailable。
+      # 现在连接前会先暖机（start pipewire/wireplumber + 等 pactl），并把重试间隔
+      # 从 20 s 收到 5 s，单次 connect 超时从 20 s 收到 10 s。
+      connect_interval_sec: 5
       scan_timeout_sec: 10
-      connect_timeout_sec: 20
+      connect_timeout_sec: 10
       sink_wait_sec: 8
-      recover_wireplumber: true       # profile-unavailable 时重启用户级 WirePlumber
-      recover_interval_sec: 180
+      recover_wireplumber: true       # profile-unavailable 兜底：只在 WirePlumber 没运行时启动它
+      recover_interval_sec: 120
+      recover_wait_sec: 5
       volume: 70
       audio_dir: "~/.local/share/rush-mog/audio"
       say_topic: "/body/say"

@@ -395,6 +395,12 @@ class SpeakerManager:
         self.recover_wait_sec = _clamp(
             float(cfg.get("recover_wait_sec", 15.0)), 1.0, 30.0
         )
+        # 用户级 PipeWire/WirePlumber 是否已确认可用（首次连接前暖机一次）。
+        # 开机时 WirePlumber 常比 edge_server 晚就绪，A2DP endpoint 没注册时
+        # `bluetoothctl connect` 会报 br-connection-profile-unavailable，
+        # 表现为"音箱打开后半天连不上"。
+        self._audio_stack_ready = False
+        self._audio_stack_warmup_done = False
         self.sink_wait_sec = _clamp(
             float(cfg.get("sink_wait_sec", 8.0)), 1.0, 30.0
         )
@@ -953,9 +959,52 @@ class SpeakerManager:
             self._wake.wait(self.connect_interval_sec)
             self._wake.clear()
 
+    def _ensure_audio_stack(self) -> None:
+        """首次连接前把用户级音频栈拉起来，并等 A2DP endpoint 注册完。
+
+        开机时 WirePlumber 往往比 edge_server 晚几秒到几十秒才注册
+        ``MediaEndpoint``；在这之前 ``bluetoothctl connect`` 会失败并报
+        ``br-connection-profile-unavailable``。老逻辑要等到 180 s 冷却的
+        ``restart wireplumber`` 才兜底，用户感受就是"音箱打开半天连不上"。
+
+        这里在第一次连接前主动 ``systemctl --user start`` 三个音频单元并等
+        ``pactl info`` 可用，成功一次后置位，不再重复。
+        """
+        if self._audio_stack_ready or self._closing.is_set():
+            return
+        # 暖机里的 start/restart 每个进程只做一次。否则一旦 pactl 在超时窗口内
+        # 没起来，下一轮 _ensure_connected 会再 restart 一次 WirePlumber，
+        # 把刚建好的 A2DP sink 反复拆掉（实测一个启动周期被重启 8 次，
+        # 表现为音箱"连上又掉、半天连不上"）。
+        if not self._audio_stack_warmup_done:
+            self._audio_stack_warmup_done = True
+            for unit in ("pipewire", "pipewire-pulse", "wireplumber"):
+                self._run(["systemctl", "--user", "start", unit], timeout=10.0)
+            with self._lock:
+                connected = bool(self._connected)
+            if not connected:
+                # 冷启动时 WirePlumber 常比 bluetoothd 先起来，A2DP MediaEndpoint
+                # 不会自动补注册，connect 就一直报 profile-unavailable；只 start
+                # 已 active 的单元是空操作，必须 restart 一次才会重新注册。
+                # 设备还没连上时重启是安全的（v4l2 监控已关，不会 probe 相机）。
+                self._run(
+                    ["systemctl", "--user", "restart", "wireplumber"], timeout=15.0
+                )
+                time.sleep(1.0)
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline and not self._closing.is_set():
+            if self._run(["pactl", "info"], timeout=4.0).returncode == 0:
+                # pactl 能用只说明 PipeWire 起来了；再留 1 s 给 WirePlumber
+                # 把 endpoint 注册进 BlueZ，否则紧接着 connect 仍会失败。
+                time.sleep(1.0)
+                self._audio_stack_ready = True
+                return
+            time.sleep(0.5)
+
     def _ensure_connected(self) -> None:
         if self._closing.is_set():
             return
+        self._ensure_audio_stack()
         with self._lock:
             mac = str(self.device_mac)
             connected = bool(self._connected)
@@ -1121,7 +1170,13 @@ class SpeakerManager:
         self._refresh_sink(mac, initial=True)
 
     def _recover_audio_profile(self, detail: str) -> bool:
-        """profile-unavailable 时重启一次用户级 WirePlumber（带冷却）。"""
+        """profile-unavailable 时重启一次用户级 WirePlumber（带冷却）。
+
+        重启会拆掉已有 A2DP sink，但也是让 PipeWire 重新注册 MediaEndpoint
+        唯一可靠的办法。过去重启还会让 PipeWire 重新 probe /dev/video*，
+        在 USB 2.0 上挤掉 Astra 的相机帧；2026-12-06 起 WirePlumber 的
+        v4l2 监控已关闭，重启不再碰相机，可以放心用它兜底。
+        """
         if not self.recover_wireplumber:
             return False
         text = str(detail or "").lower()
@@ -1136,6 +1191,10 @@ class SpeakerManager:
             "检测到 A2DP profile 不可用，重启 WirePlumber 后重试",
             "warn",
         )
+        # 重启会让 PipeWire 重新注册 MediaEndpoint（这是 profile-unavailable
+        # 唯一可靠的自愈手段）。2026-12-06 起 WirePlumber 的 v4l2 监控已关闭
+        # （~/.config/wireplumber/main.lua.d/85-rush-mog-no-v4l2.lua），所以
+        # 重启不会再去 probe Astra 的 /dev/video*，不会挤掉相机帧。
         self._run(
             ["systemctl", "--user", "restart", "wireplumber"],
             timeout=15.0,

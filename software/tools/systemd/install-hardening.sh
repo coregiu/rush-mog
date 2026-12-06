@@ -59,6 +59,13 @@ install -m 0755 "$SRC_DIR/power_monitor.py" "$TOOLS_DIR/power_monitor.py"
 # 仓库在 Windows 上 checkout，单元/脚本可能是 CRLF；Linux 下必须转 LF
 sed -i 's/\r$//' "$TOOLS_DIR/edge_server_watchdog.sh" "$TOOLS_DIR/power_monitor.py"
 
+# 关掉 WirePlumber 的 v4l2 监控：相机只给 ROS 用，音频栈 probe /dev/video*
+# 会挤掉 Astra 的帧（"音箱连上后图传变卡"）。
+AUDIO_CFG_DIR="$(getent passwd "$RUN_USER" | cut -d: -f6)/.config/wireplumber/main.lua.d"
+install -d -o "$RUN_USER" -g "$RUN_USER" -m 755 "$AUDIO_CFG_DIR"
+install -m 0644 "$SRC_DIR/../audio/85-rush-mog-no-v4l2.lua" \
+    "$AUDIO_CFG_DIR/85-rush-mog-no-v4l2.lua"
+
 echo "== 3/4 systemd 单元 → $UNIT_DIR =="
 for unit in edge_server.service power_monitor.service \
             edge_server_watchdog.service edge_server_watchdog.timer; do
