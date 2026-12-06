@@ -9,6 +9,8 @@
 > **2026-11-28 更新（Astra Pro 实机部署）**：在 `192.168.3.26` 上定位并修复 dashboard「深度相机离线」：机器只装了 `ros-humble-orbbec-camera`，它会一路回退去驱动初代 `2bc5:0403`，日志每 11 s 报 `Device response size(0) < response header size(10)`。§6.6 补充驱动自检、`libusb-1.0-0-dev` 依赖、GitHub 直连失败时的 tarball 获取、重启与验收命令。
 >
 > **2026-12-06 更新（实车欠压复位 + 开机加固）**：实车操作电机后 `dashboard.html` 打不开，定位为 **LM2596 5V 供电被电机浪涌拖垮 → Pi 欠压硬复位**（1 小时内 5 次启动，内核多次 `Undervoltage detected!`），叠加"开机到网页可用要 2 min 16 s"，看起来就像彻底死机。本次新增 §7.6 完整现场、判定命令、根因与硬件整改清单；新增 `edge_server_watchdog`（HTTP 看门狗）与 `power_monitor`（欠压掉电留痕）两个单元，`edge_server.service` 改为 `network.target` + `Restart=always`，Web 的 listen backlog 由 5 提到 128；开机到网页从 2 min 16 s 降到约 69 s（服务端 30 s 内绑好端口），`systemd` userspace 从 3 min 40 s 降到 20 s。
+>
+> **2026-12-06 补充（蓝牙音箱 + 图传）**：§6.1 修掉"打开音箱半天连不上"（连接前暖机 PipeWire/WirePlumber、重试 20 s→5 s、冷启动只重启一次 WirePlumber、恢复冷却 180 s→120 s）和"音箱连上后图传变卡"（关掉 WirePlumber 的 v4l2 监控，音频栈不再 probe Astra 的 `/dev/video*`）。实测音箱已开机时 3~20 s 连上；`pw-cli` 里视频节点从 4 个降到 0。
 
 ## 目录
 - 0. 速查与三条铁律
@@ -890,7 +892,7 @@ ssh ubuntu@192.168.3.26 'sudo systemctl stop edge_server'
 ### 6.1 蓝牙音箱与语音播报
 2026-11-15 起仓库默认 `model=newmine`（NewMine），可切 `am510`（HONOR AM510）；型号名/MAC 在 `edge.speaker.models.<id>` 配置。换设备后先 `bluetoothctl devices` 查实际名称/MAC，再更新 `/opt/edge_server/config/deploy.yaml`。
 
-**自动连接**：音箱开机且不被手机/其他主机占用；`edge_server_node` 启动后立即尝试连接，之后每 20s 重试。连接成功后 PipeWire 创建 `bluez_output.<MAC>.a2dp-sink` sink，节点将其设为默认输出并应用 `edge.speaker.volume`。查看状态：
+**自动连接**：音箱开机且不被手机/其他主机占用；`edge_server_node` 启动后**先暖机音频栈**（`systemctl --user start pipewire pipewire-pulse wireplumber`，冷启动时再 `restart wireplumber` 一次让 WirePlumber 把 A2DP `MediaEndpoint` 注册进 BlueZ），然后立即尝试连接，之后每 **5 s** 重试（`connect_interval_sec`），单次 `connect` 超时 **10 s**。连接成功后 PipeWire 创建 `bluez_output.<MAC>.a2dp-sink` sink，节点将其设为默认输出并应用 `edge.speaker.volume`。查看状态：
 ```bash
 curl -s http://192.168.3.26/api/speaker | python3 -m json.tool
 ```
@@ -898,6 +900,34 @@ curl -s http://192.168.3.26/api/speaker | python3 -m json.tool
 ```bash
 curl -X POST http://192.168.3.26/api/speaker/connect
 ```
+
+**为什么以前"打开音箱半天连不上"（2026-12-06 修复）**
+
+- 开机时 `WirePlumber` 常比 `bluetoothd` 晚就绪，A2DP `MediaEndpoint` 没注册进 BlueZ，
+  `bluetoothctl connect` 一直报 `br-connection-profile-unavailable`；
+- 旧逻辑要等 **180 s** 冷却才 `restart wireplumber` 兜底，而重启又会拆掉刚建好的 sink；实测
+  一个启动周期内 WirePlumber 被重启 **8 次**，表现为"连上又掉、半天连不上"；
+- 现在：启动先暖机、冷启动只重启一次（`_audio_stack_warmup_done` 一次性标志）、重试 5 s、
+  恢复冷却 120 s。实测音箱已开机时 **3~20 s** 内连上且 `audio_ready=true`。
+
+**蓝牙与图传共存（"音箱连上后视频变卡"）**
+
+`WirePlumber` 自带 v4l2 监控，音频栈每次启动/重启都会去 probe Astra 的 `/dev/video*`
+（日志 `spa.v4l2: VIDIOC_QUERYCTRL: Inappropriate ioctl for device`）。Astra 是 USB 2.0 设备
+还经过 Hub，被 probe 时会掉帧——**这是"音箱一连上、图传就卡"的直接原因**。2026-12-06 已关闭：
+
+```bash
+cat ~/.config/wireplumber/main.lua.d/85-rush-mog-no-v4l2.lua   # v4l2_monitor.enable = function() end
+bash -lc 'export XDG_RUNTIME_DIR=/run/user/1000; pw-cli list-objects Node | grep -c video'  # 期望 0
+```
+
+模板在 `software/tools/audio/85-rush-mog-no-v4l2.lua`，`install-hardening.sh` 会自动装到
+运行用户家目录并重启 WirePlumber。
+
+残留因素是无线侧的：2.4 GHz Wi-Fi 与蓝牙共用 Pi 4 的一根天线，A2DP 和 MJPEG 抢空口。要彻底
+不看运气，就把 Wi-Fi 换到 **5 GHz**（`iw dev wlan0 link` 看 `freq`，2437 就是 2.4G），或降图传
+码率（`edge.camera.stream_width` / `quality`）。跑车时 `vcgencmd get_throttled` 若出现 `0x10000`，
+先按 §7.6 修供电——欠压会让蓝牙和 Wi-Fi 一起抽风。
 
 **手动连接 / 重配（bluetoothctl）**：
 ```bash
