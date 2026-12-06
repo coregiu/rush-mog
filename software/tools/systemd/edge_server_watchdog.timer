@@ -1,0 +1,20 @@
+# 每 30 s 跑一次 edge_server_watchdog.service。
+#
+# OnBootSec=90：开机后先给 edge_server 一点时间把 80 端口绑上；
+# 脚本里还有 EDGE_WATCHDOG_GRACE=90 的二次保险。
+#
+# 安装：随 install-hardening.sh 一起装。
+# 查看：systemctl list-timers edge_server_watchdog.timer
+# 手动跑一次：sudo systemctl start edge_server_watchdog.service
+
+[Unit]
+Description=Run RUSH-MOG edge server HTTP watchdog every 30s
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=30
+AccuracySec=5
+Unit=edge_server_watchdog.service
+
+[Install]
+WantedBy=timers.target

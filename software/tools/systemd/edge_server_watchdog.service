@@ -1,0 +1,17 @@
+# RUSH-MOG Edge Server HTTP 看门狗（一次性任务，由 .timer 每 30 s 触发）
+#
+# 安装：随 install-hardening.sh 一起装；手工安装见 docs/DEPLOY.md §7.6。
+#
+# 只看 Web 是否应答，不碰 ROS；重启动作是 `systemctl restart edge_server`，
+# 由 edge_server.service 的 Restart=always 兜底重启。
+
+[Unit]
+Description=RUSH-MOG Edge Server HTTP watchdog (one-shot)
+Documentation=file:///opt/edge_server/src/edge_server/docs/DEPLOY.md
+After=edge_server.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/edge_server/tools/edge_server_watchdog.sh
+Nice=10
+TimeoutStartSec=30
