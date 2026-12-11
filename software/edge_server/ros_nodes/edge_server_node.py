@@ -60,6 +60,11 @@ from edge_server.edge_control import (
 from edge_server.edge_web import EdgeHttpApp, EdgeHttpServer, MjpegServer
 from edge_server.utils.clock import create_steady_clock
 from edge_server.utils.config import load_config
+from edge_server.utils.network_env import (
+    edge_health_url,
+    edge_ip,
+    edge_params_url,
+)
 from custom_msgs.msg import AudioData, SafetyState
 
 try:  # 相机/图传是可降级能力，缺失时网页仍可用
@@ -71,14 +76,15 @@ except Exception:  # noqa: BLE001
 
 
 def _local_ip() -> str:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    """Edge 对外 IP：部署前分配的 EDGE_SERVER_IP 优先，缺失才回退主机名。"""
+
+    configured = edge_ip()
+    if configured:
+        return configured
     try:
-        sock.connect(("8.8.8.8", 80))
-        return str(sock.getsockname()[0])
+        return str(socket.gethostbyname(socket.gethostname()))
     except OSError:
         return "127.0.0.1"
-    finally:
-        sock.close()
 
 
 
@@ -234,6 +240,8 @@ class EdgeServerNode(Node):
         self.started_monotonic = time.monotonic()
         self.hostname = socket.gethostname()
         self.ip_address = _local_ip()
+        # 对外网页端口来自 YAML/env（EDGE_SERVER_HTTP_PORT），用于拼接模块 URL。
+        self.web_port = int(web_cfg.get("port", 80))
         self.platform_name = platform.platform()
         self._state_lock = threading.Lock()
         self._odom_lock = threading.Lock()
@@ -1645,10 +1653,8 @@ class EdgeServerNode(Node):
             if self._health_cache is not None and (now - self._health_cache_at) < 1.5:
                 return self._health_cache
         url = str(
-            (self.cfg.get("edge") or {}).get(
-                "ros_health_url", "http://127.0.0.1:8090/ros/health"
-            )
-        )
+            (self.cfg.get("edge") or {}).get("ros_health_url") or ""
+        ) or edge_health_url()
         parsed = None
         try:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -1674,15 +1680,11 @@ class EdgeServerNode(Node):
                 "status": "unknown",
                 "summary": "ROS health 网关未响应（Edge 内 ROS 子系统）",
                 "health_url": str(
-                    (self.cfg.get("edge") or {}).get(
-                        "ros_health_url", "http://127.0.0.1:8090/ros/health"
-                    )
-                ),
+                    (self.cfg.get("edge") or {}).get("ros_health_url") or ""
+                ) or edge_health_url(),
                 "params_url": str(
-                    (self.cfg.get("edge") or {}).get(
-                        "ros_params_url", "http://127.0.0.1:8090/ros/params"
-                    )
-                ),
+                    (self.cfg.get("edge") or {}).get("ros_params_url") or ""
+                ) or edge_params_url(),
                 "updated_ms": int(now * 1000.0),
                 "age_ms": 0,
                 "stale": True,
@@ -1698,15 +1700,11 @@ class EdgeServerNode(Node):
                 "status": str(health.get("status", "unknown")),
                 "summary": str(health.get("reason", "")),
                 "health_url": str(
-                    (self.cfg.get("edge") or {}).get(
-                        "ros_health_url", "http://127.0.0.1:8090/ros/health"
-                    )
-                ),
+                    (self.cfg.get("edge") or {}).get("ros_health_url") or ""
+                ) or edge_health_url(),
                 "params_url": str(
-                    (self.cfg.get("edge") or {}).get(
-                        "ros_params_url", "http://127.0.0.1:8090/ros/params"
-                    )
-                ),
+                    (self.cfg.get("edge") or {}).get("ros_params_url") or ""
+                ) or edge_params_url(),
                 "updated_ms": int(now * 1000.0),
                 "age_ms": 0,
                 "stale": False,
@@ -1815,8 +1813,10 @@ class EdgeServerNode(Node):
             "ip": self.ip_address,
             "status": status,
             "summary": summary,
-            "health_url": f"http://{self.ip_address}/status",
-            "params_url": f"http://{self.ip_address}/api/modules/edge/params",
+            "health_url": f"http://{self.ip_address}:{self.web_port}/status",
+            "params_url": (
+                f"http://{self.ip_address}:{self.web_port}/api/modules/edge/params"
+            ),
             "updated_ms": params["uptime_ms"],
             "age_ms": 0,
             "stale": False,

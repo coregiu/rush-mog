@@ -1,7 +1,27 @@
-# Windows（192.168.3.25）部署说明
+# Windows Center Server 部署说明
 
 > 本目录脚本用于把 Center Server 以 **Windows 开机任务** 方式常驻运行。
 > 完整部署、日常运维、升级回滚见 [`../DEPLOY.md`](../DEPLOY.md)。
+
+## 安装前：配置网络环境变量
+
+现场 IP 不再写进脚本/`config.yaml`，安装前先配置：
+
+```powershell
+# 1) 生成 env 模板（仓库根目录执行；已存在则跳过）
+New-Item -ItemType Directory -Force "C:\ProgramData\rush-mog" | Out-Null
+Copy-Item software\tools\rush-mog.env.example "C:\ProgramData\rush-mog\rush-mog.env"
+
+# 2) 编辑并分配 IP（Edge IP 必须提前分配）
+notepad "C:\ProgramData\rush-mog\rush-mog.env"
+#   EDGE_SERVER_IP=<树莓派固定 IP>
+#   CENTER_SERVER_IP=<本机固定 IP>
+#   EDGE_SERVER_HTTP_PORT=80
+#   CENTER_SERVER_PORT=8000
+```
+
+`install_windows.ps1` 会校验这两个 IP；缺失会拒绝安装。`start_center.ps1`
+每次启动都会重新读取该文件（也可用 `RUSH_MOG_ENV_FILE` 指定其他路径）。
 
 ## 文件
 
@@ -46,6 +66,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/v1/warmup
 | 项目 | 路径 |
 |---|---|
 | 代码/venv | `F:\CODE\rush-mog\software\center_server` / `.venv` |
+| 拓扑环境变量 | `C:\ProgramData\rush-mog\rush-mog.env` |
 | 配置 | `config.yaml`（`CENTER_SERVER_CONFIG`） |
 | 模型 | `F:\CODE\rush-mog\models\smolvla_base` |
 | HF 缓存 | `C:\ProgramData\rush-mog-center\hf-cache` |
@@ -56,7 +77,9 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/v1/warmup
 ## 说明
 
 - 任务以 `SYSTEM` 身份开机启动，不依赖用户登录；`F:` 为本地固定磁盘。
-- 防火墙只放行 `192.168.3.0/24` 访问 TCP 8000；其他网段默认拒绝。
-- 更新环境变量（IP/模型/设备）改 `start_center.ps1` 后重启任务；长期配置也可写进 `config.yaml`。
+- 防火墙只放行 `RUSH_MOG_SUBNET`（默认由 `EDGE_SERVER_IP` 推导 `/24`）访问
+  `CENTER_SERVER_PORT`（默认 8000）；其他网段默认拒绝。
+- 更新 IP/端口改 `C:\ProgramData\rush-mog\rush-mog.env` 后重启任务；
+  模型/设备等本机参数可写进 `config.yaml`。
 - 卸载：`Unregister-ScheduledTask -TaskName rush-mog-center -Confirm:$false`，
-  并删除防火墙规则 `Rush-MOG Center Server (8000)`。
+  并删除防火墙规则 `Rush-MOG Center Server (<port>)`。

@@ -1,5 +1,9 @@
 # CENTER SERVER 侧 edge_link 配置（部署到 /etc/rush-mog/center-link.yaml）
-# 目标：Pi Edge Server（hostapd AP 默认 192.168.3.26，或局域网内 Pi IP）
+#
+# 现场 IP 不写在这里：部署前在 /etc/rush-mog/rush-mog.env 里配置
+#   EDGE_SERVER_IP / EDGE_SERVER_HTTP_PORT   -> edge_url
+#   CENTER_SERVER_PORT                       -> 本机 health/params 端口
+# 进程环境变量优先，配置文件中的显式值可覆盖环境变量。
 module: center
 name: "SmolVLA Center Server"
 
@@ -7,14 +11,17 @@ connect_wifi: true
 ssid: "RUSH-MOG"
 password: ""
 
-edge_url: "http://192.168.3.26"   # Pi Edge Server；局域网部署时改为 Pi 的实际 IP
+# 留空 = 由 EDGE_SERVER_IP/EDGE_SERVER_HTTP_PORT 自动拼装
+edge_url: ""
 
-health_url: "http://127.0.0.1:8000/v1/health"
-params_url: "http://127.0.0.1:8000/v1/params"
+# 留空 = 按 CENTER_SERVER_PORT 拼 http://127.0.0.1:<port>/v1/*
+health_url: ""
+params_url: ""
 
-public_health_port: 8000
+# 上报给 Edge 的公开端口（0=沿用 CENTER_SERVER_PORT）
+public_health_port: 0
 public_health_path: "/v1/health"
-public_params_port: 8000
+public_params_port: 0
 public_params_path: "/v1/params"
 
 interval_sec: 5.0

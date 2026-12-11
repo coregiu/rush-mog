@@ -1,10 +1,12 @@
 [Unit]
-Description=RUSH-MOG CENTER reporter -> Pi Edge Server (192.168.3.26)
+Description=RUSH-MOG CENTER reporter -> Edge Server (EDGE_SERVER_IP)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
+# 拓扑与 Wi-Fi 密码均来自系统级 env 文件，不再写死 IP。
+EnvironmentFile=-/etc/rush-mog/rush-mog.env
 EnvironmentFile=-/etc/rush-mog/edge-link.env
 ExecStart=/usr/bin/python3 /opt/rush-mog/software/tools/edge_link.py --config /etc/rush-mog/center-link.yaml
 Restart=always

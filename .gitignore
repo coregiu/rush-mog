@@ -5,6 +5,7 @@ install
 log
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
 *.FCBak
 .history
@@ -15,3 +16,10 @@ ago-backups
 # 本地部署产物（模型权重 / 离线 wheel，不入库）
 models/
 wheels/
+.idea
+
+# 现场环境变量（只提交模板 *.example）
+*.env
+.venv
+!*.env.example
+rush-mog.env

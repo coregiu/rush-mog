@@ -9,7 +9,7 @@
 # active，但 dashboard 打不开。
 #
 # 环境变量（一般不用改）：
-#   EDGE_WATCHDOG_URL       探活 URL，默认 http://127.0.0.1/api/power
+#   EDGE_WATCHDOG_URL       探活 URL，默认 http://127.0.0.1:<EDGE_SERVER_HTTP_PORT>/api/power
 #   EDGE_WATCHDOG_TIMEOUT   单次 curl 超时秒数，默认 5
 #   EDGE_WATCHDOG_FAIL_MAX  连续失败多少次触发重启，默认 3（约 90 s）
 #   EDGE_WATCHDOG_GRACE     服务启动后的宽限秒数，默认 90（避开 launch 启动期）
@@ -17,7 +17,8 @@
 # 退出码恒为 0：看门狗自身失败不应该污染 systemd 状态。
 set -u
 
-URL=${EDGE_WATCHDOG_URL:-http://127.0.0.1/api/power}
+EDGE_PORT=${EDGE_SERVER_HTTP_PORT:-80}
+URL=${EDGE_WATCHDOG_URL:-http://127.0.0.1:${EDGE_PORT}/api/power}
 TIMEOUT=${EDGE_WATCHDOG_TIMEOUT:-5}
 FAIL_MAX=${EDGE_WATCHDOG_FAIL_MAX:-3}
 GRACE=${EDGE_WATCHDOG_GRACE:-90}

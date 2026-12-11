@@ -34,11 +34,11 @@ from ..utils.logger import get_logger
 
 DEFAULT_REMOTE: Dict[str, Any] = {
     "enabled": True,
-    # Edge Server 的 CENTER 注册表；留空则只用静态 host/port
-    "discovery_url": "http://127.0.0.1/api/center",
+    # Edge Server 的 CENTER 注册表；留空=由 EDGE_SERVER_IP/EDGE_SERVER_HTTP_PORT 拼装
+    "discovery_url": "",
     "discovery_interval_sec": 5.0,
     "discovery_timeout_sec": 1.0,
-    "host": "",  # 静态回退地址；可写 IP 或完整 http://host:port
+    "host": "",  # 静态回退地址；留空=由 CENTER_SERVER_IP 提供
     "port": 8000,
     "api_key": "",
     "timeout_sec": 1.5,

@@ -14,6 +14,7 @@ import urllib.request
 from typing import Any, Mapping, Sequence
 
 from ..images import encode_image_b64
+from ..network_env import center_base_url
 
 
 class CenterServerError(RuntimeError):
@@ -34,12 +35,18 @@ class CenterServerError(RuntimeError):
 class CenterServerClient:
     def __init__(
         self,
-        base_url: str = "http://127.0.0.1:8000",
+        base_url: str = "",
         *,
         api_key: str = "",
         timeout_sec: float = 10.0,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        # 未显式传地址时使用 CENTER_SERVER_IP/CENTER_SERVER_PORT（部署前配置）。
+        resolved = str(base_url or "").strip() or center_base_url()
+        self.base_url = resolved.rstrip("/")
+        if not self.base_url:
+            raise CenterServerError(
+                "Center Server 地址为空（请配置 CENTER_SERVER_IP/CENTER_SERVER_PORT）"
+            )
         self.api_key = api_key
         self.timeout_sec = float(timeout_sec)
 

@@ -43,6 +43,7 @@ from edge_server.core.body_drive import BodyDriveConfig, twist_to_body_command
 from edge_server.core.odometry import MecanumGeometry, WheelOdometry, wheel_names
 from edge_server.utils.clock import create_steady_clock
 from edge_server.utils.config import load_config
+from edge_server.utils.network_env import env_str
 from custom_msgs.msg import SafetyState
 
 
@@ -54,7 +55,13 @@ class Esp32BridgeNode(Node):
         esp_cfg = base_cfg.get("esp32", {}) or {}
 
         self.enabled = bool(base_cfg.get("enabled", True))
-        host = str(esp_cfg.get("host", "192.168.3.26")).strip()
+        # legacy ESP32 HTTP 桥地址来自 YAML 或 ESP32_HOST 环境变量（不再写死）。
+        host = str(esp_cfg.get("host") or env_str("ESP32_HOST")).strip()
+        if not host:
+            self.get_logger().error(
+                "base.esp32.host 为空：请设置 ESP32_HOST 环境变量或配置 base.esp32.host"
+            )
+            host = "127.0.0.1"
         if host.startswith("http://") or host.startswith("https://"):
             self.base_url = host.rstrip("/")
         else:

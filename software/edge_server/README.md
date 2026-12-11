@@ -6,6 +6,12 @@
 部署、发布、启停与排障：[`docs/DEPLOY.md`](docs/DEPLOY.md)。
 硬件目标架构与接线/标定：[`hardware/README.md`](../../hardware/README.md)。
 
+> **网络拓扑**：现场 IP 不在代码/YAML 里写死。安装前把 `EDGE_SERVER_IP`、
+> `CENTER_SERVER_IP` 和端口写入 `/etc/rush-mog/rush-mog.env`（模板
+> [`software/tools/rush-mog.env.example`](../tools/rush-mog.env.example)），
+> `edge_server` 启动时自动加载。执行下文 shell 命令前先
+> `set -a; . /etc/rush-mog/rush-mog.env; set +a`；`$EDGE_SERVER_IP` 即该文件中的值。
+
 本包在 v1 的 VLA 推理/安全/反向操作之上，补齐：
 
 - **SLAM 建图**：slam_toolbox 消费、地图保存/加载、前沿提取；
@@ -98,16 +104,16 @@ cd /mnt/f/CODE/rush-mog
 rsync -avz --delete \
   --exclude='__pycache__' --exclude='.pytest_cache' \
   software/edge_server/ \
-  ubuntu@192.168.3.26:/opt/edge_server/src/edge_server/
+  ubuntu@$EDGE_SERVER_IP:/opt/edge_server/src/edge_server/
 
 rsync -avz --delete \
   --exclude='__pycache__' --exclude='.pytest_cache' \
   software/custom_msgs/ \
-  ubuntu@192.168.3.26:/opt/edge_server/src/custom_msgs/
+  ubuntu@$EDGE_SERVER_IP:/opt/edge_server/src/custom_msgs/
 
 # 注意：远端登录 shell 是 zsh，必须显式用 bash -lc 包一层
 
-ssh ubuntu@192.168.3.26 'bash -lc "
+ssh ubuntu@$EDGE_SERVER_IP 'bash -lc "
   source /opt/ros/humble/setup.bash &&
   cd /opt/edge_server &&
   colcon build --packages-select custom_msgs edge_server &&
@@ -116,7 +122,7 @@ ssh ubuntu@192.168.3.26 'bash -lc "
 
 # 只改了 `edge_server` 的 Python/网页、没有改消息时，可以只构建 `edge_server`：
 
-ssh ubuntu@192.168.3.26 'bash -lc "
+ssh ubuntu@$EDGE_SERVER_IP 'bash -lc "
   source /opt/ros/humble/setup.bash &&
   cd /opt/edge_server &&
   colcon build --packages-select edge_server &&
@@ -215,7 +221,7 @@ ros2 topic echo /lidar/status --once
 sudo setcap cap_net_bind_service=+ep /usr/bin/python3
 ```
 
-网络：树莓派用 `hostapd` + `dnsmasq` 提供 `RUSH-MOG` AP（`192.168.3.26`），
+网络：树莓派用 `hostapd` + `dnsmasq` 提供 `RUSH-MOG` AP（`$EDGE_SERVER_IP`），
 或接入现有局域网；手机/PC 打开 `http://<pi-ip>/`，视频流为
 `http://<pi-ip>:8080/stream`。
 
@@ -409,7 +415,8 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
   "{device_ids: [camera, lidar], include_metrics: false}"
 ```
 
-- 代码默认监听 `127.0.0.1:8090`；`robot.yaml` 也保持回环，由同机 Edge Server 代理；跨机监控再改 `0.0.0.0` 并设置 `health.http.api_key`。
+- 默认监听 `127.0.0.1:$EDGE_SERVER_HEALTH_PORT`；由同机 Edge Server 代理；跨机监控时用
+  `EDGE_SERVER_HEALTH_BIND_HOST=0.0.0.0` 并设置 `health.http.api_key`。
 - 设备参数（频率/超时/必需）与 health monitor 参数可在 dashboard 的 ROS 参数抽屉直接修改。
 - 设备清单在 `health.devices` 配置：camera/lidar/imu/microphone/speaker/arm/base/battery/power/odom。
 - 音箱由 `edge_server_node` 发布 `/body/audio_status`，`online=false` 时显示 `degraded`；
@@ -461,8 +468,9 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
    [`center_server/deploy/DEPLOY.md`](../center_server/deploy/DEPLOY.md)；
 2. Edge 以 TCP 对端 IP 为准（忽略 payload 的 `ip`），按 `infer_port`/`infer_path`
    生成 `infer_url`，记录 `base_url`、health/params 地址和模型 `meta`；
-3. `vla_inference_node` 按 `vla_engine.remote.discovery_url`（默认
-   `http://127.0.0.1/api/center`，仿真配置为 8081）拉取地址，调用 Center
+3. `vla_inference_node` 按 `vla_engine.remote.discovery_url`（部署时由
+   `EDGE_SERVER_IP` + `EDGE_SERVER_HTTP_PORT` 拼成 `http://<edge-ip>/api/center`；
+   仿真固定 8081）拉取地址，调用 Center
    `/v1/infer`；发现失败/超时/HTTP 错误时按 `retry_after_sec` 降级到规则桩；
 4. Center 每 `interval_sec` 发 `heartbeat`，Edge 重启或注册表被清空后可自动恢复。
 
@@ -558,11 +566,11 @@ stereo，避免和 TTS 流切换时重新协商采样率、吞掉第一个字。
 接口示例：
 
 ```bash
-curl -s http://192.168.3.26/api/speaker | python3 -m json.tool
-curl -X POST http://192.168.3.26/api/speaker/connect
-curl -X POST http://192.168.3.26/api/speaker/say \
+curl -s http://$EDGE_SERVER_IP/api/speaker | python3 -m json.tool
+curl -X POST http://$EDGE_SERVER_IP/api/speaker/connect
+curl -X POST http://$EDGE_SERVER_IP/api/speaker/say \
   -H 'Content-Type: application/json' -d '{"text":"机器人已启动"}'
-curl -X POST http://192.168.3.26/api/speaker/volume \
+curl -X POST http://$EDGE_SERVER_IP/api/speaker/volume \
   -H 'Content-Type: application/json' -d '{"volume":60}'
 ros2 topic pub --once /body/say std_msgs/msg/String "{data: 已到达目标点}"
 ```
@@ -600,12 +608,12 @@ HFP/HSP profile 下才可用。
 | `topic` / `status_topic` | `/edge/audio` / `/body/mic_status` | ROS 话题 |
 
 ```bash
-curl -s http://192.168.3.26/api/microphone | python3 -m json.tool
-curl -X POST http://192.168.3.26/api/microphone/start   -H 'Content-Type: application/json' -d '{"duration":10}'
-curl -X POST http://192.168.3.26/api/microphone/stop
-curl -s http://192.168.3.26/api/microphone/recordings
-curl -OJ http://192.168.3.26/api/microphone/recordings/mic-20261114-123901-694.wav
-curl -X POST http://192.168.3.26/api/microphone/play   -H 'Content-Type: application/json' -d '{"file":"mic-20261114-123901-694.wav"}'
+curl -s http://$EDGE_SERVER_IP/api/microphone | python3 -m json.tool
+curl -X POST http://$EDGE_SERVER_IP/api/microphone/start   -H 'Content-Type: application/json' -d '{"duration":10}'
+curl -X POST http://$EDGE_SERVER_IP/api/microphone/stop
+curl -s http://$EDGE_SERVER_IP/api/microphone/recordings
+curl -OJ http://$EDGE_SERVER_IP/api/microphone/recordings/mic-20261114-123901-694.wav
+curl -X POST http://$EDGE_SERVER_IP/api/microphone/play   -H 'Content-Type: application/json' -d '{"file":"mic-20261114-123901-694.wav"}'
 ```
 
 ROS 侧录音时可以直接用 `ros2 topic hz /edge/audio`（约 10 Hz）确认；
@@ -646,7 +654,7 @@ ROS 侧录音时可以直接用 `ros2 topic hz /edge/audio`（约 10 Hz）确认
 | `vcgencmd` | `vcgencmd` | 命令名/路径 |
 
 ```bash
-curl -s http://192.168.3.26/api/power | python3 -m json.tool
+curl -s http://$EDGE_SERVER_IP/api/power | python3 -m json.tool
 # 关键字段：status, healthy, warning, undervoltage, throttled_raw,
 #           core_voltage_v, temperature_c
 ```
@@ -721,8 +729,8 @@ ros2 topic hz /camera/color/image_raw                 # Pi 4B 约 7–10 Hz；x8
 ros2 topic hz /camera/depth/image_raw                 # 实测 ≈27 Hz（设备按支持集协商）
 ros2 topic echo /camera/depth/image_raw --once --field encoding   # 16UC1（mm）
 ros2 run tf2_ros tf2_echo base_link camera_link
-curl -s -o /dev/null -w 'stream=%{http_code}\n' http://192.168.3.26:8080/stream   # 200
-curl -s http://192.168.3.26/api/modules/ros/health | python3 -m json.tool | grep -A3 depth_camera
+curl -s -o /dev/null -w 'stream=%{http_code}\n' http://$EDGE_SERVER_IP:8080/stream   # 200
+curl -s http://$EDGE_SERVER_IP/api/modules/ros/health | python3 -m json.tool | grep -A3 depth_camera
 ```
 
 ### 5.10 场景编排（找物 / 跟随 / 取物）
@@ -741,7 +749,7 @@ L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排只负责
 # 1) 手机网页语音按钮：说“帮我找一下拖鞋”（Web Speech API -> POST /api/voice）
 # 2) 任意 HTTP 客户端：
 curl -X POST -H 'Content-Type: text/plain; charset=utf-8' \
-  --data '帮我找一下拖鞋' http://192.168.3.26/api/voice
+  --data '帮我找一下拖鞋' http://$EDGE_SERVER_IP/api/voice
 
 # 3) 任意 ASR 节点/脚本（离线 ASR 也可）：
 ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
@@ -750,7 +758,7 @@ ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
 # 4) 文本场景指令（dashboard「实时监控信息」输入框同一接口）：
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"text":"找拖鞋","source":"text"}' \
-  http://192.168.3.26/api/scenario/execute
+  http://$EDGE_SERVER_IP/api/scenario/execute
 ```
 
 流程：

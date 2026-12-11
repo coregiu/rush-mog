@@ -2,10 +2,17 @@
 
 > 适用版本：0.2.0+（SmolVLA HTTP 推理 + Edge 启动握手）
 >
+> **网络拓扑**：`EDGE_SERVER_IP` / `CENTER_SERVER_IP` 及端口在**安装前**写入系统级
+> env 文件（Linux `/etc/rush-mog/rush-mog.env`，Windows
+> `C:\ProgramData\rush-mog\rush-mog.env`；模板
+> [`../../tools/rush-mog.env.example`](../../tools/rush-mog.env.example)）。
+> 本文中的现场 IP 均以 env 文件为准；`${EDGE_SERVER_IP}` / `${CENTER_SERVER_IP}`
+> 是占位符，部署前替换为实际分配值即可。
+>
 > 本文按**交付准备 → 首次部署 → 日常运维/状态查看 → 联调验收 → 故障排查 → 升级回滚**的顺序编写，
 > 分为两条主线：
 >
-> - **Windows 原生部署**：当前现场（`192.168.3.25`）的实际运行方式；
+> - **Windows 原生部署**：当前现场（IP 来自 `CENTER_SERVER_IP`）的实际运行方式；
 > - **Linux Docker 部署**：Linux/GPU 服务器、离线交付、WSL2 开发机的容器方式。
 >
 > 相关文档：[../README.md](../README.md)（设计/API/配置）、
@@ -26,7 +33,7 @@
 |---|---|
 | Center 运行位置 | **Windows 原生进程**，不是 WSL/Docker |
 | 启动方式 | Windows 计划任务 `rush-mog-center`（`SYSTEM`，开机启动） |
-| 地址 | `http://192.168.3.25:8000` |
+| 地址 | `http://${CENTER_SERVER_IP}:8000` |
 | 代码/venv | `F:\CODE\rush-mog\software\center_server` / `.venv` |
 | 模型 | `F:\CODE\rush-mog\models\smolvla_base` |
 | 模型状态 | `smolvla`、`cuda`、`float16`、`loaded=true`、`ready=true` |
@@ -65,7 +72,7 @@
 ```text
 ┌──────────────────────────────┐          ┌──────────────────────────────┐
 │ Center Server                │          │ Edge Server                  │
-│ 192.168.3.25:8000            │          │ 192.168.3.26:80              │
+│ ${CENTER_SERVER_IP}:8000            │          │ ${EDGE_SERVER_IP}:80              │
 │ Windows 原生 / Linux Docker  │          │ Raspberry Pi 4B / ROS 2      │
 │                              │          │                              │
 │ 启动/每 10s POST ────────────┼─────────►│ /api/center/handshake        │
@@ -78,10 +85,29 @@
 
 | 端口 | 所在 | 用途 | 放通建议 |
 |---|---|---|---|
-| `8000/tcp` | Center | `/v1/*` HTTP 推理/健康接口 | 仅 `192.168.3.0/24` |
+| `8000/tcp` | Center | `/v1/*` HTTP 推理/健康接口 | 仅 `${RUSH_MOG_SUBNET}` |
 | `80/tcp` | Edge | 网页/API/握手注册表 | 机载局域网 |
 | `8080/tcp` | Edge | MJPEG 图传 | 机载局域网 |
 | `8090/tcp` | Edge | ROS 健康网关 | 默认仅 `127.0.0.1` |
+
+**拓扑配置（安装前必须完成）**
+
+```bash
+# Linux
+sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog/rush-mog.env
+sudoedit /etc/rush-mog/rush-mog.env
+```
+
+```powershell
+# Windows
+New-Item -ItemType Directory -Force "C:\ProgramData\rush-mog" | Out-Null
+Copy-Item software\tools\rush-mog.env.example "C:\ProgramData\rush-mog\rush-mog.env"
+notepad "C:\ProgramData\rush-mog\rush-mog.env"
+```
+
+至少填写 `EDGE_SERVER_IP`（提前分配给树莓派）和 `CENTER_SERVER_IP`；
+`center_server` 启动时用 `EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT` 拼握手目标，
+用 `CENTER_SERVER_IP` 作为上报给 Edge 的本机地址，不需要改 `config.yaml`。
 
 ### 1.2 代码、配置与模型
 
@@ -99,6 +125,7 @@ Windows 与 Linux 的路径对应关系：
 |---|---|---|
 | 仓库 | `F:\CODE\rush-mog` | `/mnt/f/CODE/rush-mog` 或 `/opt/rush-mog-center` |
 | 配置 | `...\software\center_server\config.yaml` | `.../software/center_server/config.yaml` |
+| 拓扑 env | `C:\ProgramData\rush-mog\rush-mog.env` | `/etc/rush-mog/rush-mog.env` |
 | 模型 | `F:\CODE\rush-mog\models\smolvla_base` | `.../models/smolvla_base` |
 | 运行日志 | `C:\ProgramData\rush-mog-center\` | `journalctl` / `docker logs` |
 
@@ -119,8 +146,8 @@ cd software/center_server
 ```yaml
 handshake:
   enabled: true
-  edge_url: "http://192.168.3.26"   # Edge 地址；容器/跨机不能用 127.0.0.1
-  public_host: "192.168.3.25"       # 本机对外 IP，便于排障
+  edge_url: "http://${EDGE_SERVER_IP}"   # Edge 地址；容器/跨机不能用 127.0.0.1
+  public_host: "${CENTER_SERVER_IP}"       # 本机对外 IP，便于排障
 
 model:
   path: "F:/CODE/rush-mog/models/smolvla_base"  # Windows 示例
@@ -156,7 +183,7 @@ model:
 
 ## 2. Windows 部署（当前现场）
 
-> **当前现场使用本方式**：`192.168.3.25`，Windows 10/11，Python 3.10，
+> **当前现场使用本方式**：`${CENTER_SERVER_IP}`，Windows 10/11，Python 3.10，
 > GTX 1050 Ti 4GB。优点：开机自启、不依赖用户登录、无需 Docker/WSL。
 >
 > 本节覆盖：首次部署、日常启停、日志、模型信息、GPU 监控、升级回滚、常见故障。
@@ -186,7 +213,7 @@ Test-Path F:\CODE\rush-mog\models\smolvla_base\model.safetensors
 - 管理员 PowerShell（注册计划任务、写防火墙规则）；
 - NVIDIA 驱动 + CUDA 版 torch（本机 GTX 1050 Ti 4GB，使用
   torch 2.6.0+cu124 / torchvision 0.21.0+cu124）；
-- 固定 IP `192.168.3.25`，能访问 Edge `192.168.3.26:80`；
+- 固定 IP `${CENTER_SERVER_IP}`，能访问 Edge `${EDGE_SERVER_IP}:80`；
 - 国内网络建议 `HF_ENDPOINT=https://hf-mirror.com`（脚本已内置）。
 
 ### 2.2 首次交付部署（推荐一键脚本）
@@ -216,7 +243,7 @@ Start-ScheduledTask -TaskName rush-mog-center
 
 | 脚本 | 作用 |
 |---|---|
-| `install_windows.ps1` | 创建/复用 `.venv`，安装 `requirements.txt`，创建防火墙规则 `Rush-MOG Center Server (8000)`，注册 `SYSTEM` 开机任务 `rush-mog-center` |
+| `install_windows.ps1` | 创建/复用 `.venv`，安装 `requirements.txt`，按 env 的 `CENTER_SERVER_PORT`/子网创建防火墙规则，注册 `SYSTEM` 开机任务 `rush-mog-center` |
 | `install_vla.ps1` | 断点续传并安装 CUDA 版 torch/torchvision，再安装 `requirements-vla.txt`（lerobot[smolvla]） |
 | `download_model.ps1` | 通过 `hf-mirror.com` 下载 `lerobot/smolvla_base` 到 `F:\CODE\rush-mog\models\smolvla_base` |
 | `start_center.ps1` | 计划任务实际执行的启动脚本：设置环境变量、启动 Python、写 PID/日志 |
@@ -250,10 +277,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install_vla.p
 # 配置检查
 .\.venv\Scripts\python.exe -m center_server --config config.yaml --check
 
-# 前台运行（环境变量与 start_center.ps1 保持一致）
+# 前台运行（拓扑来自安装前配置的 env 文件，与 start_center.ps1 一致）
+$env:RUSH_MOG_ENV_FILE         = "C:\ProgramData\rush-mog\rush-mog.env"
 $env:CENTER_SERVER_CONFIG      = "F:\CODE\rush-mog\software\center_server\config.yaml"
-$env:CENTER_SERVER_EDGE_URL    = "http://192.168.3.26"
-$env:CENTER_SERVER_PUBLIC_HOST = "192.168.3.25"
+# 不要写死 IP：center_server 从 env 文件的 EDGE_SERVER_IP/CENTER_SERVER_IP 拼装
 $env:CENTER_SERVER_MODEL_PATH  = "F:\CODE\rush-mog\models\smolvla_base"
 $env:CENTER_SERVER_DEVICE      = "cuda"
 $env:CENTER_SERVER_DTYPE       = "float16"
@@ -321,9 +348,9 @@ Invoke-RestMethod http://127.0.0.1:8000/v1/handshake | ConvertTo-Json -Depth 6
 从 WSL/其他机器：
 
 ```bash
-curl -s http://192.168.3.25:8000/v1/health | python3 -m json.tool
-curl -s http://192.168.3.25:8000/v1/model  | python3 -m json.tool
-curl -s http://192.168.3.26/api/center      | python3 -m json.tool
+curl -s http://${CENTER_SERVER_IP}:8000/v1/health | python3 -m json.tool
+curl -s http://${CENTER_SERVER_IP}:8000/v1/model  | python3 -m json.tool
+curl -s http://${EDGE_SERVER_IP}/api/center      | python3 -m json.tool
 ```
 
 现场快照（2026-11-29，实际值会变化）：
@@ -345,7 +372,7 @@ curl -s http://192.168.3.26/api/center      | python3 -m json.tool
   },
   "handshake": {
     "connected": true,
-    "target": "http://192.168.3.26/api/center/handshake"
+    "target": "http://${EDGE_SERVER_IP}/api/center/handshake"
   }
 }
 ```
@@ -455,7 +482,7 @@ Invoke-RestMethod http://127.0.0.1:8000/v1/ready
 
 ```powershell
 Unregister-ScheduledTask -TaskName rush-mog-center -Confirm:$false
-Remove-NetFirewallRule -DisplayName "Rush-MOG Center Server (8000)"
+Remove-NetFirewallRule -DisplayName "Rush-MOG Center Server (<port>)"
 # 可选：删除 C:\ProgramData\rush-mog-center 和 .venv
 ```
 
@@ -469,7 +496,7 @@ Remove-NetFirewallRule -DisplayName "Rush-MOG Center Server (8000)"
 | `/v1/health` 显示 `degraded` | 通常是模型未加载/加载失败；看 `model.error`，不是进程挂了 |
 | Edge `/api/center` 404 | Center 未启动或握手失败；查 `/v1/handshake` 的 `last_error`，确认 Edge 80 端口可达 |
 | 握手日志 `WinError 10051` | 网络短暂不可达/切换网段；偶发可忽略，持续出现检查 IP、路由、防火墙 |
-| WSL 访问 `192.168.3.25:8000` 失败 | WSL NAT 源地址可能不在防火墙放行的 `192.168.3.0/24`；用 Edge 或 Windows 本机验证，不要只凭 WSL 判断服务异常 |
+| WSL 访问 `${CENTER_SERVER_IP}:8000` 失败 | WSL NAT 源地址可能不在防火墙放行的 `${RUSH_MOG_SUBNET}`；用 Edge 或 Windows 本机验证，不要只凭 WSL 判断服务异常 |
 | `pip install` 报 GBK 编码错误 | 设置 `$env:PYTHONUTF8="1"` 后重试（脚本已内置） |
 | 下载模型超时 | 使用 `HF_ENDPOINT=https://hf-mirror.com`（脚本默认）；或手动放置权重 |
 | 通用 checkpoint 警告 | `action.mode=base_twist` 但用的是 `lerobot/smolvla_base`；只能验证链路，控车需本车微调权重 |
@@ -544,7 +571,7 @@ docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
 cd software/center_server
 
 cp deploy/.env.example deploy/.env
-# 按现场修改 EDGE_URL；stub 默认 8000，可用 CENTER_PORT 避开占用
+# 按现场修改 EDGE_SERVER_IP / CENTER_SERVER_IP；stub 默认 8000，可用 CENTER_PORT 避开占用
 
 docker compose -f deploy/docker-compose.stub.yml up -d --build
 docker compose -f deploy/docker-compose.stub.yml ps
@@ -570,7 +597,7 @@ cd software/center_server
 
 # 1) 准备现场变量
 cp deploy/.env.example deploy/.env
-# 必改：EDGE_URL=http://192.168.3.26
+# 必改：EDGE_SERVER_IP=<pi-ip>、CENTER_SERVER_IP=<this-ip>
 # 建议：CENTER_DEVICE=cuda、CENTER_DTYPE=float16、CENTER_MODEL_PATH=/models/smolvla_base
 
 # 2) 构建 + 启动 GPU 版（compose 会强制 INSTALL_VLA=1）
@@ -583,7 +610,7 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.gpu.yml ps
 curl -s http://127.0.0.1:8000/healthz
 curl -s http://127.0.0.1:8000/v1/ready
 curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool
-curl -s http://192.168.3.26/api/center | python3 -m json.tool
+curl -s http://${EDGE_SERVER_IP}/api/center | python3 -m json.tool
 ```
 
 也可以手工构建 GPU 镜像（用于离线交付/单独推镜像）：
@@ -608,7 +635,9 @@ docker build -f deploy/Dockerfile \
 | `CENTER_BASE_IMAGE` | `nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04` | GPU 构建基础镜像 |
 | `CENTER_VERSION` | `0.2.0` | 镜像 tag |
 | `CENTER_PORT` | `8000` | 宿主机端口 → 容器 8000 |
-| `EDGE_URL` | `http://192.168.3.26` | 握手目标；容器内不能写 127.0.0.1 |
+| `EDGE_SERVER_IP` | 必填 | Edge 固定 IP；`center_server` 拼成握手目标（容器内不能写 127.0.0.1） |
+| `EDGE_SERVER_HTTP_PORT` | `80` | Edge 网页/API 端口 |
+| `CENTER_SERVER_IP` | 必填 | 本机对外 IP；握手时上报给 Edge |
 | `CENTER_MODEL_PATH` | `/models/smolvla_base` | 容器内权重路径 |
 | `CENTER_DEVICE` | `auto` | `cuda` / `cuda:0` / `cpu` |
 | `CENTER_DTYPE` | `auto` | `float16` 省显存 |
@@ -674,7 +703,7 @@ curl -s http://127.0.0.1:8000/v1/health  | python3 -m json.tool
 curl -s http://127.0.0.1:8000/v1/model   | python3 -m json.tool
 curl -s http://127.0.0.1:8000/v1/params  | python3 -m json.tool
 curl -s http://127.0.0.1:8000/v1/handshake | python3 -m json.tool
-curl -s http://192.168.3.26/api/center      | python3 -m json.tool
+curl -s http://${EDGE_SERVER_IP}/api/center      | python3 -m json.tool
 ```
 
 宿主机 GPU：
@@ -784,7 +813,7 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.gpu.yml up 
 # 3) 验证
 curl -s http://127.0.0.1:8000/v1/ready
 curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool
-curl -s http://192.168.3.26/api/center | python3 -m json.tool
+curl -s http://${EDGE_SERVER_IP}/api/center | python3 -m json.tool
 ```
 
 回滚：保留上一个 `CENTER_VERSION` 镜像 tag，修改 `.env` 后
@@ -838,14 +867,14 @@ docker exec -it rush-mog-center nvidia-smi
 
 ```bash
 # 在 Edge/Pi 上执行
-curl -s -o /dev/null -w 'health=%{http_code}\n' http://192.168.3.25:8000/v1/health
+curl -s -o /dev/null -w 'health=%{http_code}\n' http://${CENTER_SERVER_IP}:8000/v1/health
 curl -s http://127.0.0.1/api/center | python3 -m json.tool
 ```
 
 或者从 WSL/开发机：
 
 ```bash
-curl -s http://192.168.3.26/api/center | python3 -m json.tool
+curl -s http://${EDGE_SERVER_IP}/api/center | python3 -m json.tool
 ```
 
 ### 4.3 健康语义
@@ -885,7 +914,7 @@ curl -s http://192.168.3.26/api/center | python3 -m json.tool
 | 容器 running 但 `/v1/ready` 503 | 模型未挂载/路径错/显存不足；看 `/v1/health.model.error` 和 `docker logs` |
 | `container name already in use` | 之前起过同名容器：`docker rm -f rush-mog-center rush-mog-center-stub` |
 | 端口映射了但本机 curl 拒绝 | stub 的 `config.stub.yaml` 监听 127.0.0.1；compose 已用 `CENTER_SERVER_HOST=0.0.0.0` 覆盖 |
-| Docker 容器握手到 127.0.0.1 | 容器网络隔离；`.env` 的 `EDGE_URL` 用 Pi 局域网 IP |
+| Docker 容器握手到 127.0.0.1 | 容器网络隔离；`.env` 的 `EDGE_SERVER_IP` 用 Pi 局域网 IP |
 | 重启后容器不见了 | 用了 `--rm` 或 `compose down`；WSL 未自动启动；见 §3.8 |
 | GPU 镜像太大/构建慢 | 先用 stub 联调；GPU 依赖单独做 base 镜像/离线 save-load |
 | `docker build` 卡 pip | `--build-arg PIP_INDEX_URL=<国内镜像>` 或配置代理 |
@@ -974,8 +1003,8 @@ curl -s http://127.0.0.1:8000/v1/params  | python3 -m json.tool
 curl -s http://127.0.0.1:8000/v1/handshake | python3 -m json.tool
 
 # Edge 侧
-curl -s http://192.168.3.26/api/center | python3 -m json.tool
-curl -s -o /dev/null -w '%{http_code}\n' http://192.168.3.25:8000/v1/health
+curl -s http://${EDGE_SERVER_IP}/api/center | python3 -m json.tool
+curl -s -o /dev/null -w '%{http_code}\n' http://${CENTER_SERVER_IP}:8000/v1/health
 ```
 
 ---
@@ -992,13 +1021,17 @@ curl -s -o /dev/null -w '%{http_code}\n' http://192.168.3.25:8000/v1/health
 | 日志 | `C:\ProgramData\rush-mog-center\*.log` | `docker compose ... logs` |
 | PID | `C:\ProgramData\rush-mog-center\center.pid` | `docker inspect` |
 | 监听 | `0.0.0.0:8000` | `0.0.0.0:8000` → 宿主 `CENTER_PORT` |
-| 握手目标 | `http://192.168.3.26` | `.env` 的 `EDGE_URL` |
+| 握手目标 | `http://${EDGE_SERVER_IP}:${EDGE_SERVER_HTTP_PORT}` | `.env` 的 `EDGE_SERVER_IP` |
 
 ### 附录 B：Linux 裸机 venv + systemd（可选）
 
 不使用 Docker 的 Linux GPU 工作站可以这样部署：
 
 ```bash
+# 0) 安装前配置拓扑（EDGE_SERVER_IP/CENTER_SERVER_IP，必填）
+sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog/rush-mog.env
+sudoedit /etc/rush-mog/rush-mog.env
+
 # 1) 安装到固定目录
 sudo mkdir -p /opt/rush-mog-center /var/lib/rush-mog-center
 sudo rsync -a --exclude '.venv' --exclude '__pycache__' \
@@ -1030,7 +1063,7 @@ journalctl -u rush-mog-center -f
 ```bash
 curl -s http://127.0.0.1:8000/v1/health | python3 -m json.tool
 curl -s http://127.0.0.1:8000/v1/handshake | python3 -m json.tool
-curl -s http://192.168.3.26/api/center | python3 -m json.tool
+curl -s http://${EDGE_SERVER_IP}/api/center | python3 -m json.tool
 ```
 
 ### 附录 C：握手报文
@@ -1045,7 +1078,7 @@ Center → Edge：`POST http://<edge>/api/center/handshake`，
   "version": "0.2.0",
   "status": "ok",
   "summary": "ready=True backend=smolvla device=cuda",
-  "ip": "192.168.3.25",
+  "ip": "${CENTER_SERVER_IP}",
   "port": 8000,
   "scheme": "http",
   "health_port": 8000,
@@ -1067,11 +1100,11 @@ Edge 响应：
 {
   "ok": true,
   "module": "center",
-  "ip": "192.168.3.25",
+  "ip": "${CENTER_SERVER_IP}",
   "port": 8000,
-  "health_url": "http://192.168.3.25:8000/v1/health",
-  "params_url": "http://192.168.3.25:8000/v1/params",
-  "infer_url": "http://192.168.3.25:8000/v1/infer",
+  "health_url": "http://${CENTER_SERVER_IP}:8000/v1/health",
+  "params_url": "http://${CENTER_SERVER_IP}:8000/v1/params",
+  "infer_url": "http://${CENTER_SERVER_IP}:8000/v1/infer",
   "message": "CENTER 握手成功，地址已记录"
 }
 ```

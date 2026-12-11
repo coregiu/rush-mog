@@ -1,14 +1,20 @@
 ﻿# Rush-MOG Center Server —— Windows 一次性安装/更新
 #
+# 安装前先分配 IP 并配置环境变量文件（默认 C:\ProgramData\rush-mog\rush-mog.env）：
+#   copy ..\..\tools\rush-mog.env.example C:\ProgramData\rush-mog\rush-mog.env
+#   编辑 EDGE_SERVER_IP / CENTER_SERVER_IP / 端口
+#
 # 需要管理员 PowerShell（防火墙 + 开机任务）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install_windows.ps1
 #
 # 参数：
+#   -EnvFile         环境变量文件（默认 C:\ProgramData\rush-mog\rush-mog.env）
 #   -SkipVenv        跳过 venv/基础依赖安装
-#   -SkipFirewall    不创建 8000 端口防火墙规则
+#   -SkipFirewall    不创建 Center 端口防火墙规则
 #   -SkipTask        不注册开机任务
 #   -NoStart         注册后不立即启动
 param(
+    [string]$EnvFile = "C:\ProgramData\rush-mog\rush-mog.env",
     [switch]$SkipVenv,
     [switch]$SkipFirewall,
     [switch]$SkipTask,
@@ -16,11 +22,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$EnvFile = [System.IO.Path]::GetFullPath($EnvFile)
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$RepoRoot = (Resolve-Path (Join-Path $Root "..\..")).Path
 $venv = Join-Path $Root ".venv"
 $vpy = Join-Path $venv "Scripts\python.exe"
 $taskName = "rush-mog-center"
-$ruleName = "Rush-MOG Center Server (8000)"
 $dataDir = "C:\ProgramData\rush-mog-center"
 
 function Assert-Admin {
@@ -32,8 +39,66 @@ function Assert-Admin {
     }
 }
 
+# 读取 KEY=VALUE 环境变量文件；已存在的进程环境变量优先。
+function Import-RushMogEnv {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    Get-Content -LiteralPath $Path -Encoding UTF8 | ForEach-Object {
+        $line = $_.Trim()
+        if (-not $line -or $line.StartsWith("#")) { return }
+        if ($line.StartsWith("export ")) { $line = $line.Substring(7).Trim() }
+        $index = $line.IndexOf("=")
+        if ($index -lt 1) { return }
+        $name = $line.Substring(0, $index).Trim()
+        $value = $line.Substring($index + 1).Trim()
+        if ($value.Length -ge 2 -and
+            (($value.StartsWith('"') -and $value.EndsWith('"')) -or
+             ($value.StartsWith("'") -and $value.EndsWith("'")))) {
+            $value = $value.Substring(1, $value.Length - 2)
+        }
+        if ($name -and -not (Test-Path "Env:$name")) {
+            Set-Item -Path "Env:$name" -Value $value
+        }
+    }
+}
+
+function Get-RushMogSubnet {
+    if ($env:RUSH_MOG_SUBNET) { return $env:RUSH_MOG_SUBNET }
+    $parts = $env:EDGE_SERVER_IP.Split(".")
+    if ($parts.Count -eq 4) {
+        return "$($parts[0]).$($parts[1]).$($parts[2]).0/24"
+    }
+    return $env:EDGE_SERVER_IP
+}
+
 Assert-Admin
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+
+# ---- 1) 安装前必须先有拓扑环境变量 ----
+if (-not (Test-Path $EnvFile)) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $EnvFile) | Out-Null
+    $example = Join-Path $RepoRoot "software\tools\rush-mog.env.example"
+    if (Test-Path $example) {
+        Copy-Item $example $EnvFile
+    }
+    throw "缺少环境变量文件: $EnvFile（已生成模板）。请先填写 EDGE_SERVER_IP / CENTER_SERVER_IP，再重新运行安装。"
+}
+Import-RushMogEnv -Path $EnvFile
+if (-not $env:EDGE_SERVER_IP) {
+    throw "环境变量 EDGE_SERVER_IP 未配置（$EnvFile）；Edge Server IP 必须在安装前分配"
+}
+if (-not $env:CENTER_SERVER_IP) {
+    throw "环境变量 CENTER_SERVER_IP 未配置（$EnvFile）；Center Server IP 必须在安装前分配"
+}
+# 开机任务由 SYSTEM 运行，把 env 文件路径固化为机器级变量，start_center.ps1 会读取。
+[Environment]::SetEnvironmentVariable("RUSH_MOG_ENV_FILE", $EnvFile, "Machine")
+$env:RUSH_MOG_ENV_FILE = $EnvFile
+
+$edgePort = if ($env:EDGE_SERVER_HTTP_PORT) { $env:EDGE_SERVER_HTTP_PORT } else { "80" }
+$centerPort = if ($env:CENTER_SERVER_PORT) { [int]$env:CENTER_SERVER_PORT } else { 8000 }
+$allowSubnet = Get-RushMogSubnet
+$ruleName = "Rush-MOG Center Server ($centerPort)"
+
+Write-Output "== 拓扑: Edge=$($env:EDGE_SERVER_IP):$edgePort, Center=$($env:CENTER_SERVER_IP):$centerPort, 子网=$allowSubnet"
 
 if (-not $SkipVenv) {
     if (-not (Test-Path $vpy)) {
@@ -50,12 +115,12 @@ if (-not $SkipVenv) {
 }
 
 if (-not $SkipFirewall) {
-    Write-Output "== 防火墙: 允许 192.168.3.0/24 -> TCP 8000"
+    Write-Output "== 防火墙: 允许 $allowSubnet -> TCP $centerPort"
     Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue |
         Remove-NetFirewallRule -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName $ruleName `
-        -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8000 `
-        -RemoteAddress 192.168.3.0/24 -Profile Any | Out-Null
+        -Direction Inbound -Action Allow -Protocol TCP -LocalPort $centerPort `
+        -RemoteAddress $allowSubnet -Profile Any | Out-Null
 }
 
 if (-not $SkipTask) {
@@ -76,6 +141,7 @@ if (-not $SkipTask) {
 }
 
 Write-Output "== 完成"
+Write-Output "环境:  $EnvFile"
 Write-Output "状态:  Get-ScheduledTask -TaskName $taskName | Select TaskName,State"
 Write-Output "日志:  Get-Content $dataDir\stderr.log -Tail 50"
 Write-Output "停止:  powershell -File deploy\windows\stop_center.ps1"

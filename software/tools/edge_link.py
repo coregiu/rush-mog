@@ -37,10 +37,86 @@ except Exception:  # pragma: no cover - 运行环境通常有 PyYAML
 LOGGER = logging.getLogger("rush-mog.edge-link")
 
 DEFAULT_SSID = "RUSH-MOG"
-DEFAULT_EDGE_URL = "http://192.168.3.26"
 DEFAULT_INTERVAL = 5.0
 MAX_SUMMARY = 240
 MAX_PARAMS_JSON = 2048
+
+ENV_FILE_VAR = "RUSH_MOG_ENV_FILE"
+LINUX_ENV_FILE = "/etc/rush-mog/rush-mog.env"
+WINDOWS_ENV_FILE = r"C:\ProgramData\rush-mog\rush-mog.env"
+
+
+def env_file_path() -> Path:
+    explicit = os.environ.get(ENV_FILE_VAR, "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    if os.name == "nt":
+        return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "rush-mog" / "rush-mog.env"
+    return Path(LINUX_ENV_FILE)
+
+
+def load_env_file() -> None:
+    """加载系统级 rush-mog.env（已存在的进程环境优先）。"""
+
+    path = env_file_path()
+    if not path.is_file():
+        return
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError:
+        # systemd 已以 root 读取并注入环境时，普通用户进程无需再读文件。
+        return
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+def edge_base_url() -> str:
+    """Edge 基地址：EDGE_SERVER_URL 优先，否则 EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT。"""
+
+    explicit = os.environ.get("EDGE_SERVER_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    host = os.environ.get("EDGE_SERVER_IP", "").strip()
+    if not host:
+        return ""
+    try:
+        port = int(os.environ.get("EDGE_SERVER_HTTP_PORT", "80"))
+    except ValueError:
+        port = 80
+    return f"http://{host}:{port}"
+
+
+def center_service_url(path: str) -> str:
+    """Center 本机健康/参数接口（loopback，端口来自 CENTER_SERVER_PORT）。"""
+
+    try:
+        port = int(os.environ.get("CENTER_SERVER_PORT", "8000"))
+    except ValueError:
+        port = 8000
+    return f"http://127.0.0.1:{port}{path}"
+
+
+def ros_service_url(path: str) -> str:
+    """ROS 健康网关（legacy，loopback，端口来自 EDGE_SERVER_HEALTH_PORT）。"""
+
+    try:
+        port = int(os.environ.get("EDGE_SERVER_HEALTH_PORT", "8090"))
+    except ValueError:
+        port = 8090
+    return f"http://127.0.0.1:{port}{path}"
 
 # 每个模块上报的精简参数（完整参数由 dashboard 打开抽屉时通过 Edge Server 代理获取）
 ROS_PARAM_KEYS = {
@@ -196,8 +272,15 @@ def compact_params(module: str, params_payload: Optional[Dict[str, Any]], health
 def build_report(config: Dict[str, Any]) -> Dict[str, str]:
     module = str(config.get("module") or "center").strip().lower()
     name = str(config.get("name") or module)
-    health_url = str(config.get("health_url") or "")
-    params_url = str(config.get("params_url") or "")
+    # 地址留空=按本机端口拼 loopback 接口（Center:8000 / ROS:8090）。
+    if module == "ros":
+        health_default = ros_service_url("/ros/health")
+        params_default = ros_service_url("/ros/params")
+    else:
+        health_default = center_service_url("/v1/health")
+        params_default = center_service_url("/v1/params")
+    health_url = str(config.get("health_url") or "") or health_default
+    params_url = str(config.get("params_url") or "") or params_default
     if not health_url:
         raise ValueError("config.health_url 不能为空")
 
@@ -226,8 +309,13 @@ def build_report(config: Dict[str, Any]) -> Dict[str, str]:
 
     summary = summary[:MAX_SUMMARY]
     params = compact_params(module, params_payload, health) if health else {}
-    health_port = int(config.get("public_health_port", 8090))
-    params_port = int(config.get("public_params_port", health_port))
+    default_port = (
+        int(os.environ.get("EDGE_SERVER_HEALTH_PORT", "8090") or 8090)
+        if module == "ros"
+        else int(os.environ.get("CENTER_SERVER_PORT", "8000") or 8000)
+    )
+    health_port = int(config.get("public_health_port") or 0) or default_port
+    params_port = int(config.get("public_params_port") or 0) or health_port
     health_path = str(config.get("public_health_path", "/ros/health"))
     params_path = str(config.get("public_params_path", "/ros/params"))
 
@@ -295,10 +383,19 @@ def run(config: Dict[str, Any], *, once: bool = False, dry_run: bool = False) ->
         return 0
     ssid = str(config.get("ssid") or DEFAULT_SSID)
     password = str(config.get("password") or os.environ.get("RUSH_MOG_WIFI_PASSWORD") or "")
-    edge_url = str(config.get("edge_url") or DEFAULT_EDGE_URL)
+    edge_url = str(config.get("edge_url") or "").strip() or edge_base_url()
+    if not edge_url:
+        LOGGER.error(
+            "未配置 Edge Server 地址：请设置 EDGE_SERVER_IP（推荐）"
+            "或在配置文件中填写 edge_url"
+        )
+        return 2
     interval = max(1.0, float(config.get("interval_sec", DEFAULT_INTERVAL)))
     connect_wifi = bool(config.get("connect_wifi", True))
-    edge_host = urllib.parse.urlsplit(edge_url).hostname or "192.168.3.26"
+    edge_host = urllib.parse.urlsplit(edge_url).hostname or ""
+    if not edge_host:
+        LOGGER.error("Edge Server 地址不合法: %s", edge_url)
+        return 2
 
     backoff = 1.0
     while True:
@@ -341,11 +438,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--once", action="store_true", help="只上报一次后退出")
     parser.add_argument("--dry-run", action="store_true", help="不发送，只打印上报内容")
     parser.add_argument("--no-wifi", action="store_true", help="不主动连接 Wi-Fi")
-    parser.add_argument("--edge-url", default="", help="覆盖 Edge Server 地址（默认 http://192.168.3.26）")
+    parser.add_argument(
+        "--edge-url",
+        default="",
+        help="覆盖 Edge Server 地址（默认由 EDGE_SERVER_IP/EDGE_SERVER_HTTP_PORT 拼装）",
+    )
     parser.add_argument("--verbose", action="store_true", help="DEBUG 日志")
     args = parser.parse_args(argv)
 
     configure_logging(args.verbose)
+    load_env_file()
     try:
         config = load_config(args.config)
     except Exception as exc:  # noqa: BLE001

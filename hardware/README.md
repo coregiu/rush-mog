@@ -346,7 +346,7 @@ imu:
 - ICM-45686 无磁力计，不需要硬铁/软铁校准；航向由陀螺积分 + EKF/AMCL 提供；
 - 如未来外接磁力计，再启用 `imu.has_magnetometer` 并单独校准。
 
-> ICM-45686 是 6 轴 IMU，寄存器与 ICM-20948 不兼容；本仓库驱动为
+> ICM-45686 是 6 轴 IMU
 > `drivers/icm45686.py`，WHO_AM_I=0xE9（寄存器 0x72），加速度在 0x00、陀螺在 0x06、温度在 0x0C。
 
 ### 3.6 悬崖/防跌落传感器
@@ -428,6 +428,7 @@ $B,<seq>,<uptime>,<fl>,<fr>,<rl>,<rr>,<dist>,<cliff_mask>\n
 
 (2)树莓派供电
 树莓派供电使用LM2596单独一路供电。（需要配加散热模块）
+
 <img src="modules/LM2596.jpg" width="500" alt="电源模块">
 
 ### 3.10 蓝牙音箱/麦克风一体

@@ -25,6 +25,7 @@ from .config import ConfigError, default_config_path, load_config, validate_conf
 from .errors import ApiError
 from .handshake import HandshakeAnnouncer
 from .http_api import HttpApi
+from .network_env import load_env_file
 from .service import InferenceService
 
 LOGGER = logging.getLogger("center_server.server")
@@ -246,7 +247,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--edge-url",
         default=None,
-        help="Edge Server 地址，例如 http://192.168.3.26（覆盖 handshake.edge_url）",
+        help="Edge Server 地址（覆盖 handshake.edge_url；默认由 EDGE_SERVER_IP/EDGE_SERVER_HTTP_PORT 拼装）",
     )
     parser.add_argument(
         "--no-handshake",
@@ -278,6 +279,11 @@ def _configure_logging(level: str) -> None:
 def _resolve_config_path(explicit: str | None) -> str | None:
     if explicit:
         return explicit
+    # 允许把 CENTER_SERVER_CONFIG 写进系统级 env 文件。
+    try:
+        load_env_file()
+    except OSError:
+        pass
     env_path = os.environ.get("CENTER_SERVER_CONFIG")
     if env_path:
         return env_path
