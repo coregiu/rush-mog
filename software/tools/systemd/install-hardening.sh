@@ -47,6 +47,27 @@ if [ "$ROLLBACK" -eq 1 ]; then
     exit 0
 fi
 
+# 安装前先确认拓扑环境变量已配置：IP 只在 /etc/rush-mog/rush-mog.env 里分配。
+ENV_FILE=/etc/rush-mog/rush-mog.env
+if [ ! -f "$ENV_FILE" ]; then
+    cat >&2 <<EOF
+== 缺少环境变量文件: $ENV_FILE ==
+请先分配现场 IP 并写入环境变量，再安装：
+  sudo install -D -m 600 "$SRC_DIR/../rush-mog.env.example" "$ENV_FILE"
+  sudoedit "$ENV_FILE"   # 至少填写 EDGE_SERVER_IP / CENTER_SERVER_IP
+EOF
+    exit 1
+fi
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+if [ -z "${EDGE_SERVER_IP:-}" ] || [ -z "${CENTER_SERVER_IP:-}" ]; then
+    echo "== $ENV_FILE 缺少 EDGE_SERVER_IP 或 CENTER_SERVER_IP，拒绝安装 ==" >&2
+    exit 1
+fi
+echo "== 拓扑: Edge=${EDGE_SERVER_IP}:${EDGE_SERVER_HTTP_PORT:-80}, Center=${CENTER_SERVER_IP}:${CENTER_SERVER_PORT:-8000} =="
+
 echo "== 1/4 运行目录 =="
 install -d -o "$RUN_USER" -g "$RUN_USER" -m 755 \
     /var/lib/edge_server /var/lib/edge_server/ros /var/lib/edge_server/audio \

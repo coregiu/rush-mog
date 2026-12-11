@@ -13,13 +13,15 @@
 #     /etc/systemd/system/edge_server.service
 #
 # 前置条件（详见 docs/DEPLOY.md §2）：
+#   - /etc/rush-mog/rush-mog.env 已配置 EDGE_SERVER_IP/CENTER_SERVER_IP
+#     （安装前分配；模板 software/tools/rush-mog.env.example）；
 #   - /opt/edge_server/install/setup.bash 已由 colcon build 生成；
 #   - /opt/edge_server/config/deploy.yaml 存在（EDGE_SERVER_CONFIG）；
 #   - /var/lib/edge_server/{ros,audio} 与 /var/log/edge_server/ros 属于运行用户；
 #   - 该用户已 `loginctl enable-linger`，否则 /run/user/1000 在未登录时不存在。
 
 [Unit]
-Description=Rush-MoG Edge Server (web :80, MJPEG :8080, ROS health :8090)
+Description=Rush-MoG Edge Server (web, MJPEG, ROS health)
 Documentation=file:///opt/edge_server/src/edge_server/docs/DEPLOY.md
 # 2026-12-06 改动：不再等 network-online.target。
 # 原因：systemd-networkd-wait-online 要等 wlan0 连上，而 wpa_supplicant 排在
@@ -36,6 +38,9 @@ StartLimitIntervalSec=0
 Type=simple
 User=ubuntu
 WorkingDirectory=/opt/edge_server
+# 现场拓扑（EDGE_SERVER_IP/CENTER_SERVER_IP/端口）统一由该文件提供；
+# 安装前必须先配置，模板见 software/tools/rush-mog.env.example。
+EnvironmentFile=-/etc/rush-mog/rush-mog.env
 # 运行配置与运行目录：部署期唯一真相来源
 Environment=EDGE_SERVER_CONFIG=/opt/edge_server/config/deploy.yaml
 Environment=ROS_HOME=/var/lib/edge_server/ros
@@ -53,6 +58,9 @@ TimeoutStopSec=10
 # always：正常退出（收到 SIGINT/被 watchdog 判死）也拉起
 Restart=always
 RestartSec=5
+# 安装前必须分配好 IP；缺失时直接失败，避免用自动探测地址上线。
+ExecStartPre=/bin/bash -c 'test -n "$$EDGE_SERVER_IP" || { echo "EDGE_SERVER_IP 未配置：/etc/rush-mog/rush-mog.env"; exit 1; }'
+ExecStartPre=/bin/bash -c 'test -n "$$CENTER_SERVER_IP" || { echo "CENTER_SERVER_IP 未配置：/etc/rush-mog/rush-mog.env"; exit 1; }'
 # 服务里写死 bash -lc：登录 shell 是 zsh 时 setup.bash 会算错前缀（DEPLOY.md §7.1）
 ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /opt/edge_server/install/setup.bash && exec ros2 launch edge_server edge_server_deploy.launch.py'
 

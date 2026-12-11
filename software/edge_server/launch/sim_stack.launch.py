@@ -29,6 +29,7 @@ from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
     IncludeLaunchDescription,
+    SetEnvironmentVariable,
 )
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -45,6 +46,25 @@ def generate_launch_description() -> LaunchDescription:
     start_perception = LaunchConfiguration("start_perception")
 
     params = [{"config_file": config_file}]
+
+    # 仿真固定用 8081/8082/8091，避免与真车 systemd（80/8080/8090）冲突。
+    # 显式写进环境变量，保证机器上即使有生产 /etc/rush-mog/rush-mog.env，
+    # 仿真也不会被 EDGE_SERVER_* 的生产端口覆盖。
+    sim_env = [
+        SetEnvironmentVariable("EDGE_SERVER_HTTP_PORT", "8081"),
+        SetEnvironmentVariable("EDGE_SERVER_STREAM_PORT", "8082"),
+        SetEnvironmentVariable("EDGE_SERVER_HEALTH_PORT", "8091"),
+        SetEnvironmentVariable(
+            "EDGE_SERVER_DISCOVERY_URL", "http://127.0.0.1:8081/api/center"
+        ),
+        SetEnvironmentVariable(
+            "EDGE_SERVER_HEALTH_URL", "http://127.0.0.1:8091/ros/health"
+        ),
+        SetEnvironmentVariable(
+            "EDGE_SERVER_PARAMS_URL", "http://127.0.0.1:8091/ros/params"
+        ),
+        SetEnvironmentVariable("RUSH_MOG_PROFILE", "sim"),
+    ]
 
     body_sim = ExecuteProcess(
         cmd=[
@@ -134,6 +154,7 @@ def generate_launch_description() -> LaunchDescription:
                     "启动 target_detector_node；验证真实检测器时把 sim.publish_targets 设为 false"
                 ),
             ),
+            *sim_env,
             body_sim,
             sim_sensors,
             edge,

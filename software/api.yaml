@@ -6,10 +6,16 @@ info:
   description: |
     Rush-MOG 各模块接口归档，按模块分组：
 
+    > **地址占位符**：运行时的 Edge/Center 地址来自部署前配置的环境变量文件
+    > （Linux `/etc/rush-mog/rush-mog.env`，Windows
+    > `C:\ProgramData\rush-mog\rush-mog.env`）。本文中的
+    > `${EDGE_SERVER_IP}`、`${CENTER_SERVER_IP}`、`${ESP32_HOST}` 分别指该文件里的
+    > 固定 IP；不要在产品代码里写死。
+
     | 模块 | 传输 | 入口 | 说明 |
     | --- | --- | --- | --- |
-    | **Edge Server** | HTTP | `http://192.168.3.26`（80） | 树莓派 Edge Server：网页手柄、数字孪生、模块上报/代理、静态资源、MJPEG 图传、STM32 串口桥；内置 ROS 健康网关（`:8090`） |
-    | **Center Server** | HTTP | `http://127.0.0.1:8000` | SmolVLA 多模态推理、健康检查、模型/参数信息 |
+    | **Edge Server** | HTTP | `http://${EDGE_SERVER_IP}`（80） | 树莓派 Edge Server：网页手柄、数字孪生、模块上报/代理、静态资源、MJPEG 图传、STM32 串口桥；内置 ROS 健康网关（`:8090`） |
+    | **Center Server** | HTTP | `http://${CENTER_SERVER_IP}:8000` | SmolVLA 多模态推理、健康检查、模型/参数信息 |
     | **Body Control** | UART | STM32 USART3，115200 8N1 | 树莓派 Edge Server → STM32 的 ASCII 运动/音频命令，无 ACK |
 
     > **ROS 说明**：`software/edge_server` 的 ROS 2 话题/服务/Action 不是 HTTP，
@@ -35,7 +41,7 @@ info:
     url: https://www.apache.org/licenses/LICENSE-2.0.html
 
 servers:
-  - url: "http://192.168.3.26"
+  - url: "http://${EDGE_SERVER_IP}"
     description: Pi Edge Server（树莓派 AP，HTTP 80）
 
 # Edge/UART/健康检查默认匿名；Center 受保护端点在各 operation 上覆盖为可选鉴权
@@ -45,7 +51,7 @@ tags:
   - name: Edge Server
     description: |
       树莓派 4B/5 车载上位机（Edge Server 与 ROS 2 同机）。手机/PC 连接
-      `RUSH-MOG` Wi-Fi（树莓派 hostapd）后访问 `http://192.168.3.26`。
+      `RUSH-MOG` Wi-Fi（树莓派 hostapd）后访问 `http://${EDGE_SERVER_IP}`。
       80 端口负责网页/静态文件/控制/状态/模块监控 API，8080 端口负责
       ROS 相机 MJPEG 图传；控制命令通过 Pi UART 直接发给 STM32。
 
@@ -100,7 +106,7 @@ x-modules:
   - id: edge_server
     name: Edge Server
     transport: http
-    base_url: "http://192.168.3.26"
+    base_url: "http://${EDGE_SERVER_IP}"
     ports:
       http: 80
       mjpeg: 8080
@@ -119,7 +125,7 @@ x-modules:
   - id: center_server
     name: Center Server
     transport: http
-    base_url: "http://127.0.0.1:8000"
+    base_url: "http://${CENTER_SERVER_IP}:8000"
     source:
       - "center_server/center_server/http_api.py"
       - "center_server/center_server/service.py"
@@ -135,8 +141,8 @@ x-modules:
 x-edge-network:
   mode: AP
   ssid: "RUSH-MOG"
-  ip: "192.168.3.26"
-  gateway: "192.168.3.26"
+  ip: "${EDGE_SERVER_IP}"
+  gateway: "${EDGE_SERVER_IP}"
   subnet: "255.255.255.0"
   channel: 6
   max_clients: 4
@@ -144,7 +150,7 @@ x-edge-network:
     http: 80
     mjpeg: 8080
     ros_health: 8090
-  note: "树莓派 hostapd 提供该 AP（或接入现有局域网）；手机连上后打开 http://192.168.3.26 进入 PS2 手柄页面。"
+  note: "树莓派 hostapd 提供该 AP（或接入现有局域网）；手机连上后打开 http://${EDGE_SERVER_IP} 进入 PS2 手柄页面。"
 
 x-edge-http:
   implementation: "edge_server/edge_server/edge_web.py（stdlib ThreadingHTTPServer）"
@@ -684,7 +690,7 @@ paths:
         页面实际使用 `http://<host>:8080/stream`。
       operationId: edgeMjpegStream
       servers:
-        - url: "http://192.168.3.26:8080"
+        - url: "http://${EDGE_SERVER_IP}:8080"
           description: Edge Server MJPEG 端口
       responses:
         '200':
@@ -713,7 +719,7 @@ paths:
             Location:
               schema:
                 type: string
-              example: "http://192.168.3.26:8080/stream"
+              example: "http://${EDGE_SERVER_IP}:8080/stream"
           content:
             text/plain:
               schema:
@@ -957,7 +963,7 @@ paths:
                 mic_recording: false
                 power_status: ok
                 power_ok: true
-                ip: "192.168.3.26"
+                ip: "${EDGE_SERVER_IP}"
                 hostname: "rush-mog"
 
   /api/modules:
@@ -3036,10 +3042,10 @@ components:
           enum: [http, https]
         base_url:
           type: string
-          example: "http://192.168.3.25:8000"
+          example: "http://${CENTER_SERVER_IP}:8000"
         infer_url:
           type: string
-          example: "http://192.168.3.25:8000/v1/infer"
+          example: "http://${CENTER_SERVER_IP}:8000/v1/infer"
         health_url:
           type: string
         params_url:
@@ -3078,7 +3084,7 @@ components:
           type: string
         ip:
           type: string
-          example: "192.168.4.2"
+          example: "${EDGE_SERVER_IP}"
         status:
           type: string
           enum: [ok, starting, degraded, error, unknown, offline, disabled]
@@ -3544,7 +3550,7 @@ components:
           description: 是否启用且配置了 edge_url
         target:
           type: string
-          example: "http://192.168.3.26/api/center/handshake"
+          example: "http://${EDGE_SERVER_IP}/api/center/handshake"
         path:
           type: string
         host:

@@ -47,6 +47,7 @@ from edge_server.core.health_monitor import (
 from edge_server.http_health import HealthHttpServer
 from edge_server.utils.clock import create_steady_clock
 from edge_server.utils.config import load_config
+from edge_server.utils.network_env import env_int, env_str
 from custom_msgs.msg import AudioData, DeviceHealth, HealthStatus, SafetyState
 from custom_msgs.srv import HealthCheck
 
@@ -561,11 +562,15 @@ class HealthMonitorNode(Node):
     def _configured_http_info(self) -> Dict[str, Any]:
         http_cfg = dict(self.health_cfg.get("http") or {})
         enabled = bool(http_cfg.get("enabled", True))
+        host = str(http_cfg.get("host") or env_str(
+            "EDGE_SERVER_HEALTH_BIND_HOST", "127.0.0.1"
+        ))
+        port = int(http_cfg.get("port") or env_int("EDGE_SERVER_HEALTH_PORT", 8090))
         return {
             "enabled": enabled,
-            "host": str(http_cfg.get("host", "127.0.0.1")),
-            "port": int(http_cfg.get("port", 8090)),
-            "configured_port": int(http_cfg.get("port", 8090)),
+            "host": host,
+            "port": port,
+            "configured_port": port,
             "bound": False,
             "error": "",
             "auth": bool(http_cfg.get("api_key")),
@@ -938,8 +943,10 @@ class HealthMonitorNode(Node):
         if not bool(http_cfg.get("enabled", True)):
             self._http_info = self._configured_http_info()
             return
-        host = str(http_cfg.get("host", "127.0.0.1"))
-        port = int(http_cfg.get("port", 8090))
+        host = str(http_cfg.get("host") or env_str(
+            "EDGE_SERVER_HEALTH_BIND_HOST", "127.0.0.1"
+        ))
+        port = int(http_cfg.get("port") or env_int("EDGE_SERVER_HEALTH_PORT", 8090))
         self._http = HealthHttpServer(
             host,
             port,

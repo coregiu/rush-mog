@@ -747,7 +747,7 @@ edge_server:
 | C | 仅 Pi + STM32 | edge_server 远程 | 降级演示；Web/底盘仍在 Pi 本地闭环 |
 
 代码对 A/B/C 相同；区别只是节点放在哪台机器、DDS 网络怎么配。网络方面，
-Pi 可用 hostapd/dnsmasq 提供 `RUSH-MOG` AP（`192.168.3.26`），也可接入现有局域网；
+Pi 可用 hostapd/dnsmasq 提供 `RUSH-MOG` AP（`${EDGE_SERVER_IP}`），也可接入现有局域网；
 手机/PC 直接访问 Pi 的 80 端口。
 
 ### 2.10 Edge Server 与 ROS 的边界
@@ -2190,18 +2190,18 @@ ros2 launch edge_server robot_bringup.launch.py
 
 ```bash
 # 找拖鞋
-curl -X POST -d '帮我找一下拖鞋' http://192.168.6.36/api/voice
+curl -X POST -d '帮我找一下拖鞋' http://${EDGE_SERVER_IP}/api/voice
 
 # 跟随
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"text":"跟着我","source":"text"}' \
-  http://192.168.6.36/api/scenario/execute
+  http://${EDGE_SERVER_IP}/api/scenario/execute
 
 # 看场景状态
-curl http://192.168.6.36/api/scenario
+curl http://${EDGE_SERVER_IP}/api/scenario
 
 # 停止跟随
-curl -X POST -d '别跟了' http://192.168.6.36/api/voice
+curl -X POST -d '别跟了' http://${EDGE_SERVER_IP}/api/voice
 ```
 
 无硬件联调（假 Action server，覆盖找物/跟随/急停/取物降级/mission）：

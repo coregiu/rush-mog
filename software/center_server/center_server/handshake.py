@@ -87,16 +87,17 @@ def detect_public_host(edge_url: str, fallback: str = "") -> str:
     if fallback:
         return str(fallback).strip()
     parsed = urllib.parse.urlsplit(edge_url or "")
-    host = parsed.hostname or "192.168.3.26"
+    host = parsed.hostname or ""
     port = parsed.port or 80
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect((host, port))
-            local = sock.getsockname()[0]
-            if local and not local.startswith("127."):
-                return str(local)
-    except OSError:
-        pass
+    if host:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect((host, port))
+                local = sock.getsockname()[0]
+                if local and not local.startswith("127."):
+                    return str(local)
+        except OSError:
+            pass
     try:
         resolved = socket.gethostbyname(socket.gethostname())
         if resolved:
@@ -221,7 +222,10 @@ class HandshakeAnnouncer:
 
     def start(self) -> bool:
         if not self._enabled:
-            LOGGER.info("Edge 握手未启用（handshake.enabled/edge_url 为空）")
+            LOGGER.warning(
+                "Edge 握手未启用：handshake.enabled=false 或 edge_url 为空；"
+                "请配置 EDGE_SERVER_IP（推荐）或 CENTER_SERVER_EDGE_URL"
+            )
             return False
         if self._thread is not None:
             return True

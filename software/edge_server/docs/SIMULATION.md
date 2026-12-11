@@ -90,6 +90,11 @@ ros2 launch edge_server sim_stack.launch.py
 仿真端口与真车 systemd 的 80/8080/8090 分离；**不要同时启动真车实例**，
 否则 DDS 节点名/话题会冲突（尤其 `edge_server_node`）。
 
+`sim_stack.launch.py` 会在启动子进程前显式设置 `EDGE_SERVER_HTTP_PORT=8081`、
+`EDGE_SERVER_STREAM_PORT=8082`、`EDGE_SERVER_HEALTH_PORT=8091` 及本机发现/健康 URL，
+因此即使机器上存在生产 `/etc/rush-mog/rush-mog.env`，仿真也不会被生产端口覆盖。
+现场 IP 仍由该 env 文件提供（`EDGE_SERVER_IP` 用于 dashboard 展示；仿真监听 `0.0.0.0`）。
+
 常用开关：
 
 ```bash

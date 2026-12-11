@@ -27,6 +27,8 @@ from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 
+from ..utils.network_env import center_base_url
+
 try:  # ROS Humble 环境默认有 python3-opencv；缺失时退回 Pillow
     import cv2
 except ImportError:  # pragma: no cover - 兜底分支
@@ -184,15 +186,19 @@ class CenterClient:
 
     def __init__(
         self,
-        base_url: str = "http://127.0.0.1:8000",
+        base_url: str = "",
         *,
         api_key: str = "",
         timeout_sec: float = 1.5,
         color_order: str = "bgr",
     ) -> None:
-        self.base_url = str(base_url or "").strip().rstrip("/")
+        # 未显式传地址时使用部署前配置的 CENTER_SERVER_IP/CENTER_SERVER_PORT。
+        resolved = str(base_url or "").strip() or center_base_url()
+        self.base_url = resolved.rstrip("/")
         if not self.base_url:
-            raise CenterClientError("Center Server 地址为空")
+            raise CenterClientError(
+                "Center Server 地址为空（请配置 CENTER_SERVER_IP/CENTER_SERVER_PORT）"
+            )
         self.api_key = str(api_key or "")
         self.timeout_sec = max(0.1, float(timeout_sec))
         self.color_order = str(color_order or "bgr").lower()

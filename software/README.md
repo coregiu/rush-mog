@@ -87,6 +87,33 @@ RUSH-MOG 的软件分为五层，实时控制、机载自主、中心推理和�
 | VLA 推理 | HTTP `:8000` | Edge/ROS → Center | `/v1/infer`、`/v1/health`、握手 |
 | Center 发现 | HTTP `:80` | Center/VLA 节点 → Edge | `/api/center/handshake`、`/api/center` |
 
+### 2.2 网络拓扑环境变量（安装前配置）
+
+**所有现场 IP 只在环境变量里配置，代码/YAML 不再写死。** 安装前在每台机器上创建：
+
+- Linux：`/etc/rush-mog/rush-mog.env`（systemd `EnvironmentFile`）
+- Windows：`C:\ProgramData\rush-mog\rush-mog.env`（安装/启动脚本读取）
+- 模板：[`tools/rush-mog.env.example`](tools/rush-mog.env.example)
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `EDGE_SERVER_IP` | 是 | Edge Server 固定 IP；**安装前分配**，Center 握手和机载发现都用它 |
+| `EDGE_SERVER_HTTP_PORT` | 否 | Edge 网页/API 端口（默认 80） |
+| `EDGE_SERVER_STREAM_PORT` | 否 | MJPEG 端口（默认 8080） |
+| `EDGE_SERVER_HEALTH_PORT` | 否 | ROS 健康网关端口（默认 8090） |
+| `CENTER_SERVER_IP` | 是 | Center Server 固定 IP；握手时上报给 Edge |
+| `CENTER_SERVER_PORT` | 否 | Center HTTP 端口（默认 8000） |
+| `RUSH_MOG_SUBNET` | 否 | 防火墙放行网段；默认由 `EDGE_SERVER_IP` 推导 `/24` |
+
+加载顺序：`center_server` / `edge_server` / `tools/edge_link.py` 启动时自动读取；
+systemd 先用 `EnvironmentFile` 注入；Windows 脚本读取后写入进程环境。
+优先级为 **进程环境 > env 文件 > YAML > 代码默认值**。
+
+```bash
+sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog/rush-mog.env
+sudoedit /etc/rush-mog/rush-mog.env    # EDGE_SERVER_IP / CENTER_SERVER_IP
+```
+
 ---
 
 ## 3. 核心模块与 README
