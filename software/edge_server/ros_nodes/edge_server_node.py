@@ -496,6 +496,8 @@ class EdgeServerNode(Node):
             self,
             static_root=self._web_root,
             sdcard_root=self._sdcard_root,
+            # /model/* 只读下载；空 = share/edge_server/model（30 天缓存）。
+            model_root=str(web_cfg.get("model_root", "") or ""),
             stream_port=int(web_cfg.get("stream_port", 8080)),
         )
         self.http = EdgeHttpServer(

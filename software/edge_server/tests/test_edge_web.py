@@ -400,10 +400,14 @@ def web_server(tmp_path):
     (tmp_path / "dashboard.js").write_text("console.log(1);", encoding="utf-8")
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "app.css").write_text("body{}", encoding="utf-8")
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / "yolov8n.onnx").write_bytes(b"ONNX")
     runtime = FakeRuntime()
     app = EdgeHttpApp(
         runtime,
         static_root=str(tmp_path),
+        model_root=str(model_dir),
         stream_port=18080,
     )
     server = EdgeHttpServer("127.0.0.1", 0, app)
@@ -420,10 +424,19 @@ def test_static_and_status(web_server):
     assert status == 200
     assert body == b"<html>edge</html>"
     assert "text/html" in headers["Content-Type"]
+    # 静态页面（含 HTML）缓存 30 天
+    assert headers["Cache-Control"] == "public, max-age=2592000"
 
     status, headers, body = request(port, "/dashboard.js")
     assert status == 200
-    assert headers["Cache-Control"] == "no-cache"
+    assert headers["Cache-Control"] == "public, max-age=2592000"
+
+    # 模型文件同样长缓存，且按二进制返回
+    status, headers, body = request(port, "/model/yolov8n.onnx")
+    assert status == 200
+    assert body == b"ONNX"
+    assert headers["Cache-Control"] == "public, max-age=2592000"
+    assert headers["Content-Type"] == "application/octet-stream"
 
     status, _, body = request(port, "/sub/app.css")
     assert status == 200
@@ -432,11 +445,13 @@ def test_static_and_status(web_server):
     status, _, body = request(port, "/missing.html")
     assert status == 404
 
-    status, _, body = request(port, "/status")
+    status, headers, body = request(port, "/status")
     payload = json.loads(body)
     assert status == 200
     assert payload["uptime_ms"] == 12345
     assert payload["serial_connected"] is True
+    # 实时状态不能进缓存（dashboard 的轮询数据）
+    assert headers["Cache-Control"] == "no-store"
 
 
 def test_body_and_modules(web_server):
@@ -953,3 +968,14 @@ def test_mjpeg_available_and_unavailable():
             assert b"--frame" in chunk
     finally:
         server.stop()
+
+
+def test_static_paths_cannot_escape_roots(tmp_path):
+    app = EdgeHttpApp(
+        None,
+        static_root=str(tmp_path),
+        model_root=str(tmp_path / "model"),
+    )
+    assert app.static_file("/model/../../etc/passwd") is None
+    assert app.static_file("/../edge_web.py") is None
+    assert app.static_file("/model/") is None

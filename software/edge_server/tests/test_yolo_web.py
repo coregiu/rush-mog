@@ -118,12 +118,13 @@ def yolo_server(tmp_path):
         server.stop()
 
 
-def test_yolo_alias_serves_page_without_cache(yolo_server):
+def test_yolo_alias_serves_page_with_static_cache(yolo_server):
     port, _ = yolo_server
     status, headers, body = request(port, "/yolo")
     assert status == 200
     assert body == b"<html>yolo</html>"
-    assert headers["Cache-Control"] == "no-cache"
+    # 静态页面统一 30 天缓存（实时数据才 no-store）
+    assert headers["Cache-Control"] == "public, max-age=2592000"
     assert "text/html" in headers["Content-Type"]
 
 

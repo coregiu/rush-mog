@@ -461,10 +461,16 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 | `POST /api/center/handshake` | Center Server 启动/心跳握手，记录 IP、端口、`infer_url` |
 | `GET /api/center` | 最近一次 CENTER 握手快照（VLA 节点据此发现推理地址） |
 | `GET /stream`（8080） | ROS 相机的 MJPEG；80 端口返回 302 |
+| `GET /model/{name}` | 模型目录只读下载（如 `yolov8n.onnx`）；30 天缓存 |
 
 完整 OpenAPI 定义见 [`software/api.yaml`](../api.yaml)；实现见
 `edge_server/edge_web.py`、`edge_server/edge_control.py` 和
 `ros_nodes/edge_server_node.py`。
+
+> **缓存策略**：`/`、`/dashboard.html`、`/yolo`、`web/*` 静态资源和 `/model/*`
+> 统一 `Cache-Control: public, max-age=2592000`（30 天）；dashboard 的实时流
+> （MJPEG/SSE）和定时刷新数据（`/api/*`、`/status`）仍是 `no-store`。
+> 改页面/脚本后浏览器要 **Ctrl-F5** 强刷，或改文件名/加 `?v=` 破缓存。
 
 #### 5.5.1 CENTER 握手与 VLA 地址发现
 
