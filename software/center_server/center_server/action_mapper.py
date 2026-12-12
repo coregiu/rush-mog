@@ -29,7 +29,7 @@ _DEFAULTS: dict[str, Any] = {
     "deadband": 0.0,
     "invert": [False, False, False],
     "arm_start": 3,
-    "joint_names": ["j1", "j2", "j3", "j4", "j5"],
+    "joint_names": ["j1", "j2", "j3", "j4", "j5", "gripper"],
     "joint_limits": {},
     "round_digits": 6,
 }
