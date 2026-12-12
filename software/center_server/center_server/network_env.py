@@ -3,8 +3,8 @@
 仓库里的任何运行时代码都**不再写死现场 IP**。部署前先把拓扑写进系统级
 env 文件（或直接导出环境变量），服务启动时统一读取：
 
-- Linux：``/etc/rush-mog/rush-mog.env``（systemd ``EnvironmentFile``）
-- Windows：``C:\\ProgramData\\rush-mog\\rush-mog.env``（安装/启动脚本读取）
+- Linux：``/etc/rush-mog-center/rush-mog.env``（systemd ``EnvironmentFile``）
+- Windows：``C:\\ProgramData\\rush-mog-center\\rush-mog.env``（安装/启动脚本读取）
 - 自定义：``RUSH_MOG_ENV_FILE=/path/to/file``
 
 优先级：**进程环境变量 > env 文件 > 代码默认值**。env 文件只做
@@ -33,8 +33,8 @@ from typing import Dict, Mapping, Optional
 LOGGER = logging.getLogger("center_server.network_env")
 
 ENV_FILE_VAR = "RUSH_MOG_ENV_FILE"
-LINUX_ENV_FILE = "/etc/rush-mog/rush-mog.env"
-WINDOWS_ENV_FILE = r"C:\ProgramData\rush-mog\rush-mog.env"
+LINUX_ENV_FILE = "/etc/rush-mog-center/rush-mog.env"
+WINDOWS_ENV_FILE = r"C:\ProgramData\rush-mog-center\rush-mog.env"
 
 _VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 _LOADED_FILES: set[str] = set()
@@ -48,7 +48,7 @@ def default_env_path() -> Path:
         return Path(explicit).expanduser()
     if os.name == "nt":
         program_data = os.environ.get("ProgramData", r"C:\ProgramData")
-        return Path(program_data) / "rush-mog" / "rush-mog.env"
+        return Path(program_data) / "rush-mog-center" / "rush-mog.env"
     return Path(LINUX_ENV_FILE)
 
 

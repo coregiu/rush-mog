@@ -244,10 +244,10 @@ Runtime code and YAML no longer hard-code site IPs. The Edge Server IP must be
 allocated up front and written to the shared env file:
 
 ```bash
-# Linux: /etc/rush-mog/rush-mog.env (systemd EnvironmentFile)
-sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog/rush-mog.env
-sudoedit /etc/rush-mog/rush-mog.env     # EDGE_SERVER_IP / CENTER_SERVER_IP / ports
-# Windows: C:\ProgramData\rush-mog\rush-mog.env (read by install/start scripts)
+# Linux: /etc/rush-mog-center/rush-mog.env (systemd EnvironmentFile)
+sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog-center/rush-mog.env
+sudoedit /etc/rush-mog-center/rush-mog.env     # EDGE_SERVER_IP / CENTER_SERVER_IP / ports
+# Windows: C:\ProgramData\rush-mog-center\rush-mog.env (read by install/start scripts)
 ```
 
 `center_server`, `edge_server`, the systemd units, and `tools/edge_link.py` all

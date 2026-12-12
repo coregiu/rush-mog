@@ -7,8 +7,8 @@
 > 机载 ROS：[`software/edge_server`](../edge_server/README.md)
 >
 > **网络拓扑**：部署前把 `EDGE_SERVER_IP` / `CENTER_SERVER_IP` 和端口写入
-> 系统级 env 文件（Linux `/etc/rush-mog/rush-mog.env`，Windows
-> `C:\ProgramData\rush-mog\rush-mog.env`；模板
+> 系统级 env 文件（Linux `/etc/rush-mog-center/rush-mog.env`，Windows
+> `C:\ProgramData\rush-mog-center\rush-mog.env`；模板
 > [`software/tools/rush-mog.env.example`](../tools/rush-mog.env.example)）。
 > `center_server` 启动时自动加载，并用 `EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT`
 > 拼出握手目标；代码/YAML 不写死现场 IP。
@@ -626,8 +626,15 @@ SmolVLA 只输出向量，不携带“这是速度还是关节”的语义；映
 3. 仓库 `config.yaml`（CLI 默认探测）；
 4. 内置默认值。
 
-环境变量可覆盖 host/port/api_key/backend/path/device/dtype。配置校验在
-启动时完成，非法值直接退出（exit 2），不会带病运行。
+启动时会先加载系统级 env 文件（Linux `/etc/rush-mog-center/rush-mog.env`、Windows
+`C:\ProgramData\rush-mog-center\rush-mog.env`，可用 `RUSH_MOG_ENV_FILE` 覆盖），
+再合并 YAML。对 `_apply_env_overrides` 支持的字段，优先级为：
+**进程环境变量 > env 文件 > `config.yaml` > 内置默认值**。
+
+可被环境变量覆盖的字段：host/port/api_key/backend/path/device/dtype，
+以及握手地址 `edge_url`/`public_host`（由 `EDGE_SERVER_IP` /
+`CENTER_SERVER_IP` 自动拼装）。配置校验在启动时完成，非法值直接退出
+（exit 2），不会带病运行。
 
 ### 6.2 配置表
 
@@ -676,7 +683,7 @@ SmolVLA 只输出向量，不携带“这是速度还是关节”的语义；映
 - `CENTER_SERVER_IP`：上报给 Edge 的本机 IP（`public_host` 留空时使用）；
 - `CENTER_SERVER_PORT`、`CENTER_SERVER_URL`：本机端口/完整地址覆盖；
 - `RUSH_MOG_ENV_FILE`：自定义 env 文件路径（默认 Linux
-  `/etc/rush-mog/rush-mog.env`、Windows `C:\ProgramData\rush-mog\rush-mog.env`）。
+  `/etc/rush-mog-center/rush-mog.env`、Windows `C:\ProgramData\rush-mog-center\rush-mog.env`）。
 
 本机部署参数：`CENTER_SERVER_CONFIG`、`CENTER_SERVER_HOST`、`CENTER_SERVER_PORT`、
 `CENTER_SERVER_API_KEY`、`CENTER_SERVER_BACKEND`、`CENTER_SERVER_MODEL_PATH`、

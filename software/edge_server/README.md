@@ -7,10 +7,10 @@
 硬件目标架构与接线/标定：[`hardware/README.md`](../../hardware/README.md)。
 
 > **网络拓扑**：现场 IP 不在代码/YAML 里写死。安装前把 `EDGE_SERVER_IP`、
-> `CENTER_SERVER_IP` 和端口写入 `/etc/rush-mog/rush-mog.env`（模板
+> `CENTER_SERVER_IP` 和端口写入 `/etc/rush-mog-center/rush-mog.env`（模板
 > [`software/tools/rush-mog.env.example`](../tools/rush-mog.env.example)），
 > `edge_server` 启动时自动加载。执行下文 shell 命令前先
-> `set -a; . /etc/rush-mog/rush-mog.env; set +a`；`$EDGE_SERVER_IP` 即该文件中的值。
+> `set -a; . /etc/rush-mog-center/rush-mog.env; set +a`；`$EDGE_SERVER_IP` 即该文件中的值。
 
 本包在 v1 的 VLA 推理/安全/反向操作之上，补齐：
 
@@ -102,12 +102,12 @@ source install/setup.bash
 cd /mnt/f/CODE/rush-mog
 
 rsync -avz --delete \
-  --exclude='__pycache__' --exclude='.pytest_cache' \
+  --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.venv' --exclude='.idea' \
   software/edge_server/ \
   ubuntu@$EDGE_SERVER_IP:/opt/edge_server/src/edge_server/
 
 rsync -avz --delete \
-  --exclude='__pycache__' --exclude='.pytest_cache' \
+  --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.venv' --exclude='.idea' \
   software/custom_msgs/ \
   ubuntu@$EDGE_SERVER_IP:/opt/edge_server/src/custom_msgs/
 

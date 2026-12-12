@@ -91,8 +91,8 @@ RUSH-MOG 的软件分为五层，实时控制、机载自主、中心推理和�
 
 **所有现场 IP 只在环境变量里配置，代码/YAML 不再写死。** 安装前在每台机器上创建：
 
-- Linux：`/etc/rush-mog/rush-mog.env`（systemd `EnvironmentFile`）
-- Windows：`C:\ProgramData\rush-mog\rush-mog.env`（安装/启动脚本读取）
+- Linux：`/etc/rush-mog-center/rush-mog.env`（systemd `EnvironmentFile`）
+- Windows：`C:\ProgramData\rush-mog-center\rush-mog.env`（安装/启动脚本读取）
 - 模板：[`tools/rush-mog.env.example`](tools/rush-mog.env.example)
 
 | 变量 | 必填 | 说明 |
@@ -110,8 +110,8 @@ systemd 先用 `EnvironmentFile` 注入；Windows 脚本读取后写入进程环
 优先级为 **进程环境 > env 文件 > YAML > 代码默认值**。
 
 ```bash
-sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog/rush-mog.env
-sudoedit /etc/rush-mog/rush-mog.env    # EDGE_SERVER_IP / CENTER_SERVER_IP
+sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog-center/rush-mog.env
+sudoedit /etc/rush-mog-center/rush-mog.env    # EDGE_SERVER_IP / CENTER_SERVER_IP
 ```
 
 ---

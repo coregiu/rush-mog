@@ -10,7 +10,7 @@ Type=simple
 User=ubuntu
 Group=ubuntu
 WorkingDirectory=/opt/edge_server
-EnvironmentFile=-/etc/rush-mog/rush-mog.env
+EnvironmentFile=-/etc/rush-mog-center/rush-mog.env
 Environment=ROS_HOME=/var/lib/edge_server/ros
 Environment=ROS_LOG_DIR=/var/log/edge_server/ros
 Environment=PYTHONUNBUFFERED=1

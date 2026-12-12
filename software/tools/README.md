@@ -6,8 +6,8 @@
 > 新部署优先用内置握手（少一个常驻进程，且 Edge 会记录 `infer_url` 供 VLA 发现）。
 >
 > **网络拓扑**：安装前把 Edge/Center 的固定 IP 写入系统级 env 文件
-> （Linux `/etc/rush-mog/rush-mog.env`，Windows
-> `C:\ProgramData\rush-mog\rush-mog.env`）。模板：
+> （Linux `/etc/rush-mog-center/rush-mog.env`，Windows
+> `C:\ProgramData\rush-mog-center\rush-mog.env`）。模板：
 > [`rush-mog.env.example`](rush-mog.env.example)。本目录脚本从该文件读取
 > `EDGE_SERVER_IP` 等变量，不再写死 IP。
 
@@ -63,8 +63,8 @@ ESP32 与树莓派合并后，**ROS 2 与 Edge Server 同机运行**，ROS 健�
 ```bash
 # 0) 安装前先分配 IP，写入统一 env 文件（两台机器都用同一份模板）
 sudo install -D -m 600 /opt/rush-mog/software/tools/rush-mog.env.example \
-  /etc/rush-mog/rush-mog.env
-sudoedit /etc/rush-mog/rush-mog.env   # EDGE_SERVER_IP / CENTER_SERVER_IP / 端口
+  /etc/rush-mog-center/rush-mog.env
+sudoedit /etc/rush-mog-center/rush-mog.env   # EDGE_SERVER_IP / CENTER_SERVER_IP / 端口
 
 # 1) 代码放到约定目录（也可以改 systemd 里的路径）
 sudo mkdir -p /opt/rush-mog
@@ -79,7 +79,7 @@ sudo cp /opt/rush-mog/software/tools/systemd/edge-link.env.example /etc/rush-mog
 sudo chmod 600 /etc/rush-mog/edge-link.env
 sudo editor /etc/rush-mog/edge-link.env   # 修改 RUSH_MOG_WIFI_PASSWORD
 
-# 4) systemd（只需要 center-link；单元已加载 /etc/rush-mog/rush-mog.env）
+# 4) systemd（只需要 center-link；单元已加载 /etc/rush-mog-center/rush-mog.env）
 sudo cp /opt/rush-mog/software/tools/systemd/rush-mog-center-link.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now rush-mog-center-link.service

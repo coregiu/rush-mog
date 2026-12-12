@@ -133,9 +133,9 @@ edge_server_node + health_monitor_node
 ### 2.0 目标机变量与前置检查（P0）
 
 > **网络拓扑先配环境变量，再安装。** 所有现场 IP 只存在
-> `/etc/rush-mog/rush-mog.env`，代码/YAML 不再写死。模板见
+> `/etc/rush-mog-center/rush-mog.env`，代码/YAML 不再写死。模板见
 > `software/tools/rush-mog.env.example`。本文用 `$EDGE_SERVER_IP`
-> 指代该文件里分配好的 Edge 地址，执行前先 `set -a; . /etc/rush-mog/rush-mog.env; set +a`。
+> 指代该文件里分配好的 Edge 地址，执行前先 `set -a; . /etc/rush-mog-center/rush-mog.env; set +a`。
 
 | 变量 | 实车（树莓派 4B） | 开发机（2026-11-21 实测） | 用途 |
 |---|---|---|---|
@@ -155,10 +155,10 @@ edge_server_node + health_monitor_node
 # 1) 写模板（仓库路径按实际改；Windows 侧是 software/tools/rush-mog.env.example）
 sudo install -D -m 600 \
   /opt/rush-mog/software/tools/rush-mog.env.example \
-  /etc/rush-mog/rush-mog.env
+  /etc/rush-mog-center/rush-mog.env
 
 # 2) 编辑必填项
-sudoedit /etc/rush-mog/rush-mog.env
+sudoedit /etc/rush-mog-center/rush-mog.env
 #   EDGE_SERVER_IP=<提前分配给树莓派的固定 IP>
 #   CENTER_SERVER_IP=<GPU/PC 主机固定 IP>
 #   EDGE_SERVER_HTTP_PORT=80
@@ -167,13 +167,13 @@ sudoedit /etc/rush-mog/rush-mog.env
 #   CENTER_SERVER_PORT=8000
 
 # 3) 校验（后续命令直接用这些变量）
-set -a; . /etc/rush-mog/rush-mog.env; set +a
+set -a; . /etc/rush-mog-center/rush-mog.env; set +a
 test -n "$EDGE_SERVER_IP" && test -n "$CENTER_SERVER_IP" && \
   echo "Edge=$EDGE_SERVER_IP Center=$CENTER_SERVER_IP"
 ```
 
 `edge_server.service`、`rush-mog-camera.service`、`rush-mog-lidar.service` 都通过
-`EnvironmentFile=-/etc/rush-mog/rush-mog.env` 读取；`center_server` 启动时会自动加载同一文件，
+`EnvironmentFile=-/etc/rush-mog-center/rush-mog.env` 读取；`center_server` 启动时会自动加载同一文件，
 并用 `EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT` 拼出握手目标。**安装脚本在缺少该文件或两个 IP 时会拒绝继续。**
 
 ```bash
@@ -475,7 +475,7 @@ cp src/edge_server/edge_server/config/robot.yaml config/deploy.yaml
 
 > `deploy.yaml` 里**不需要再填 Edge/Center 的 IP**：`vla_engine.remote.discovery_url`、
 > `remote.host`、`edge.ros_health_url/ros_params_url`、`edge.web.*` 会由
-> `/etc/rush-mog/rush-mog.env` 在加载后覆盖。下面只按硬件裁剪功能开关即可。
+> `/etc/rush-mog-center/rush-mog.env` 在加载后覆盖。下面只按硬件裁剪功能开关即可。
 
 **2) 按环境裁剪**（在 `/opt/edge_server/config` 下执行）
 
@@ -601,7 +601,7 @@ Type=simple
 User=ubuntu
 WorkingDirectory=/opt/edge_server
 # 现场拓扑（EDGE_SERVER_IP/CENTER_SERVER_IP/端口）统一来自该文件
-EnvironmentFile=-/etc/rush-mog/rush-mog.env
+EnvironmentFile=-/etc/rush-mog-center/rush-mog.env
 # 运行配置与运行目录：部署期唯一真相来源
 Environment=EDGE_SERVER_CONFIG=/opt/edge_server/config/deploy.yaml
 Environment=ROS_HOME=/var/lib/edge_server/ros
@@ -619,8 +619,8 @@ TimeoutStopSec=10
 Restart=always
 RestartSec=5
 # 安装前必须分配好 IP；缺失时直接失败
-ExecStartPre=/bin/bash -c 'test -n "$$EDGE_SERVER_IP" || { echo "EDGE_SERVER_IP 未配置：/etc/rush-mog/rush-mog.env"; exit 1; }'
-ExecStartPre=/bin/bash -c 'test -n "$$CENTER_SERVER_IP" || { echo "CENTER_SERVER_IP 未配置：/etc/rush-mog/rush-mog.env"; exit 1; }'
+ExecStartPre=/bin/bash -c 'test -n "$$EDGE_SERVER_IP" || { echo "EDGE_SERVER_IP 未配置：/etc/rush-mog-center/rush-mog.env"; exit 1; }'
+ExecStartPre=/bin/bash -c 'test -n "$$CENTER_SERVER_IP" || { echo "CENTER_SERVER_IP 未配置：/etc/rush-mog-center/rush-mog.env"; exit 1; }'
 # 服务里写死 bash -lc：登录 shell 是 zsh 时 setup.bash 会算错前缀（§7.1）
 ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /opt/edge_server/install/setup.bash && exec ros2 launch edge_server edge_server_deploy.launch.py'
 
@@ -633,7 +633,7 @@ WantedBy=multi-user.target
 | 字段 | 作用 | 去掉会怎样 |
 |---|---|---|
 | `User=` | 用普通用户跑，不用 root | 需 root，权限过大 |
-| `EnvironmentFile=-/etc/rush-mog/rush-mog.env` | 注入 `EDGE_SERVER_IP`/`CENTER_SERVER_IP`/端口；`-` 只表示文件缺失不阻塞 systemd 解析 | 配置层拿不到拓扑；`ExecStartPre` 会拒绝无 IP 启动 |
+| `EnvironmentFile=-/etc/rush-mog-center/rush-mog.env` | 注入 `EDGE_SERVER_IP`/`CENTER_SERVER_IP`/端口；`-` 只表示文件缺失不阻塞 systemd 解析 | 配置层拿不到拓扑；`ExecStartPre` 会拒绝无 IP 启动 |
 | `AmbientCapabilities=CAP_NET_BIND_SERVICE` | 非 root 绑 80 | `Permission denied`，web 起不来 |
 | `ROS_HOME` / `ROS_LOG_DIR` | 构建与运行日志固定落 `/var` | 日志散落 `~/.ros`，`sudo` 下会写不进 |
 | `XDG_RUNTIME_DIR` / `PULSE_SERVER` / `DBUS_SESSION_BUS_ADDRESS` | 连到用户级 PipeWire 与 D-Bus | 蓝牙播放/录音报连接失败 |

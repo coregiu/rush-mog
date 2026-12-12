@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 # 拓扑与 Wi-Fi 密码均来自系统级 env 文件，不再写死 IP。
-EnvironmentFile=-/etc/rush-mog/rush-mog.env
+EnvironmentFile=-/etc/rush-mog-center/rush-mog.env
 EnvironmentFile=-/etc/rush-mog/edge-link.env
 ExecStart=/usr/bin/python3 /opt/rush-mog/software/tools/edge_link.py --config /etc/rush-mog/center-link.yaml
 Restart=always

@@ -48,7 +48,7 @@ def generate_launch_description() -> LaunchDescription:
     params = [{"config_file": config_file}]
 
     # 仿真固定用 8081/8082/8091，避免与真车 systemd（80/8080/8090）冲突。
-    # 显式写进环境变量，保证机器上即使有生产 /etc/rush-mog/rush-mog.env，
+    # 显式写进环境变量，保证机器上即使有生产 /etc/rush-mog-center/rush-mog.env，
     # 仿真也不会被 EDGE_SERVER_* 的生产端口覆盖。
     sim_env = [
         SetEnvironmentVariable("EDGE_SERVER_HTTP_PORT", "8081"),

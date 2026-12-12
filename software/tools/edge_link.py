@@ -42,8 +42,8 @@ MAX_SUMMARY = 240
 MAX_PARAMS_JSON = 2048
 
 ENV_FILE_VAR = "RUSH_MOG_ENV_FILE"
-LINUX_ENV_FILE = "/etc/rush-mog/rush-mog.env"
-WINDOWS_ENV_FILE = r"C:\ProgramData\rush-mog\rush-mog.env"
+LINUX_ENV_FILE = "/etc/rush-mog-center/rush-mog.env"
+WINDOWS_ENV_FILE = r"C:\ProgramData\rush-mog-center\rush-mog.env"
 
 
 def env_file_path() -> Path:
@@ -51,7 +51,7 @@ def env_file_path() -> Path:
     if explicit:
         return Path(explicit).expanduser()
     if os.name == "nt":
-        return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "rush-mog" / "rush-mog.env"
+        return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "rush-mog-center" / "rush-mog.env"
     return Path(LINUX_ENV_FILE)
 
 

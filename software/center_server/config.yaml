@@ -17,10 +17,11 @@ server:
 # 握手失败只影响可见性/自动发现，不影响 /v1/infer 本身。
 #
 # 现场 IP 不写在这里：部署前把拓扑写入系统级 env 文件
-#   Linux   /etc/rush-mog/rush-mog.env
-#   Windows C:\ProgramData\rush-mog\rush-mog.env
+#   Linux   /etc/rush-mog-center/rush-mog.env
+#   Windows C:\ProgramData\rush-mog-center\rush-mog.env
 # 必填 EDGE_SERVER_IP / CENTER_SERVER_IP（模板见 software/tools/rush-mog.env.example）。
-# 下面的 edge_url/public_host 留空即从环境变量加载；显式填写可覆盖环境变量。
+# 下面的 edge_url/public_host 留空即从环境变量加载；环境变量优先，
+# 仅当未设置对应环境变量时，这里的显式值才生效。
 handshake:
   enabled: true
   edge_url: ""                     # 空=由 EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT 拼装

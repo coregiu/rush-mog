@@ -6,7 +6,7 @@
 #   ./scripts/run.sh --reinstall --vla --warmup
 #   EDGE_SERVER_IP=<pi-ip> CENTER_SERVER_IP=<this-ip> ./scripts/run.sh
 #
-# 现场 IP 只在部署前写入 /etc/rush-mog/rush-mog.env（模板见
+# 现场 IP 只在部署前写入 /etc/rush-mog-center/rush-mog.env（模板见
 # software/tools/rush-mog.env.example）；center_server 启动时自动读取。
 #
 # 额外参数会透传给 `python -m center_server`（如 --check/--warmup/--port）。

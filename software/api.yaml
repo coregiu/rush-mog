@@ -7,8 +7,8 @@ info:
     Rush-MOG 各模块接口归档，按模块分组：
 
     > **地址占位符**：运行时的 Edge/Center 地址来自部署前配置的环境变量文件
-    > （Linux `/etc/rush-mog/rush-mog.env`，Windows
-    > `C:\ProgramData\rush-mog\rush-mog.env`）。本文中的
+    > （Linux `/etc/rush-mog-center/rush-mog.env`，Windows
+    > `C:\ProgramData\rush-mog-center\rush-mog.env`）。本文中的
     > `${EDGE_SERVER_IP}`、`${CENTER_SERVER_IP}`、`${ESP32_HOST}` 分别指该文件里的
     > 固定 IP；不要在产品代码里写死。
 
