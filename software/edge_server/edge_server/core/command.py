@@ -485,6 +485,8 @@ class CommandRequest:
             "args": dict(self.args),
             "layer": self.layer,
             "source": self.source,
+            # 原始文本（语音/自然语言）随命令转发，供 L3 记录/兜底。
+            "text": self.text,
         }
 
 

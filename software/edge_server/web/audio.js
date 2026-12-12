@@ -34,6 +34,35 @@ function setVoiceScenarioStatus(text) {
     }
 }
 
+// ==================== 浏览器语音播报（HTTP 下可用的兜底） ====================
+// 机器人蓝牙音箱离线时，手机/PC 的 speechSynthesis 仍能在 http:// 页面朗读。
+// 只在场景状态变化时播一次，避免每 2s 轮询重复念。
+let voiceAnnounceKey = '';
+
+function speakAloud(text) {
+    const message = String(text || '').trim();
+    if (!message || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
+        return;
+    }
+    try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(message);
+        utterance.lang = 'zh-CN';
+        utterance.rate = 1.0;
+        window.speechSynthesis.speak(utterance);
+    } catch (error) {
+        console.debug('speechSynthesis failed:', error);
+    }
+}
+
+function announceOnce(key, text) {
+    if (!key || key === voiceAnnounceKey) {
+        return;
+    }
+    voiceAnnounceKey = key;
+    speakAloud(text);
+}
+
 // ==================== 语音输入（HTTP 降级） ====================
 // 浏览器只在“安全上下文”（HTTPS 或 localhost）里开放 Web Speech / getUserMedia。
 // 用 http://<局域网IP> 打开页面时，网页拿不到麦克风；这里自动降级成文字面板：
@@ -218,6 +247,7 @@ function stopVoiceScenarioPolling() {
 
 function startVoiceScenarioPolling() {
     stopVoiceScenarioPolling();
+    voiceAnnounceKey = '';
     let polls = 0;
     voiceScenarioPollTimer = setInterval(async () => {
         polls += 1;
@@ -243,11 +273,16 @@ function startVoiceScenarioPolling() {
                 setVoiceScenarioStatus(`🔎 跟丢了，正在找你…`);
             } else if (state === 'at_object') {
                 setVoiceScenarioStatus(`✅ 找到${display}了`);
+                announceOnce(`at_object:${display}`, `找到${display}了`);
             } else if (state === 'picking' || state === 'returning' || state === 'placing') {
                 setVoiceScenarioStatus(`🤖 正在处理${display}…`);
             } else if (state === 'succeeded') {
                 updateStatus(`✅ ${scenarioName === 'fetch_object' ? '已送达' : '找到'}${display}`);
                 setVoiceScenarioStatus(`✅ 已完成 · ${display}`);
+                announceOnce(
+                    `succeeded:${display}`,
+                    scenarioName === 'fetch_object' ? `${display}已送达` : `找到${display}了`
+                );
                 stopVoiceScenarioPolling();
             } else if (state === 'failed') {
                 const armMissing = detail.includes('arm.pick unavailable');
@@ -256,6 +291,7 @@ function startVoiceScenarioPolling() {
                     : `❌ 没找到${display}`;
                 updateStatus(text);
                 setVoiceScenarioStatus(text);
+                announceOnce(`failed:${display}`, text);
                 stopVoiceScenarioPolling();
             } else if (state === 'canceled') {
                 updateStatus('⏹ 已停止当前场景');

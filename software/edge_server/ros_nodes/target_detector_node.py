@@ -37,6 +37,11 @@ class TargetDetectorNode(Node):
         self.frame_id = str(self.perception_cfg.get("position_frame", "map"))
         self.publish_rate = max(1.0, float(self.perception_cfg.get("publish_rate", 10.0)))
         self.min_confidence = float(self.perception_cfg.get("min_confidence", 0.5))
+        # 树莓派上 YOLO 一帧 ~300-500ms；抽帧到 detect_fps，别让检测占满控制/图传。
+        self.detect_period = 1.0 / max(
+            0.2, float(self.perception_cfg.get("detect_fps", 2.0))
+        )
+        self._last_detect_at = 0.0
         self.depth_topic = str(
             self.perception_cfg.get("depth_topic", "/camera/depth/image_raw") or ""
         )
@@ -163,6 +168,10 @@ class TargetDetectorNode(Node):
     def on_image(self, msg: Image):
         if self.detector is None or self.localizer is None:
             return
+        now = time.monotonic()
+        if (now - self._last_detect_at) < self.detect_period:
+            return
+        self._last_detect_at = now
         try:
             image = self.cv_bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
         except Exception as exc:  # noqa: BLE001

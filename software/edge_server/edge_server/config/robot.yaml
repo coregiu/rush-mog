@@ -290,6 +290,21 @@ edge_server:
       obstacle_stop_distance: 0.35
       obstacle_slow_distance: 0.8
 
+  # ---------------------------------------------------------------- 降级扫描
+  # 雷达故障/未接线时，用深度相机中间横带生成前向 ~60° 的 LaserScan。
+  # 启动前必须停掉 rush-mog-lidar（两者都发 /scan）；只能低速演示。
+  depth_scan:
+    depth_topic: "/camera/depth/image_raw"
+    camera_info_topic: "/camera/color/camera_info"
+    scan_topic: "/scan"
+    scan_frame: "base_link"       # 必须是水平帧；光学帧的 x-y 是竖直面
+    row_ratio: 0.5
+    row_band_px: 24
+    range_min_m: 0.15
+    range_max_m: 6.0
+    publish_rate: 10.0
+    angle_limit_deg: 32.0
+
   # ---------------------------------------------------------------- 目标检测
   perception:
     enabled: true
