@@ -149,14 +149,36 @@ def test_parser_motion_and_stop():
     assert batch.requests[0].args["duration_ms"] == 2000
     assert parser.parse_text("左转").requests[0].command == "move.turn_left"
     assert parser.parse_text("向右平移").requests[0].command == "move.strafe_right"
-    assert parser.parse_text("停").requests[0].command == "move.stop"
     assert parser.parse_text("快一点").requests[0].command == "move.speed"
 
 
-def test_parser_stop_with_active_scenario_cancels():
+def test_parser_stop_is_global():
     parser = make_parser()
-    batch = parser.parse_text("停", has_active_scenario=True)
-    assert [item.command for item in batch.requests] == ["move.stop", "scenario.cancel"]
+    # stop 一律是全局停止：底盘 + 导航 + 场景/搜索，不依赖活动场景状态回灌。
+    for text in ("停", "停止", "全部停止", "stop", "stop all"):
+        batch = parser.parse_text(text)
+        assert [item.command for item in batch.requests] == [
+            "move.stop",
+            "nav.cancel",
+            "scenario.cancel",
+        ], text
+    assert [item.command for item in parser.parse_text("停", has_active_scenario=True).requests] == [
+        "move.stop",
+        "nav.cancel",
+        "scenario.cancel",
+    ]
+
+
+def test_parser_select_is_global_stop():
+    parser = make_parser()
+    # 实车习惯：select 键是 stop；语音“选择/select”同样走全局停止批。
+    for text in ("选择", "select"):
+        batch = parser.parse_text(text)
+        assert [item.command for item in batch.requests] == [
+            "move.stop",
+            "nav.cancel",
+            "scenario.cancel",
+        ], text
 
 
 def test_parser_cancel_phrases():
@@ -165,6 +187,7 @@ def test_parser_cancel_phrases():
         batch = parser.parse_text(text)
         assert [item.command for item in batch.requests] == [
             "move.stop",
+            "nav.cancel",
             "scenario.cancel",
         ]
 

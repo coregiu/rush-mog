@@ -208,12 +208,22 @@ function buildVoicePanel() {
 }
 
 
+// stop 时中止在途的场景 POST，避免“stop 已下发，随后旧请求才到达”又启动场景。
+let voiceScenarioAbort = null;
+
 async function sendVoiceScenario(text) {
+    if (voiceScenarioAbort) {
+        try { voiceScenarioAbort.abort(); } catch (e) { /* ignore */ }
+        voiceScenarioAbort = null;
+    }
+    const controller = new AbortController();
+    voiceScenarioAbort = controller;
     try {
         const response = await fetch('/api/voice', {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-            body: text
+            body: text,
+            signal: controller.signal
         });
         let payload = {};
         try { payload = await response.json(); } catch (e) { payload = {}; }
@@ -231,10 +241,17 @@ async function sendVoiceScenario(text) {
         }
         return true;
     } catch (error) {
+        if (error && error.name === 'AbortError') {
+            return false;
+        }
         console.error('语音场景指令失败:', error);
         updateStatus('⚠️ 语音场景不可用');
         setVoiceScenarioStatus('语音场景不可用');
         return false;
+    } finally {
+        if (voiceScenarioAbort === controller) {
+            voiceScenarioAbort = null;
+        }
     }
 }
 
@@ -244,6 +261,19 @@ function stopVoiceScenarioPolling() {
         voiceScenarioPollTimer = null;
     }
 }
+
+// 页面 Stop 键（index.html 的全局 stop）也会取消正在轮询的语音场景，
+// 避免界面还显示“正在找…”而服务端已经停止。
+window.addEventListener('rush-stop', () => {
+    stopVoiceMotion();
+    stopVoiceScenarioPolling();
+    if (voiceScenarioAbort) {
+        try { voiceScenarioAbort.abort(); } catch (e) { /* ignore */ }
+        voiceScenarioAbort = null;
+    }
+    voiceAnnounceKey = '';
+    setVoiceScenarioStatus('⏹ 已停止全部指令');
+});
 
 function startVoiceScenarioPolling() {
     stopVoiceScenarioPolling();

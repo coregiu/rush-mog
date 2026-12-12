@@ -173,7 +173,8 @@ _BUTTON_DOWN = {
     "l2": "B",
     "r2": "C",
     "start": "D",
-    "select": "J",
+    # 实车习惯：select 键就是 stop；下发 0 而不是原来的菜单键 J。
+    "select": "0",
     "stop": "0",
 }
 

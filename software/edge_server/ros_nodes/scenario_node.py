@@ -357,6 +357,39 @@ class ScenarioNode(Node):
             return self._command_result(
                 request_id, command, True, "accepted", "已交给场景运行时", {"scenario": status}
             )
+        if command == "scenario.cancel":
+            # 全局 stop：取消活动场景 + 所有在跑的技能调用（搜索/导航/建图），
+            # 并通知 task_manager 取消长任务；不依赖“是否有活动场景”的状态回灌。
+            request = CommandRequest(
+                command=command,
+                args=dict(args),
+                source=source,
+                request_id=request_id,
+                text=text or "停止",
+            )
+            intent = intent_from_command(request, self.parser)
+            with self._lock:
+                effects = self.runtime.handle_intent(
+                    intent,
+                    raw_text=request.text,
+                    source=source,
+                    request_id=request_id,
+                    now=time.monotonic(),
+                )
+            self.skill_executor.execute(effects)
+            self.skill_executor.cancel_all()
+            self.skill_executor.cancel_mission()
+            with self._lock:
+                status = self.runtime.status(time.monotonic())
+            self._publish_status(force=True)
+            return self._command_result(
+                request_id,
+                command,
+                True,
+                "ok",
+                "已停止所有场景/导航/任务",
+                {"scenario": status, "calls": self.skill_executor.active_calls()},
+            )
         if command == "nav.goto":
             params: Dict[str, Any] = {
                 "x": float(args.get("x") or 0.0),

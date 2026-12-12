@@ -987,6 +987,13 @@ curl -s http://$EDGE_SERVER_IP/api/command/<request_id> | python3 -m json.tool
 
 本地命令同步返回；`nav.*`/`map.*`/`arm.*`/`scenario.*` 转发给场景节点，
 `scenario_online=false` 时明确失败（`scenario.cancel`/`nav.cancel` 幂等跳过）。
+
+**stop 是全局停止**：`停/停止/全部停止/stop`、实车 **select 键**（`/cmd` 的
+`button:select:down` / `button:select:press`）都下发
+`move.stop → nav.cancel → scenario.cancel`，取消底盘运动、独立导航、搜索/场景；
+场景节点会 `cancel_all` 所有在跑的技能调用，并通知 task_manager 取消长任务。
+`button:stop:down`（页面加载/隐藏兜底）仍只做普通停车，避免误取消场景。直接调
+`move.stop` 也只停车（内部自动停车/兼容旧 API）。
 `camera.snapshot` 的 base64 只在当次响应返回，命令历史里会省略大字段。
 完整设计（命令信封、分层、路由、语音规则、兼容矩阵、限制）见
 [`docs/DESIGN.md`](docs/DESIGN.md) §2.11。
@@ -1049,6 +1056,18 @@ ros2 launch edge_server autonomy.launch.py \
 角度裁剪）。**局限**：只有前向视场，侧后方无数据；窄小/玻璃/反光/强光环境会
 出现 `no reachable frontier` 或误停，不能替代真实 360° 雷达。实测在桌边/玻璃
 隔断旁会因视场不足无法探索——这种场景请先修复雷达。
+
+常驻降级服务（本机当前使用）：`rush-mog-autonomy-depth.service` 会
+`Conflicts=rush-mog-lidar.service`，启动时自动停雷达；已 `enable`。雷达修好后切回：
+
+```bash
+sudo systemctl disable --now rush-mog-autonomy-depth
+sudo systemctl enable --now rush-mog-lidar
+sudo systemctl enable --now rush-mog-autonomy
+```
+
+> index 报“场景节点未在线”时，先看 `systemctl status rush-mog-autonomy-depth`
+> （或 `rush-mog-autonomy`）；场景节点就在这套自主栈里，栈没跑就一定是离线。
 
 验证顺序：
 

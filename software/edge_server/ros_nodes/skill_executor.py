@@ -143,6 +143,21 @@ class RosSkillExecutor:
         if reason:
             self.node.get_logger().info(f"cancel {skill}: {reason}")
 
+    def cancel_mission(self) -> None:
+        """通知 task_manager 取消当前长任务（mission/explore/navigate）。"""
+        try:
+            msg = TaskRequest()
+            msg.task_id = f"mission_cancel_{int(time.time() * 1000)}"
+            msg.task_type = "cancel"
+            msg.language_instruction = "stop"
+            msg.voice_instruction = ""
+            msg.priority = 0
+            msg.enable_reverse = False
+            self.pub_mission.publish(msg)
+            self.node.get_logger().info("mission cancel requested")
+        except Exception as exc:  # noqa: BLE001 - 取消失败不能阻塞 stop
+            self.node.get_logger().warn(f"cancel mission failed: {exc}")
+
     def cancel_all(self) -> None:
         with self._lock:
             skills = {call.skill for call in self._calls.values()}

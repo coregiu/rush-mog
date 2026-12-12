@@ -1,0 +1,29 @@
+[Unit]
+# 雷达无数据时的常驻降级自主栈：用深度相机生成前向 ~60° 的 /scan。
+# 与 rush-mog-lidar.service 冲突：启动本服务会自动停掉雷达，避免两个 /scan
+# 发布者；雷达修好后：
+#   sudo systemctl disable --now rush-mog-autonomy-depth
+#   sudo systemctl start rush-mog-lidar
+#   sudo systemctl enable --now rush-mog-autonomy
+Description=Rush-MoG Autonomy (depth-scan fallback, lidar unavailable)
+After=edge_server.service rush-mog-camera.service
+Wants=rush-mog-camera.service
+Conflicts=rush-mog-lidar.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/edge_server
+EnvironmentFile=-/etc/rush-mog-center/rush-mog.env
+Environment=EDGE_SERVER_CONFIG=/opt/edge_server/config/deploy.yaml
+Environment=ROS_HOME=/var/lib/edge_server/ros
+Environment=ROS_LOG_DIR=/var/log/edge_server/ros
+KillSignal=SIGINT
+TimeoutStopSec=20
+Restart=always
+RestartSec=5
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /opt/edge_server/install/setup.bash && exec ros2 launch edge_server autonomy.launch.py config_file:=/opt/edge_server/config/deploy.yaml start_depth_scan:=true start_task_manager:=false'
+
+[Install]
+WantedBy=multi-user.target

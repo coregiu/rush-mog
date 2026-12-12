@@ -64,8 +64,10 @@ class TargetDetectorNode(Node):
             max_age_sec=float(self.perception_cfg.get("track_max_age_sec", 1.0)),
         )
         self.latest_scan: LaserScan | None = None
-        self.latest_depth = None
-        self.latest_depth_time = 0.0
+        # 深度图不在这里逐帧转换：Astra 30Hz 640x480 的 cv_bridge + 拷贝会吃掉
+        # 半个 CPU，把相机/雷达流都拖慢。只存 msg，检测时（1Hz）再转一次。
+        self.latest_depth_msg = None
+        self.latest_depth_msg_time = 0.0
         self.latest_depth_scale = self.depth_scale
         self.latest_pose = None
         self.latest_pose_time = 0.0
@@ -134,17 +136,13 @@ class TargetDetectorNode(Node):
         self.latest_scan = msg
 
     def on_depth(self, msg: Image):
-        try:
-            depth = self.cv_bridge.imgmsg_to_cv2(msg, desired_encoding="passthrough")
-            self.latest_depth = np.array(depth, copy=True)
-            self.latest_depth_time = time.monotonic()
-            # 16UC1 通常是毫米；32FC1 是米。优先按 numpy dtype 判断，兼容
-            # 部分驱动把 encoding 写成 mono16 的情况。
-            self.latest_depth_scale = (
-                0.001 if depth.dtype.kind in {"u", "i"} else 1.0
-            )
-        except Exception as exc:  # noqa: BLE001
-            self.get_logger().warn(f"depth conversion failed: {exc}")
+        self.latest_depth_msg = msg
+        self.latest_depth_msg_time = time.monotonic()
+        # 16UC1 通常是毫米；32FC1 是米。按 encoding 判断，兼容 mono16。
+        encoding = str(getattr(msg, "encoding", "") or "").lower()
+        self.latest_depth_scale = (
+            0.001 if encoding in {"16uc1", "mono16", "16sc1"} else 1.0
+        )
 
     def on_camera_info(self, msg: CameraInfo):
         if self.localizer is None:
@@ -183,6 +181,22 @@ class TargetDetectorNode(Node):
             self.get_logger().warn(f"detector failed: {exc}")
             return
 
+        # 每次检测只转换一帧最新深度（用于 bbox 中心测距；没有就用 /scan）。
+        depth = None
+        depth_msg = self.latest_depth_msg
+        if (
+            depth_msg is not None
+            and (time.monotonic() - self.latest_depth_msg_time)
+            <= self.depth_timeout_sec
+        ):
+            try:
+                depth = self.cv_bridge.imgmsg_to_cv2(
+                    depth_msg, desired_encoding="passthrough"
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().warn(f"depth conversion failed: {exc}")
+                depth = None
+
         scan = None
         if self.latest_scan is not None:
             scan = {
@@ -202,12 +216,6 @@ class TargetDetectorNode(Node):
         for det in detections:
             if det.confidence < self.min_confidence:
                 continue
-            depth = None
-            if (
-                self.latest_depth is not None
-                and (time.monotonic() - self.latest_depth_time) <= self.depth_timeout_sec
-            ):
-                depth = self.latest_depth
             est = self.localizer.estimate(
                 det.label,
                 det.confidence,

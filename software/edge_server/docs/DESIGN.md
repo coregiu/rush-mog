@@ -853,14 +853,23 @@ ROS /edge/command ─┘            ▼
 
 `CommandParser.parse_text` 的优先级（先安全、后语义）：
 
-1. 裸停车词（停/停下/停止/stop）→ `move.stop`；有活动场景时追加 `scenario.cancel`；
-2. 取消短语（别找了/停止跟随/取消寻找/stop searching）→ `move.stop` + `scenario.cancel`；
+1. 裸停车词（停/停下/停止/全部停止/停止所有/急停/stop/stop all）→ **全局 stop 批**：
+   `move.stop` + `nav.cancel` + `scenario.cancel`；
+2. `选择` / `select`（实车 select 键）→ 同一个全局 stop 批，不再当普通 `move.button`；
+3. 取消短语（别找了/停止跟随/取消寻找/stop searching）→ 同一个全局 stop 批；
 3. 按键口令（三角/方块/开始/选择…）→ `move.button`；
 4. 方向词（前进/后退/左转/右转/左移/右移）→ `move.*`（2 s）；
 5. 加速/减速 → `move.speed`；
 6. `IntentRouter`：找物/取物/跟随 → `scenario.find/fetch/follow`；
    建图/探索/去某地/回家 → `scenario.mission`；
 7. 兜底 → `scenario.text`（原样交给 L3 回答“不是场景任务”）。
+
+**全局 stop 语义**：停车词不再依赖“当前是否有活动场景”的状态回灌，固定下发
+`move.stop`（底盘立即停）→ `nav.cancel`（取消独立导航）→ `scenario.cancel`
+（场景节点取消活动场景，并 `cancel_all` 搜索/导航/建图等技能调用、向
+task_manager 发取消请求）。`/cmd` 的 `button:select:down` / `button:select:press`
+（实车习惯：**select 键就是 stop**）走同一条全局批；`button:stop:down`（页面
+加载/隐藏兜底）只做普通停车，不取消场景。直接调 `move.stop` 也只停车。
 
 入口兼容矩阵：
 
