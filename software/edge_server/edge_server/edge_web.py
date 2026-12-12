@@ -38,6 +38,12 @@ _MODULE_STALE_SEC = 15.0
 _MAX_FORM_BYTES = 8192
 _MAX_PARAM_BYTES = 65536
 
+# 干净的页面地址 -> 静态文件；/yolo 是 YOLO 识别页的入口。
+_STATIC_ALIASES = {
+    "/yolo": "/yolo.html",
+    "/yolo/": "/yolo.html",
+}
+
 # dashboard 底盘面板走 SSE 推送：STM32 每 50ms 一帧，服务端按同样节奏转发。
 _BODY_STREAM_INTERVAL_SEC = 0.05
 _BODY_STREAM_RETRY_MS = 1000
@@ -547,6 +553,28 @@ class EdgeHttpApp:
             raise RuntimeError("电源监控不可用")
         return handler()
 
+    # -------------------------------------------------------------- yolo
+    def yolo_payload(self) -> dict:
+        """``GET /api/yolo``：识别开关、模型信息与最近一次统计。"""
+        handler = getattr(self.runtime, "yolo_status", None)
+        if handler is None:
+            raise RuntimeError("YOLO 识别未启用")
+        return handler()
+
+    def yolo_detections(self) -> dict:
+        """``GET /api/yolo/detections``：最新检测框（网页轮询即续租）。"""
+        handler = getattr(self.runtime, "yolo_detections", None)
+        if handler is None:
+            raise RuntimeError("YOLO 识别未启用")
+        return handler()
+
+    def yolo_update(self, fields: Mapping[str, Any]) -> dict:
+        """``POST /api/yolo``：开关/置信度/IoU/抽帧频率。"""
+        handler = getattr(self.runtime, "yolo_update", None)
+        if handler is None:
+            raise RuntimeError("YOLO 识别未启用")
+        return handler(fields)
+
     # ------------------------------------------------------------- radar
     def radar_payload(self) -> dict:
         handler = getattr(self.runtime, "radar_status", None)
@@ -574,7 +602,9 @@ class EdgeHttpApp:
         return candidate
 
     def static_file(self, request_path: str) -> Optional[Tuple[str, str]]:
-        path = "/index.html" if request_path in {"", "/"} else request_path
+        path = _STATIC_ALIASES.get(request_path)
+        if path is None:
+            path = "/index.html" if request_path in {"", "/"} else request_path
         candidate = self._safe_path(self.static_root, path)
         if candidate and os.path.isfile(candidate):
             return candidate, _content_type(candidate)
@@ -914,6 +944,30 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, payload)
             return
 
+        if path == "/api/yolo":
+            body = self._read_body(_MAX_PARAM_BYTES)
+            if body is None:
+                return
+            updates = self._parse_updates(body)
+            if updates is None:
+                return
+            try:
+                payload = app.yolo_update(updates)
+            except ValueError as exc:
+                self._send_json(400, app.error_payload("invalid_yolo_request", str(exc)))
+                return
+            except RuntimeError as exc:
+                self._send_json(503, app.error_payload("yolo_unavailable", str(exc)))
+                return
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.exception("yolo update failed")
+                self._send_json(
+                    500, app.error_payload("yolo_failed", f"YOLO 设置失败: {exc}")
+                )
+                return
+            self._send_json(200, payload)
+            return
+
         if path == "/api/center/handshake":
             body = self._read_body()
             if body is None:
@@ -1224,6 +1278,30 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, payload, head_only=head_only)
             return
 
+        if path in {"/api/yolo", "/api/yolo/detections"}:
+            try:
+                if path == "/api/yolo/detections":
+                    payload = app.yolo_detections()
+                else:
+                    payload = app.yolo_payload()
+            except RuntimeError as exc:
+                self._send_json(
+                    503,
+                    app.error_payload("yolo_unavailable", str(exc)),
+                    head_only=head_only,
+                )
+                return
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.exception("yolo status failed")
+                self._send_json(
+                    500,
+                    app.error_payload("yolo_failed", f"YOLO 状态不可用: {exc}"),
+                    head_only=head_only,
+                )
+                return
+            self._send_json(200, payload, head_only=head_only)
+            return
+
         if path == "/api/modules":
             self._send_json(200, app.modules_payload_with_reported(), head_only=head_only)
             return
@@ -1310,7 +1388,7 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_text(500, "Failed to open file", head_only=head_only)
             return
-        no_cache = path.endswith(".html") or path in {
+        no_cache = path.endswith(".html") or path.startswith("/yolo") or path in {
             "/dashboard.js",
             "/dashboard.css",
         }

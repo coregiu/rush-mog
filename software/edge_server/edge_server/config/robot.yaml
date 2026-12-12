@@ -125,6 +125,19 @@ edge_server:
       stream_port: 8080
       root: ""                     # 空 = share/edge_server/web
       sdcard_dir: ""               # /sdcard/* 映射目录，空则 404
+      # YOLO 识别（http://<pi>/yolo）。模型放 model/，只需要 onnxruntime（无需 torch）。
+      # 网页轮询 /api/yolo/detections 时才会推理；页面关掉 idle_timeout_ms 后自动停。
+      yolo:
+        enabled: true
+        model: ""                  # 空 = share/edge_server/model/yolov8n.onnx
+        labels: ""                 # 空 = 模型内嵌 names，其次 model/labels.txt
+        conf: 0.25
+        iou: 0.45
+        fps: 1                     # Pi 4B 320 输入约 300 ms/帧；2 fps 约多占 0.9 个核
+        max_det: 20
+        threads: 2                 # onnxruntime intra_op 线程数（Pi 4B 建议 2）
+        idle_timeout_ms: 15000
+        input_size: 0              # 0=用模型自带输入尺寸；动态输入模型可填 320/416/640
     camera:
       enabled: true
       topic: "/camera/color/image_raw"

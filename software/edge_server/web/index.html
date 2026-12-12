@@ -110,21 +110,19 @@
                         </div>
                     </div>
 
-                    <div class="mt-2 border-2 md:border-4 border-ps2black rounded-lg bg-black overflow-hidden relative" style="max-width: 320px; max-height: 205px;">
+                    <div class="mt-2 border-2 md:border-4 border-ps2black rounded-lg bg-black overflow-hidden relative" style="width: 320px; max-width: 100%; aspect-ratio: 4 / 3;">
                         <img
                             id="camera"
                             src="unimog.jpeg"
                             alt="Camera Stream"
-                            width="320"
-                            height="205"
-                            class="object-cover"
-                            style="max-width: 320px; max-height: 205px; width: auto; height: auto;"
+                            class="object-contain"
+                            style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;"
                         />
                         <canvas
                             id="detection-canvas"
-                            style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none;"
+                            style="position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;"
                             width="320"
-                            height="205"
+                            height="240"
                         ></canvas>
                         <div id="camera-status" class="absolute top-1 right-1 flex items-center gap-1 bg-black bg-opacity-50 px-2 py-0.5 rounded text-xs text-white">
                             <span id="camera-status-dot" class="w-2 h-2 rounded-full bg-gray-500"></span>
@@ -542,6 +540,7 @@
             logoElement.classList.remove('button-press');
         });
     </script>
+    <script src="yolo-common.js"></script>
     <script src="yolo.js"></script>
     <script src="audio.js?v=4"></script>
 </body>

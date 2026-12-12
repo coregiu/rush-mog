@@ -849,8 +849,25 @@ ssh $PI 'sudo journalctl -u edge_server -n 50 --no-pager'
 | `launch/`（含 `edge_server_deploy.launch.py`）、`config/robot.yaml` | `edge_server` | `edge_server` | 是 | 部署 launch 随构建装进 install；运行配置仍以远程 `deploy.yaml` 为准 |
 | `package.xml` / `setup.py` / 入口点 | `edge_server` | `custom_msgs edge_server` 或清理后全量 | 是 | 入口点变化必须重装 |
 | `custom_msgs` | `custom_msgs` + `edge_server` | 两者都构建 | 是 | 所有使用该消息的进程都需重启 |
+| `model/`（YOLO 模型/类别名） | `edge_server` | `edge_server` | 建议重启 | 构建把模型装到 install；首次还需装 onnxruntime（见下） |
 | 只改远程 `config/deploy.yaml` | 不需要 rsync | 不需要 | 是 | 直接编辑远端配置（§4.5） |
 | 改 `software/tools/systemd/edge_server.service` | 单独复制 | 不需要 | `daemon-reload` + restart | 单元在 `/etc`，不在 rsync 范围（§4.5） |
+
+**YOLO 识别页（`/yolo`）的额外依赖**：Pi 上需要 `onnxruntime`（不需要 torch）。
+树莓派通常无外网，先在开发机下 aarch64 wheel 再拷过去：
+
+```bash
+pip download onnxruntime==1.19.2 --only-binary=:all: \
+  --platform manylinux_2_28_aarch64 --python-version 310 --abi cp310 \
+  --implementation cp --no-deps -d ./wheels
+scp wheels/onnxruntime-*.whl ubuntu@$EDGE_SERVER_IP:/tmp/
+ssh $EDGE_SERVER_IP 'sudo python3 -m pip install --no-deps /tmp/onnxruntime-*.whl'
+curl -s http://$EDGE_SERVER_IP/api/yolo | python3 -m json.tool | grep runtime_available
+```
+
+> `onnxruntime` 的 Python 依赖只有 numpy；apt 自带的 numpy 1.21.5 不够新时，
+> 一并下载/安装 `numpy-1.21.6-cp310-...aarch64.whl` 即可（ABI 与 1.21.5 兼容）。
+> 模型文件缺失或未装 onnxruntime 不会影响控制/图传，`/yolo` 会给出提示。
 
 ### 4.5 特殊改动
 **只改远程运行配置：**
