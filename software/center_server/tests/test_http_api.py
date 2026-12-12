@@ -63,7 +63,7 @@ def test_health_and_model(api):
 
     status, payload, _ = api.dispatch("GET", "/v1/model")
     assert status == 200
-    assert payload["model"]["action_mode"] == "base_twist"
+    assert payload["model"]["action_mode"] == "hybrid"
 
 
 def test_infer_without_images(api):
@@ -255,7 +255,7 @@ def test_params_get_and_update(api):
     assert status == 200
     assert payload["module"] == "center"
     values = {item["key"]: item["value"] for item in payload["params"]}
-    assert values["action.mode"] == "base_twist"
+    assert values["action.mode"] == "hybrid"
     assert values["action.max_linear_x"] == pytest.approx(0.5)
 
     body = _json_body(

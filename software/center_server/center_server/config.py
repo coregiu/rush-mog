@@ -85,7 +85,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "service_name": "SmolVLA Center Server",
     },
     "action": {
-        "mode": "base_twist",  # raw | base_twist | hybrid | joint
+        "mode": "hybrid",  # raw | base_twist | hybrid | joint；默认底盘+机械臂
         # 动作向量中 [vx, vy, wz] 的下标
         "base_indices": [0, 1, 2],
         # True：模型输出是 [-1, 1] 归一化速度，按 max_* 缩放；

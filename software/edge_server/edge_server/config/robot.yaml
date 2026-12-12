@@ -455,6 +455,12 @@ edge_server:
       enabled: false
       endpoint: ""
 
+  # ---------------------------------------------------------------- 动作生成
+  action_generator:
+    # Center 的 arm_cmd 每次下发转成一条 JointTrajectory，到位时间 1s。
+    # 轨迹发布前仍由 SafetyChecker 做关节限位校验。
+    arm_trajectory_sec: 1.0
+
   # ---------------------------------------------------------------- 安全
   safety:
     obstacle_stop_distance: 0.35
@@ -471,6 +477,8 @@ edge_server:
     require_localization_for_nav: true
     localization_timeout_sec: 2.0
     localization_grace_sec: 1.5
+    # 与 Center action.joint_names 对应。当前只登记 j1..j5 的限位，
+    # 未包含夹爪；若第 6 个舵机是夹爪，需同时加 gripper 限位。
     joint_limits:
       j1: [-3.14, 3.14]
       j2: [-1.57, 2.09]

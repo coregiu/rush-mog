@@ -270,6 +270,17 @@ model:
 > 现场 IP 只在 env 文件里改，不要把 IP 写回 `config.yaml`。YAML 里显式写了
 > `edge_url` / `public_host` 时，仅在没有对应环境变量时才会生效。
 
+> 默认 `action.mode: hybrid`：前 3 维是 `[vx, vy, wz]`，`arm_start` 之后是
+> 机械臂关节，`/v1/infer` 同一帧返回 `base_cmd` 和 `arm_cmd`。机械臂维度必须
+> 与微调 checkpoint 一致；通用 `lerobot/smolvla_base` 只有 6 维动作
+> （3 底盘 + 3 臂），只映射 j1..j3，要控 j1..j5 需微调成 8 维动作空间。
+>
+> Edge 端要同步部署新版 `custom_msgs/ActionIntent`（新增 `arm_joint_names` /
+> `arm_positions`）和 `action_generator_node`，才会把 `arm_cmd` 发到
+> `/arm/trajectory`；只升级 Center 时旧 Edge 仍只消费 `base_cmd`。真正的舵机
+> 执行/IK 还需要 Edge 的 `arm_node` 与 STM32 固件接入，当前固件的 arm executor
+> 仍是桩。
+>
 > `lerobot/smolvla_base` 是通用 checkpoint，动作空间取决于训练机器人。
 > 控制本车必须使用本车数据微调的权重，并把 `action.mode` / `max_*` 调到匹配；
 > 只验证链路时先用 `action.mode: raw`，不要直接用通用权重控车。
@@ -618,7 +629,7 @@ Remove-NetFirewallRule -DisplayName "Rush-MOG Center Server (<port>)"
 | WSL 访问 `${CENTER_SERVER_IP}:8000` 失败 | WSL NAT 源地址可能不在防火墙放行的 `${RUSH_MOG_SUBNET}`；用 Edge 或 Windows 本机验证，不要只凭 WSL 判断服务异常 |
 | `pip install` 报 GBK 编码错误 | 设置 `$env:PYTHONUTF8="1"` 后重试（脚本已内置） |
 | 下载模型超时 | 使用 `HF_ENDPOINT=https://hf-mirror.com`（脚本默认）；或手动放置权重 |
-| 通用 checkpoint 警告 | `action.mode=base_twist` 但用的是 `lerobot/smolvla_base`；只能验证链路，控车需本车微调权重 |
+| 通用 checkpoint 警告 | `action.mode=hybrid` 但用的是 `lerobot/smolvla_base`；只能验证链路，控车/机械臂需本车微调权重 |
 
 ---
 
@@ -954,6 +965,7 @@ curl -s http://${EDGE_SERVER_IP}/api/center | python3 -m json.tool
 - [ ] Windows 任务状态 `Running` / Docker health `healthy`；
 - [ ] GPU 的 `nvidia-smi` 能看到 Python 进程或显存占用；
 - [ ] 日志无 `ERROR`、`CUDA out of memory`；
+- [ ] `action.mode=hybrid` 且模型 `action_dim > 3` 时，`/v1/infer` 同时返回非空 `base_cmd` 和 `arm_cmd`；
 - [ ] 通用 checkpoint 不直接用于控车（需本车微调权重）。
 
 ### 4.2 验收命令
@@ -1216,7 +1228,7 @@ Center → Edge：`POST http://<edge>/api/center/handshake`，
   "params_path": "/v1/params",
   "infer_port": 8000,
   "infer_path": "/v1/infer",
-  "params_json": "{\"action.mode\":\"base_twist\"}",
+  "params_json": "{\"action.mode\":\"hybrid\"}",
   "meta_json": "{\"protocol\":\"http-json-v1\",\"model\":{\"backend\":\"smolvla\"}}",
   "handshake": "startup",
   "timestamp": "2026-11-29T12:30:00+00:00"

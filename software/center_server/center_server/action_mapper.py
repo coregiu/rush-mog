@@ -20,7 +20,7 @@ from typing import Any, Iterable, Mapping
 from .errors import UnprocessableEntity
 
 _DEFAULTS: dict[str, Any] = {
-    "mode": "base_twist",
+    "mode": "hybrid",
     "base_indices": [0, 1, 2],
     "normalized": True,
     "max_linear_x": 0.5,
@@ -96,8 +96,12 @@ class ActionMapper:
         return cmd, clipped
 
     # ------------------------------------------------------------------- arm
-    def _arm(self, raw: list[float], start: int) -> tuple[dict, bool]:
+    def _arm(
+        self, raw: list[float], start: int
+    ) -> tuple[dict | None, bool]:
         values = raw[start:]
+        if not values:
+            return None, False
         clipped = False
         result: dict[str, float] = {}
         for offset, value in enumerate(values):
