@@ -18,6 +18,9 @@
 - **定位**：ICM-45686 + 轮式里程计 EKF、AMCL/TF、定位健康度与初始位姿；
 - **自主导航**：Nav2 或内置直航，目标校验、停滞检测、超时/急停；
 - **目标搜索**：颜色/YOLO 检测、激光测距、map 投影、前沿探索、确认、接近；
+- **YOLO 视觉识别页**：`http://<pi>/yolo` 实时画面 + 检测框 + 阈值/帧率调节；
+  模型放 `model/`，树莓派用 `onnxruntime` CPU 推理（不需要 torch/ultralytics），
+  页面关掉后自动停推理；手柄页 🦞 按钮是快捷开关（见 §5.12）；
 - **场景编排层（L3）**：网页/HTTP 语音文本 → `scenario_node` → 统一技能调用
   → 找物 / 跟随 / 取物；`voice_scenario_node` 保留为兼容入口；
 - **分层架构**：沿用 L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排、
@@ -73,7 +76,8 @@
   - `nav2_bringup`、`nav2_msgs`（Nav2 后端）
   - `slam_toolbox`（建图）
   - `robot_localization`（EKF）
-  - `ultralytics`（YOLO 检测）
+  - `onnxruntime`（`/yolo` 页面与 ONNX YOLO 推理；树莓派用 aarch64 wheel，见 §5.12）
+  - `ultralytics`（可选：目标搜索加载 `.pt` 权重的旧路径）
 - 消息包：`software/custom_msgs`（ament_cmake）
 
 > 原 v1 依赖 `audio_common_msgs`、`torch`、`librosa`、`pydantic`、`loguru`，这些不在
@@ -442,6 +446,10 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 | `POST /api/microphone/{start,stop,play,volume,list}` | 开始/停止录音、回放、音量、录音列表 |
 | `GET /api/microphone/recordings[/{name}]` | 录音列表 / 下载 WAV |
 | `GET /api/power` | 树莓派欠压/降频/温度/核心电压状态 |
+| `GET /yolo` | YOLO 识别页（实时画面叠框、阈值/帧率/模型信息；/yolo.html 的干净地址） |
+| `GET /api/yolo` | YOLO 状态：开关、模型、参数、最近一次统计 |
+| `GET /api/yolo/detections` | 最新检测框 + 帧尺寸/推理耗时；网页轮询即续租（停止轮询自动停推理） |
+| `POST /api/yolo` | 识别开关/参数：`enabled`、`conf`、`iou`、`fps`、`max_det`、`reset` |
 | `POST /api/voice` | 语音输入适配器（raw/form/JSON）→ 通用场景执行接口 |
 | `GET /api/voice` | 场景状态快照 + `/center/scenario_status` 最近一帧 |
 | `POST /api/scenario/execute` | 文本场景指令（JSON/form/raw）→ `/edge/scenario_command` |
@@ -884,6 +892,53 @@ python3 tests/sim_http_check.py
 已知边界：目标检测是真值、无轮胎/碰撞动力学、不编译固件 C 代码、Gazebo 未附带。
 完整说明见[仿真与无硬件调试](docs/SIMULATION.md)。
 
+### 5.12 YOLO 视觉识别（`/yolo`）
+
+浏览器打开 `http://<pi>/yolo`：左边是 MJPEG 实时画面 + 检测框，右边是阈值/帧率、
+检测列表和模型信息。推理在 Edge Server 进程内完成（onnxruntime CPU），
+浏览器只负责拉结果和画框，与手机/PC 性能无关。
+
+| 项 | 说明 |
+|---|---|
+| 模型 | `model/yolov8n.onnx`（YOLOv8n COCO，320×320，见 `model/README.md`） |
+| 依赖 | `onnxruntime`（Python，aarch64 wheel）；**不需要** torch/ultralytics |
+| 配置 | `edge.web.yolo.*`（`model`/`conf`/`iou`/`fps`/`max_det`/`threads`/`idle_timeout_ms`） |
+| 性能 | Pi 4B / 2 线程 / 320 输入：约 300–350 ms/帧；默认 1 fps（约多占半个核），2 fps 约 0.9 个核 |
+| 自动停止 | 页面每 250 ms 拉一次结果并续租；关页/切后台 15 s 后自动停推理 |
+
+```bash
+# 打开识别（网页会做这一步；curl 便于联调）
+curl -s -X POST http://<pi>/api/yolo -H 'Content-Type: application/json' \
+  -d '{"enabled":true,"conf":0.3,"fps":2}' | python3 -m json.tool
+# 拉检测结果（每次调用续租 15 s）
+curl -s http://<pi>/api/yolo/detections | python3 -m json.tool
+# 关掉识别
+curl -s -X POST http://<pi>/api/yolo -H 'Content-Type: application/json' -d '{"enabled":false}'
+```
+
+`/api/yolo/detections` 的检测框同时给出像素 `box=[x,y,w,h]`（原始相机分辨率，
+640×480）和归一化 `norm=[x,y,w,h]`（0~1）；网页用 `norm` 叠在 480×360 的图传上，
+因此图传送不送缩略图都不影响对齐。`state` 为 `idle/loading/ready/error`，
+`error`/`hint` 给出缺模型、缺 onnxruntime 等可操作的提示。
+
+安装 onnxruntime（树莓派通常无外网，先在开发机下 wheel）：
+
+```bash
+pip download onnxruntime==1.19.2 --only-binary=:all: \
+  --platform manylinux_2_28_aarch64 --python-version 310 --abi cp310 \
+  --implementation cp --no-deps -d ./wheels
+scp wheels/onnxruntime-*.whl ubuntu@<pi>:/tmp/
+ssh ubuntu@<pi> 'sudo python3 -m pip install --no-deps /tmp/onnxruntime-*.whl'
+```
+
+换模型：把 `.onnx` 放进 `model/`，按需改 `edge.web.yolo.model`；类别名优先读 ONNX
+metadata `names`，其次 `model/labels.txt`。模型许可证（COCO 权重 AGPL-3.0）与导出
+命令见 [`model/README.md`](model/README.md)。
+
+> 手柄页（`/`）右下角 🦞 是快捷开关：开启后在小画面上叠框；点 YOLO 状态徽标可
+> 打开 `/yolo` 完整页面。旧版依赖 `/sdcard/tf.min.js` + COCO-SSD 的浏览器推理
+> 已移除（ESP32 时代遗留），现在统一走服务端 ONNX。
+
 ---
 
 ## 6. 配置
@@ -951,7 +1006,7 @@ python3 tests/sim_http_check.py
 ```bash
 cd software/edge_server
 PYTHONPATH=.:$PYTHONPATH python3 -m pytest tests -q
-# 215 passed
+# 247 passed（另 1 个用例在无 custom_msgs 的环境自动 skip）
 ```
 
 单独跑健康检查（不依赖 ROS 图）：

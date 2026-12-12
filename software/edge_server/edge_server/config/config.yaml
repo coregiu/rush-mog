@@ -397,6 +397,17 @@ edge_server:
       stream_port: 8082
       root: ""
       sdcard_dir: ""
+      # 仿真无相机，YOLO 默认关闭；需要联调时置 true 并确认装了 onnxruntime。
+      yolo:
+        enabled: false
+        model: ""
+        conf: 0.25
+        iou: 0.45
+        fps: 1
+        max_det: 20
+        threads: 2
+        idle_timeout_ms: 15000
+        input_size: 0
     camera:
       enabled: false
       topic: "/camera/image_raw"

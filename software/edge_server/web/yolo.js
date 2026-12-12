@@ -1,264 +1,165 @@
-// ==================== YOLO 物体识别功能 ====================
-const yoloBtn = document.getElementById('yolo-btn');
-const detectionCanvas = document.getElementById('detection-canvas');
-const yoloStatusDot = document.getElementById('yolo-status-dot');
+// 手柄页的 YOLO 快捷开关：推理在树莓派 Edge Server 上（/api/yolo），
+// 页面只负责轮询检测框 + 在预览画面上叠框。详细参数/大画面见 /yolo。
+//
+// audio.js 会复用这个状态文本显示语音场景状态，所以 yoloStatusText 保持全局。
 const yoloStatusText = document.getElementById('yolo-status-text');
-const ctx = detectionCanvas.getContext('2d');
 
-let yoloEnabled = false;
-let yoloModel = null;
-let yoloDetectionTimer = null;
-let yoloLoading = false;
+(function () {
+    'use strict';
 
-// 颜色映射表（为不同类别分配不同颜色）
-const colorMap = {};
-const baseColors = [
-    '#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4', '#FFEAA7',
-    '#DDA0DD', '#98D8C8', '#F7DC6F', '#BB8FCE', '#85C1E9',
-    '#F1948A', '#82E0AA', '#F8C471', '#AED6F1', '#A3E4D7'
-];
+    const Yolo = window.Yolo;
+    const btn = document.getElementById('yolo-btn');
+    const canvas = document.getElementById('detection-canvas');
+    const camera = document.getElementById('camera');
+    const dot = document.getElementById('yolo-status-dot');
+    const badge = document.getElementById('yolo-status');
 
-function getColorForClass(className) {
-    if (!colorMap[className]) {
-        const index = Object.keys(colorMap).length % baseColors.length;
-        colorMap[className] = baseColors[index];
+    if (!Yolo || !btn || !canvas || !dot || !yoloStatusText) {
+        return;
     }
-    return colorMap[className];
-}
 
-// 动态加载 TensorFlow.js 依赖脚本（仅加载一次）
-// 注意：必须按顺序加载！coco-ssd.js 依赖 TensorFlow.js，所以先加载 tf.min.js，再加载 coco-ssd.js
-let scriptsLoaded = false;
-function loadDependencyScripts() {
-    return new Promise((resolve, reject) => {
-        if (scriptsLoaded) {
-            resolve();
+    const POLL_MS = 400;
+    let enabled = false;
+    let busy = false;
+    let timer = null;
+
+    function setDot(kind) {
+        const map = {
+            off: 'bg-gray-500',
+            ok: 'bg-green-500',
+            wait: 'bg-yellow-500 animate-pulse',
+            bad: 'bg-red-500',
+        };
+        dot.className = `w-2 h-2 rounded-full ${map[kind] || map.off}`;
+    }
+
+    function clearOverlay() {
+        try {
+            Yolo.clear(canvas);
+        } catch (error) {
+            // 画布不可用（极老浏览器/特殊渲染环境）时只丢叠框，不影响识别开关。
+        }
+    }
+
+    function drawOverlay(detections) {
+        try {
+            Yolo.drawDetections(canvas, camera, detections);
+        } catch (error) {
+            clearOverlay();
+        }
+    }
+
+    function apply(payload) {
+        const wasEnabled = enabled;
+        enabled = Boolean(payload && payload.enabled);
+        btn.style.backgroundColor = enabled ? '#FF6B6B' : '';
+
+        if (payload && (payload.error || payload.state === 'error')) {
+            setDot('bad');
+            yoloStatusText.textContent = 'YOLO 错误';
+        } else if (payload && payload.state === 'loading') {
+            setDot('wait');
+            yoloStatusText.textContent = '模型加载中…';
+        } else if (payload && payload.paused) {
+            setDot('wait');
+            yoloStatusText.textContent = 'YOLO 暂停';
+        } else if (enabled) {
+            const detections = Array.isArray(payload.detections) ? payload.detections : [];
+            const count = detections.length;
+            const names = [...new Set(detections.map((item) => item.label))];
+            setDot('ok');
+            yoloStatusText.textContent = count
+                ? `YOLO ${count} · ${names.slice(0, 2).join(', ')}`
+                : 'YOLO On · 无目标';
+            if (count) {
+                drawOverlay(detections);
+            } else {
+                clearOverlay();
+            }
+        } else {
+            setDot('off');
+            yoloStatusText.textContent = 'YOLO Off';
+            clearOverlay();
+        }
+
+        if (enabled && !wasEnabled) {
+            schedule(0);
+        }
+    }
+
+    function schedule(delay) {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(poll, delay);
+    }
+
+    async function poll() {
+        if (!enabled) {
             return;
         }
+        try {
+            const payload = await Yolo.api.detections();
+            apply(payload);
+        } catch (error) {
+            setDot('bad');
+            yoloStatusText.textContent = 'YOLO 连接失败';
+            console.warn('YOLO 轮询失败:', error);
+        }
+        if (enabled) {
+            schedule(POLL_MS);
+        }
+    }
 
-        function loadScript(src) {
-            return new Promise((res, rej) => {
-                const existing = document.querySelector(`script[src="${src}"]`);
-                if (existing) {
-                    res();
-                    return;
+    async function toggle() {
+        if (busy) {
+            return;
+        }
+        busy = true;
+        try {
+            if (!enabled && typeof startCameraStream === 'function') {
+                if (typeof isStreaming === 'undefined' || !isStreaming) {
+                    startCameraStream();
                 }
-                const script = document.createElement('script');
-                script.src = src;
-                script.onload = () => res();
-                script.onerror = () => rej(new Error(`Failed to load: ${src}`));
-                document.body.appendChild(script);
-            });
+            }
+            const payload = await Yolo.api.update({ enabled: !enabled });
+            apply(payload);
+            if (typeof updateStatus === 'function') {
+                updateStatus(enabled ? '🦞 YOLO ON' : '🦞 YOLO OFF');
+            }
+        } catch (error) {
+            setDot('bad');
+            yoloStatusText.textContent = 'YOLO 不可用';
+            console.warn('YOLO 切换失败:', error);
+        } finally {
+            busy = false;
         }
+    }
 
-        // 按顺序加载：先 TensorFlow.js，再 COCO-SSD
-        loadScript('/sdcard/tf.min.js')
-            .then(() => loadScript('/sdcard/coco-ssd.js'))
-            .then(() => {
-                scriptsLoaded = true;
-                resolve();
-            })
-            .catch(reject);
+    btn.addEventListener('click', toggle);
+    btn.addEventListener('touchstart', (event) => {
+        event.preventDefault();
+        toggle();
     });
-}
 
-// 加载YOLO模型（使用COCO-SSD本地模型）
-// 先动态加载 TensorFlow.js 和 COCO-SSD 依赖，再加载模型
-async function loadYoloModel() {
-    if (yoloModel) return yoloModel;
-    
-    yoloLoading = true;
-    yoloStatusDot.className = 'w-2 h-2 rounded-full bg-yellow-500 animate-pulse';
-    yoloStatusText.textContent = 'Loading dependencies...';
-    
-    try {
-        // 第一步：动态加载 TensorFlow.js 和 COCO-SSD
-        await loadDependencyScripts();
-        
-        yoloStatusText.textContent = 'Loading model...';
-        
-        // 第二步：使用本地模型路径加载COCO-SSD模型
-        // 必须指向 model.json 文件本身，而不是目录
-        yoloModel = await cocoSsd.load({
-            modelUrl: '/sdcard/models/coco-ssd/model.json'
+    // 状态徽标点击打开完整识别页（参数、检测列表、模型信息）。
+    if (badge) {
+        badge.style.cursor = 'pointer';
+        badge.title = '打开 YOLO 识别页';
+        badge.addEventListener('click', () => {
+            window.open('/yolo', '_blank', 'noopener');
         });
-        console.log('YOLO/COCO-SSD model loaded successfully');
-        
-        yoloStatusDot.className = 'w-2 h-2 rounded-full bg-green-500';
-        yoloStatusText.textContent = 'YOLO Ready';
-        yoloLoading = false;
-        
-        return yoloModel;
-    } catch (error) {
-        console.error('Failed to load YOLO model:', error);
-        yoloStatusDot.className = 'w-2 h-2 rounded-full bg-red-500';
-        yoloStatusText.textContent = 'Model load failed - check network';
-        yoloLoading = false;
-        
-        // 显示详细的错误信息和解决方案
-        alert(
-            'YOLO模型加载失败！\n\n' +
-            '请检查模型文件是否存在于正确路径：/sdcard/models/coco-ssd/model.json\n\n' +
-            '解决方案：\n' +
-            '1. 确认模型文件已正确上传到设备\n' +
-            '2. 检查文件路径是否正确\n' +
-            '3. 如果使用PlatformIO，请确保模型文件通过data目录上传\n\n' +
-            '错误详情：' + error.message
-        );
-        
-        return null;
     }
-}
 
-// 执行物体检测
-async function performDetection() {
-    if (!yoloEnabled || !yoloModel || !isStreaming) return;
-    
-    try {
-        // 检测物体
-        const predictions = await yoloModel.detect(cameraImg);
-        
-        // 清除Canvas
-        ctx.clearRect(0, 0, detectionCanvas.width, detectionCanvas.height);
-        
-        // 获取实际显示尺寸与Canvas尺寸的缩放比例
-        const displayWidth = cameraImg.clientWidth;
-        const displayHeight = cameraImg.clientHeight;
-        const scaleX = detectionCanvas.width / displayWidth;
-        const scaleY = detectionCanvas.height / displayHeight;
-        
-        // 绘制每个检测结果
-        predictions.forEach(prediction => {
-            const [x, y, width, height] = prediction.bbox;
-            const color = getColorForClass(prediction.class);
-            
-            // 缩放坐标到Canvas尺寸
-            const canvasX = x * scaleX;
-            const canvasY = y * scaleY;
-            const canvasW = width * scaleX;
-            const canvasH = height * scaleY;
-            
-            // 绘制检测框
-            ctx.strokeStyle = color;
-            ctx.lineWidth = 2;
-            ctx.strokeRect(canvasX, canvasY, canvasW, canvasH);
-            
-            // 绘制标签背景
-            const label = `${prediction.class} ${Math.round(prediction.score * 100)}%`;
-            ctx.font = 'bold 10px Arial';
-            const textWidth = ctx.measureText(label).width;
-            const labelHeight = 16;
-            
-            ctx.fillStyle = color;
-            ctx.fillRect(canvasX, canvasY - labelHeight, textWidth + 8, labelHeight);
-            
-            // 绘制标签文字
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillText(label, canvasX + 4, canvasY - 4);
-        });
-        
-        // 更新状态
-        if (predictions.length > 0) {
-            const classNames = [...new Set(predictions.map(p => p.class))];
-            yoloStatusText.textContent = `${predictions.length} objects: ${classNames.slice(0, 3).join(', ')}`;
-        } else {
-            yoloStatusText.textContent = 'No objects detected';
+    // 画面停掉时顺手关识别，避免看不见画面还在烧 CPU。
+    const originalStopCameraStream = stopCameraStream;
+    stopCameraStream = function () {
+        originalStopCameraStream();
+        if (enabled) {
+            enabled = false;
+            Yolo.api.update({ enabled: false }).catch(() => {});
         }
-        
-    } catch (error) {
-        console.error('Detection error:', error);
-    }
-}
-
-// 串行检测：上一次 detect 完成后再排下一次，避免重入把手机 CPU 打满
-async function yoloDetectionLoop() {
-    if (!yoloEnabled) return;
-    await performDetection();
-    if (yoloEnabled) {
-        yoloDetectionTimer = setTimeout(yoloDetectionLoop, 500);
-    }
-}
-
-// 切换YOLO开关
-async function toggleYolo() {
-    if (yoloLoading) return;
-    
-    if (!yoloEnabled) {
-        // 开启YOLO
-        if (!yoloModel) {
-            const model = await loadYoloModel();
-            if (!model) return;
-        }
-        
-        yoloEnabled = true;
-        yoloBtn.style.backgroundColor = '#FF6B6B'; // 红色表示开启
-        yoloStatusDot.className = 'w-2 h-2 rounded-full bg-green-500 animate-pulse';
-        yoloStatusText.textContent = 'YOLO On';
-        
-        // 开始串行检测（每 500ms 一次，但不会重叠）
-        yoloDetectionTimer = setTimeout(yoloDetectionLoop, 0);
-        
-        updateStatus('🎯 YOLO ON');
-        console.log('YOLO detection enabled');
-    } else {
-        // 关闭YOLO
-        yoloEnabled = false;
-        yoloBtn.style.backgroundColor = ''; // 恢复绿色
-        yoloStatusDot.className = 'w-2 h-2 rounded-full bg-gray-500';
+        btn.style.backgroundColor = '';
+        setDot('off');
         yoloStatusText.textContent = 'YOLO Off';
-        
-        // 停止检测
-        if (yoloDetectionTimer) {
-            clearTimeout(yoloDetectionTimer);
-            yoloDetectionTimer = null;
-        }
-        
-        // 清除Canvas
-        ctx.clearRect(0, 0, detectionCanvas.width, detectionCanvas.height);
-        
-        updateStatus('🎯 YOLO OFF');
-        console.log('YOLO detection disabled');
-    }
-}
-
-// YOLO按钮事件
-yoloBtn.addEventListener('mousedown', () => {
-    yoloBtn.classList.add('button-press');
-    toggleYolo();
-});
-yoloBtn.addEventListener('mouseup', () => {
-    yoloBtn.classList.remove('button-press');
-});
-yoloBtn.addEventListener('mouseleave', () => {
-    yoloBtn.classList.remove('button-press');
-});
-
-// 触摸事件
-yoloBtn.addEventListener('touchstart', async (e) => {
-    e.preventDefault();
-    yoloBtn.classList.add('button-press');
-    toggleYolo();
-});
-yoloBtn.addEventListener('touchend', (e) => {
-    e.preventDefault();
-    yoloBtn.classList.remove('button-press');
-});
-
-// 当摄像头流停止时，也停止YOLO检测
-const originalStopCamera = stopCameraStream;
-stopCameraStream = function() {
-    originalStopCamera();
-    if (yoloEnabled) {
-        yoloEnabled = false;
-        yoloBtn.style.backgroundColor = '';
-        yoloStatusDot.className = 'w-2 h-2 rounded-full bg-gray-500';
-        yoloStatusText.textContent = 'YOLO Off';
-        if (yoloDetectionTimer) {
-            clearTimeout(yoloDetectionTimer);
-            yoloDetectionTimer = null;
-        }
-        ctx.clearRect(0, 0, detectionCanvas.width, detectionCanvas.height);
-    }
-};
-
-       
+        clearOverlay();
+    };
+})();

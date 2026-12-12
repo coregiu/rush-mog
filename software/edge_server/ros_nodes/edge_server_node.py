@@ -65,6 +65,7 @@ from edge_server.utils.network_env import (
     edge_ip,
     edge_params_url,
 )
+from edge_server.yolo_service import YoloService
 from custom_msgs.msg import AudioData, SafetyState
 
 try:  # 相机/图传是可降级能力，缺失时网页仍可用
@@ -519,6 +520,20 @@ class EdgeServerNode(Node):
             self.camera_available,
         )
         self.mjpeg.start()
+        # YOLO 识别（/yolo 页面 + /api/yolo）：模型在包内 model/，onnxruntime 可选。
+        # 模型懒加载：网页第一次开启识别时才建 ONNX session，不影响开机时间。
+        self.yolo: Optional[YoloService] = None
+        yolo_cfg = dict(web_cfg.get("yolo") or {})
+        if bool(yolo_cfg.get("enabled", True)):
+            try:
+                self.yolo = YoloService(yolo_cfg, logger=self.get_logger())
+                self.get_logger().info(
+                    f"yolo service: model={self.yolo.model_path} (lazy load)"
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().warn(f"yolo service disabled: {exc}")
+        else:
+            self.get_logger().info("yolo service disabled by config")
         self._camera_sub = None
         self._cv_bridge = None
         if self.camera_enabled:
@@ -977,6 +992,25 @@ class EdgeServerNode(Node):
     def power_status(self) -> dict:
         return self.power.status()
 
+    # ---------------------------------------------------------------- yolo
+    def yolo_status(self) -> dict:
+        """``GET /api/yolo``：识别开关/模型/统计快照。"""
+        if self.yolo is None:
+            raise RuntimeError("YOLO 未启用（edge.web.yolo.enabled=false 或初始化失败）")
+        return self.yolo.status()
+
+    def yolo_detections(self) -> dict:
+        """``GET /api/yolo/detections``：最新检测框；网页轮询即续租。"""
+        if self.yolo is None:
+            raise RuntimeError("YOLO 未启用（edge.web.yolo.enabled=false 或初始化失败）")
+        return self.yolo.detections()
+
+    def yolo_update(self, fields: Mapping[str, Any]) -> dict:
+        """``POST /api/yolo``：开关/阈值/抽帧频率。"""
+        if self.yolo is None:
+            raise RuntimeError("YOLO 未启用（edge.web.yolo.enabled=false 或初始化失败）")
+        return self.yolo.update(fields)
+
     def speaker_status(self) -> dict:
         return self.speaker.status()
 
@@ -1397,6 +1431,12 @@ class EdgeServerNode(Node):
         started = time.monotonic()
         try:
             frame = self._cv_bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
+            # 识别吃原始分辨率（图传会缩到 stream_width）；未开启时 submit 直接丢弃。
+            if self.yolo is not None:
+                try:
+                    self.yolo.submit_frame(frame)
+                except Exception:  # noqa: BLE001 - 识别异常不能影响图传
+                    pass
             width = int(self._stream_width)
             if width > 0 and frame.shape[1] > width:
                 height = int(self._stream_height)
@@ -2005,6 +2045,11 @@ class EdgeServerNode(Node):
             worker = self._jpeg_worker
             if worker is not None and worker.is_alive():
                 worker.join(timeout=1.0)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if self.yolo is not None:
+                self.yolo.stop()
         except Exception:  # noqa: BLE001
             pass
         try:

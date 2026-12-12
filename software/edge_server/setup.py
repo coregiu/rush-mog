@@ -15,6 +15,8 @@ setup(
         (os.path.join("share", package_name, "launch"), glob("launch/*.launch.py")),
         (os.path.join("share", package_name, "config"), glob("edge_server/config/*.yaml")),
         (os.path.join("share", package_name, "web"), glob("web/*")),
+        # YOLO 模型/类别名随包装到 share/edge_server/model（/yolo 页面与目标检测用）。
+        (os.path.join("share", package_name, "model"), glob("model/*")),
     ],
     install_requires=["setuptools"],
     zip_safe=True,

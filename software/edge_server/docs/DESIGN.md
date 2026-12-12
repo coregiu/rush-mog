@@ -1648,7 +1648,9 @@ scenario_node（兼容名 voice_scenario_node）
 | `web/ps2.js` / `ps2.css` | 手柄视觉与交互 |
 | `web/dashboard.html` / `dashboard.js` | 数字孪生：EDGE + ROS 2 合并节点、BOM 硬件矩阵、蓝牙音箱/语音播报/麦克风录音面板 |
 | `web/audio.js` | 音频控制（与运动链路独立） |
-| `web/yolo.js` | 视觉检测展示 |
+| `web/yolo.html` / `yolo-page.js` / `yolo.css` | `/yolo` 识别页：图传 + 叠框 + 阈值/帧率/模型信息 |
+| `web/yolo-common.js` | 页面共用的 `/api/yolo` 客户端与画框（手柄页 🦞 也复用） |
+| `web/yolo.js` | 手柄页 🦞 快捷开关：调用服务端 ONNX 推理并叠框（不再依赖 tfjs/COCO-SSD） |
 
 注意：`/cmd` 只接受**纯文本**，不要发 JSON；页面改动后要 `colcon build` + `systemctl restart`，浏览器再 Ctrl-F5。
 
