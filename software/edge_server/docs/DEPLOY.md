@@ -845,7 +845,7 @@ ssh $PI 'sudo journalctl -u edge_server -n 50 --no-pager'
 | 改动 | 需要同步 | 需要构建 | 需要重启服务 | 备注 |
 |---|---|---|---|---|
 | 节点 Python 逻辑 | `edge_server` | `edge_server` | 是 | 最常见 |
-| `web/` 页面/JS/CSS | `edge_server` | `edge_server` | 建议重启 | 构建会把 web 装到 install；浏览器强刷 |
+| `web/` 页面/JS/CSS | `edge_server` | `edge_server` | 建议重启 | 构建会把 web 装到 install；静态资源缓存 30 天，浏览器必须 Ctrl-F5（或改文件名/加 `?v=`） |
 | `launch/`（含 `edge_server_deploy.launch.py`）、`config/robot.yaml` | `edge_server` | `edge_server` | 是 | 部署 launch 随构建装进 install；运行配置仍以远程 `deploy.yaml` 为准 |
 | `package.xml` / `setup.py` / 入口点 | `edge_server` | `custom_msgs edge_server` 或清理后全量 | 是 | 入口点变化必须重装 |
 | `custom_msgs` | `custom_msgs` + `edge_server` | 两者都构建 | 是 | 所有使用该消息的进程都需重启 |

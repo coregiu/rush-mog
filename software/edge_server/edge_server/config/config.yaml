@@ -397,6 +397,8 @@ edge_server:
       stream_port: 8082
       root: ""
       sdcard_dir: ""
+      model_root: ""
+      # 静态页面/脚本/模型缓存 30 天；实时数据仍 no-store（见 edge_web._STATIC_CACHE）。
       # 仿真无相机，YOLO 默认关闭；需要联调时置 true 并确认装了 onnxruntime。
       yolo:
         enabled: false

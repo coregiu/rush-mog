@@ -38,6 +38,11 @@ _MODULE_STALE_SEC = 15.0
 _MAX_FORM_BYTES = 8192
 _MAX_PARAM_BYTES = 65536
 
+# 静态页面/脚本/图片/模型都是只读资源：浏览器缓存 30 天，减少 Pi 的 Wi-Fi 流量。
+# 实时数据（/api/*、/status、SSE、MJPEG）走 no-store，dashboard 不受影响。
+# 注意：页面/JS 改动后，浏览器要 Ctrl-F5 强制刷新（或改文件名/加 ?v=）。
+_STATIC_CACHE = "public, max-age=2592000"
+
 # 干净的页面地址 -> 静态文件；/yolo 是 YOLO 识别页的入口。
 _STATIC_ALIASES = {
     "/yolo": "/yolo.html",
@@ -61,6 +66,7 @@ _CONTENT_TYPES = {
     ".ico": "image/x-icon",
     ".wasm": "application/wasm",
     ".woff2": "font/woff2",
+    ".onnx": "application/octet-stream",
     ".bin": "application/octet-stream",
 }
 
@@ -191,12 +197,14 @@ class EdgeHttpApp:
         *,
         static_root: str = "",
         sdcard_root: str = "",
+        model_root: str = "",
         stream_port: int = 8080,
         proxy_timeout_sec: float = 2.5,
     ) -> None:
         self.runtime = runtime
         self.static_root = str(static_root or "")
         self.sdcard_root = str(sdcard_root or "")
+        self.model_root = str(model_root or "") or _default_model_root()
         self.stream_port = int(stream_port)
         self.proxy_timeout_sec = max(0.2, float(proxy_timeout_sec))
         self._modules: Dict[str, ModuleRecord] = {}
@@ -612,6 +620,11 @@ class EdgeHttpApp:
             candidate = self._safe_path(self.sdcard_root, request_path[8:])
             if candidate and os.path.isfile(candidate):
                 return candidate, _content_type(candidate)
+        # /model/*：模型目录（yolov8n.onnx/labels.txt）只读下载，同样 30 天缓存。
+        if request_path.startswith("/model/"):
+            candidate = self._safe_path(self.model_root, request_path[len("/model/") :])
+            if candidate and os.path.isfile(candidate):
+                return candidate, _content_type(candidate)
         return None
 
     def stream_redirect(self, host_header: str) -> str:
@@ -619,6 +632,18 @@ class EdgeHttpApp:
         if not host:
             host = str(getattr(self.runtime, "ip_address", "") or "127.0.0.1")
         return f"http://{host}:{self.stream_port}/stream"
+
+
+def _default_model_root() -> str:
+    """``share/edge_server/model``；源码树运行时回退到 ``<pkg>/model``。"""
+    try:
+        from ament_index_python.packages import get_package_share_directory
+
+        return os.path.join(get_package_share_directory("edge_server"), "model")
+    except Exception:  # noqa: BLE001 - 无 ROS 环境/源码运行
+        return os.path.abspath(
+            os.path.join(os.path.dirname(__file__), os.pardir, "model")
+        )
 
 
 def _int_or(value: Any, default: int) -> int:
@@ -1368,6 +1393,8 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", location)
             self.send_header("Content-Length", "0")
+            # 图传地址是实时资源，不能进静态缓存。
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             return
 
@@ -1388,16 +1415,14 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_text(500, "Failed to open file", head_only=head_only)
             return
-        no_cache = path.endswith(".html") or path.startswith("/yolo") or path in {
-            "/dashboard.js",
-            "/dashboard.css",
-        }
+        # 页面/脚本/图片/模型统一缓存 30 天；实时数据走 /api/*、SSE、MJPEG 的 no-store。
+        # 更新页面后用 Ctrl-F5（或改文件名/加 ?v=）绕开浏览器缓存。
         self._send_bytes(
             200,
             data,
             content_type,
             head_only=head_only,
-            cache="no-cache" if no_cache else "public, max-age=36000",
+            cache=_STATIC_CACHE,
         )
 
     # ------------------------------------------------------------- request

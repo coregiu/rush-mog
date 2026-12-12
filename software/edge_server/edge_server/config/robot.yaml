@@ -125,6 +125,9 @@ edge_server:
       stream_port: 8080
       root: ""                     # 空 = share/edge_server/web
       sdcard_dir: ""               # /sdcard/* 映射目录，空则 404
+      model_root: ""               # /model/* 映射目录，空 = share/edge_server/model
+      # 静态页面/脚本/模型统一 Cache-Control: public, max-age=2592000（30 天）；
+      # /api/*、/status、SSE、MJPEG 仍是 no-store。改页面后浏览器要 Ctrl-F5。
       # YOLO 识别（http://<pi>/yolo）。模型放 model/，只需要 onnxruntime（无需 torch）。
       # 网页轮询 /api/yolo/detections 时才会推理；页面关掉 idle_timeout_ms 后自动停。
       yolo:

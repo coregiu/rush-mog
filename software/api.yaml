@@ -733,6 +733,42 @@ paths:
                 type: string
                 example: ""
 
+  /model/{name}:
+    get:
+      tags: [Edge Server]
+      summary: 模型文件下载（30 天缓存）
+      description: |
+        只读下载 Edge Server 的 `model/` 目录（`yolov8n.onnx`、`labels.txt` 等）。
+        与静态页面一样返回 `Cache-Control: public, max-age=2592000`；
+        实时数据（`/api/*`、`/status`、SSE、MJPEG）不缓存。
+      operationId: edgeModelFile
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+          example: yolov8n.onnx
+      responses:
+        '200':
+          description: 模型文件
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              example: "public, max-age=2592000"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: 文件不存在
+          content:
+            text/plain:
+              schema:
+                type: string
+
   /cmd:
     post:
       tags: [Edge Server]
