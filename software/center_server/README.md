@@ -413,20 +413,20 @@ curl -X POST http://127.0.0.1:8000/v1/params \
   "task_id": "pick-cup-001",
   "session_id": "robot-01",
   "instruction": "把红色杯子拿起来",
-  "actions": [[0.12, -0.03, 0.05, 0.10, -0.20, 0.30], [0.10, -0.02, 0.04, 0.08, -0.18, 0.28]],
-  "action": [0.12, -0.03, 0.05, 0.10, -0.20, 0.30],
-  "action_dim": 6,
+  "actions": [[0.12, -0.03, 0.05, 0.10, -0.20, 0.30, 0.0, 0.0, 0.8], [0.10, -0.02, 0.04, 0.08, -0.18, 0.28, 0.0, 0.0, 0.7]],
+  "action": [0.12, -0.03, 0.05, 0.10, -0.20, 0.30, 0.0, 0.0, 0.8],
+  "action_dim": 9,
   "chunk_size": 2,
   "base_cmd": {
     "linear": {"x": 0.06, "y": -0.012, "z": 0.0},
     "angular": {"x": 0.0, "y": 0.0, "z": 0.05}
   },
-  "arm_cmd": {"j1": 0.10, "j2": -0.20, "j3": 0.30},
+  "arm_cmd": {"j1": 0.10, "j2": -0.20, "j3": 0.30, "j4": 0.0, "j5": 0.0, "gripper": 0.8},
   "mapped": {
     "mode": "hybrid",
-    "raw": [0.12, -0.03, 0.05, 0.10, -0.20, 0.30],
+    "raw": [0.12, -0.03, 0.05, 0.10, -0.20, 0.30, 0.0, 0.0, 0.8],
     "base_cmd": {"linear": {"x": 0.06, "y": -0.012, "z": 0.0}, "angular": {"x": 0.0, "y": 0.0, "z": 0.05}},
-    "arm_cmd": {"j1": 0.10, "j2": -0.20, "j3": 0.30},
+    "arm_cmd": {"j1": 0.10, "j2": -0.20, "j3": 0.30, "j4": 0.0, "j5": 0.0, "gripper": 0.8},
     "clipped": false
   },
   "model": {"backend": "smolvla", "path": "lerobot/smolvla_base", "device": "cuda", "dtype": "float16"},
@@ -611,10 +611,11 @@ SmolVLA 只输出向量，不携带“这是速度还是关节”的语义；映
 其他参数：`action.deadband`（m/s，小于该值归零）、`action.invert`（逐轴取反）、
 `action.joint_limits`（关节限位）、`action.arm_start`、`action.round_digits`。
 
-> `action.joint_names` 只是动作向量的标签，不是硬件通道定义。当前仓库没有
-> 给出 j1..j5 对应的物理轴，动作空间里也没有夹爪。若硬件是 5 关节 + 1 夹爪，
-> 建议微调成 9 维动作空间 `[vx, vy, wz, j1..j5, gripper]`，并在
-> `joint_names`/`joint_limits` 中显式加入 `gripper`。
+> 本车机械臂按 **5 关节 + 1 夹爪**配置，`action.joint_names` 默认是
+> `["j1", "j2", "j3", "j4", "j5", "gripper"]`，目标动作空间为 9 维
+> `[vx, vy, wz, j1..j5, gripper]`。j1..j5 的具体物理轴由机械臂定义；
+> `gripper` 限位暂用 `[0, 1]` 占位，需按实际夹爪协议修改。通用 6 维
+> checkpoint 仍只能映射 j1..j3，要控制 j4/j5/夹爪需 9 维微调权重。
 
 > 对通用 `lerobot/smolvla_base`，输出动作通常对应训练机器人的关节/末端。
 > 请先把 `action.mode` 设为 `raw` 或 `joint` 验证链路，再微调出适合本车的
@@ -716,7 +717,7 @@ response: actions[T][D] + base_cmd(第 1 步) + arm_cmd(第 1 步)
 
 1. **发原始相机帧**，不要发 `MultiModalPreprocessor` 缩放后的 224×224 图；
    SmolVLA 需要较高分辨率。
-2. **state 顺序固定**：例如 `[x, y, yaw, j1..j5]`，与微调数据一致；
+2. **state 顺序固定**：例如 `[x, y, yaw, j1..j5]`（有夹爪反馈时再加 `gripper`），与微调数据一致；
    服务端只做补零/截断，不猜测语义。
 3. **按 8–15 Hz 发请求**，但不要阻塞 ROS 定时器：用后台线程/异步队列，
    只保留最新帧，避免 Wi-Fi/GPU 抖动拖垮控制循环。

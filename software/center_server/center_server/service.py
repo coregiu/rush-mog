@@ -41,6 +41,7 @@ class InferenceService:
         self.engine = engine or create_engine(self.model_cfg)
         self.mapper = ActionMapper(self.cfg.get("action") or {})
         self.started_at = time.time()
+        self._layout_warned = False
         if self.model_cfg.get("preload"):
             try:
                 self.engine.ensure_loaded()
@@ -64,6 +65,39 @@ class InferenceService:
                 self.model_cfg.get("path"),
                 self.mapper.mode,
             )
+
+    def _warn_if_action_dim_mismatch(self) -> None:
+        """模型动作维度与 base_indices + joint_names 不一致时告警一次。"""
+
+        if self._layout_warned or self.mapper.mode not in {"hybrid", "joint"}:
+            return
+        model = self.engine.status()
+        raw_dim = model.get("action_dim")
+        try:
+            action_dim = int(raw_dim)
+        except (TypeError, ValueError):
+            return
+        if action_dim <= 0:
+            return
+        self._layout_warned = True
+        base_dims = (
+            len(self.mapper.base_indices) if self.mapper.mode == "hybrid" else 0
+        )
+        expected = base_dims + len(self.mapper.joint_names)
+        if action_dim == expected:
+            return
+        LOGGER.warning(
+            "动作维度不匹配: 模型 action_dim=%d，配置期望 %d "
+            "(%d 底盘 + %d 机械臂/夹爪: %s)；实际只会映射前 %d 个关节。"
+            "请用 %d 维动作空间重新微调，或按模型维度调整 joint_names。",
+            action_dim,
+            expected,
+            base_dims,
+            len(self.mapper.joint_names),
+            ", ".join(self.mapper.joint_names),
+            max(0, action_dim - base_dims),
+            expected,
+        )
 
     # ----------------------------------------------------------------- health
     def status(self) -> dict[str, Any]:
@@ -292,6 +326,7 @@ class InferenceService:
         # 先确保模型已加载：模型 checkpoint 可能覆盖配置里的相机键/状态维度，
         # 后面的图像校验必须使用最终 schema。
         self.engine.ensure_loaded()
+        self._warn_if_action_dim_mismatch()
         images, image_warnings = self._build_images(body.get("images"))
         warnings.extend(image_warnings)
         state, state_warnings = self._build_state(body.get("state"))

@@ -98,7 +98,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "invert": [False, False, False],
         # hybrid 模式下机械臂动作从动作向量的第几位开始
         "arm_start": 3,
-        "joint_names": ["j1", "j2", "j3", "j4", "j5"],
+        "joint_names": ["j1", "j2", "j3", "j4", "j5", "gripper"],
         "joint_limits": {},
         "round_digits": 6,
     },

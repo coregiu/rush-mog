@@ -271,9 +271,11 @@ model:
 > `edge_url` / `public_host` 时，仅在没有对应环境变量时才会生效。
 
 > 默认 `action.mode: hybrid`：前 3 维是 `[vx, vy, wz]`，`arm_start` 之后是
-> 机械臂关节，`/v1/infer` 同一帧返回 `base_cmd` 和 `arm_cmd`。机械臂维度必须
-> 与微调 checkpoint 一致；通用 `lerobot/smolvla_base` 只有 6 维动作
-> （3 底盘 + 3 臂），只映射 j1..j3，要控 j1..j5 需微调成 8 维动作空间。
+> 5 个臂关节 + 1 个夹爪，共 9 维动作空间
+> `[vx, vy, wz, j1, j2, j3, j4, j5, gripper]`，`/v1/infer` 同一帧返回
+> `base_cmd` 和 `arm_cmd`。`action.joint_limits.gripper` 暂用 `[0, 1]` 占位，
+> 需按实际夹爪协议修改。通用 `lerobot/smolvla_base` 只有 6 维动作
+> （3 底盘 + 3 臂），只映射 j1..j3；要控制 j4/j5/夹爪需 9 维微调权重。
 >
 > Edge 端要同步部署新版 `custom_msgs/ActionIntent`（新增 `arm_joint_names` /
 > `arm_positions`）和 `action_generator_node`，才会把 `arm_cmd` 发到

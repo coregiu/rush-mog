@@ -12,6 +12,7 @@ class ReverseHandler:
         self.rev_speed = float(cfg.get("reverse_speed", 0.3))
         self.rev_dist = float(cfg.get("reverse_distance", 0.5))
         self.operation_timeout = float(cfg.get("operation_timeout", 5.0))
+        # 急停/复位只动 5 个臂关节；夹爪不参与自动复位，保持当前位置。
         self.arm_joint_names = list(
             cfg.get("arm_joint_names", ["j1", "j2", "j3", "j4", "j5"])
         )

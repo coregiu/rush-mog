@@ -477,14 +477,15 @@ edge_server:
     require_localization_for_nav: true
     localization_timeout_sec: 2.0
     localization_grace_sec: 1.5
-    # 与 Center action.joint_names 对应。当前只登记 j1..j5 的限位，
-    # 未包含夹爪；若第 6 个舵机是夹爪，需同时加 gripper 限位。
+    # 5 关节 + 1 夹爪，与 Center action.joint_names 顺序一致。
+    # gripper 限位按实际夹爪协议修改（0=闭合，1=张开 的占位）。
     joint_limits:
       j1: [-3.14, 3.14]
       j2: [-1.57, 2.09]
       j3: [-1.57, 2.09]
       j4: [-3.14, 3.14]
       j5: [-3.14, 3.14]
+      gripper: [0.0, 1.0]
 
   velocity_mux:
     publish_rate: 20
@@ -622,11 +623,11 @@ edge_server:
         type: arm
         topic: "/arm/joint_states"
         message_type: "sensor_msgs/msg/JointState"
-        joint_names: ["j1", "j2", "j3", "j4", "j5"]
+        joint_names: ["j1", "j2", "j3", "j4", "j5", "gripper"]
         expected_rate_hz: 10.0
         timeout_sec: 2.0
         required: false
-        description: "arm feedback not implemented yet"
+        description: "arm feedback not implemented yet (5 joints + gripper)"
       base:
         type: base
         topic: "/base/status"
