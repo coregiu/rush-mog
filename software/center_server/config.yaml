@@ -65,9 +65,11 @@ model:
 action:
   # raw：只返回模型动作；base_twist：前 3 维映射为 [vx, vy, wz]；
   # hybrid：前 3 维速度 + 其余机械臂；joint：全部按机械臂关节。
-  # 注意：base_twist/hybrid 需要在本车上微调过的动作空间；lerobot/smolvla_base
-  #       是通用权重，动作空间取决于训练机器人，不能直接当底盘速度策略使用。
-  mode: "base_twist"
+  # hybrid 是“小车移动 + 机械臂操作”的默认模式。
+  # 注意：机械臂维度 = 模型 action_dim - len(base_indices)。通用
+  # lerobot/smolvla_base 是 6 维动作（3 底盘 + 3 臂），只能映射 j1..j3；
+  # 要控制 j1..j5 需微调成 8 维动作空间（3 底盘 + 5 关节）。
+  mode: "hybrid"
   base_indices: [0, 1, 2]
   normalized: true                # true：模型输出 [-1,1]，按 max_* 缩放
   max_linear_x: 0.5               # m/s
@@ -76,6 +78,10 @@ action:
   deadband: 0.0
   invert: [false, false, false]   # 电机/坐标方向不一致时逐轴取反
   arm_start: 3
+  # joint_names 只是动作向量第 4 维起的标签，不代表硬件已经定义/接线了 5 个
+  # 独立关节；仓库目前没有给出 j1..j5 对应的物理轴（底座/肩/肘/腕等）。
+  # 夹爪不在当前动作空间：如果第 6 个舵机是夹爪，需要微调成
+  # [vx, vy, wz, j1..j5, gripper] 9 维动作空间，并在这里补 "gripper" 和限位。
   joint_names: ["j1", "j2", "j3", "j4", "j5"]
   joint_limits:
     j1: [-3.14, 3.14]
@@ -83,6 +89,7 @@ action:
     j3: [-1.57, 2.09]
     j4: [-3.14, 3.14]
     j5: [-3.14, 3.14]
+    # gripper: [0.0, 1.0]          # 夹爪接入后再启用
   round_digits: 6
 
 logging:

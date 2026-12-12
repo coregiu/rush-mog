@@ -913,6 +913,11 @@ python3 tests/sim_http_check.py
 - `navigation.backend`（auto/nav2/direct） / `stuck_timeout_sec`
 - `search.standoff_distance` / `confirm_hits` / `explore_coverage`
 - `velocity_mux.priorities`
+- `action_generator.arm_trajectory_sec`：Center `arm_cmd` → `/arm/trajectory` 的到位时间
+- Center `action.mode=hybrid` 时，`arm_cmd` 经 `ActionIntent.arm_*` 下发；
+  升级后必须重建 `custom_msgs`（消息新增了 `arm_joint_names`/`arm_positions`）
+- `/arm/trajectory` 由 `action_generator_node` 发布；真正的舵机执行/IK 仍取决于
+  `arm_node` 与 STM32 固件接入（当前固件的 arm executor 仍是桩）
 - `task_manager.execution_hold_sec`
 - `health.publish_rate` / `startup_grace_sec` / `strict_unknown`
 - `health.http.host` / `port` / `api_key`

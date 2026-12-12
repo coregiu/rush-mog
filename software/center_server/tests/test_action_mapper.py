@@ -71,6 +71,13 @@ def test_hybrid_maps_arm_and_applies_limits():
     assert result["clipped"] is True
 
 
+def test_hybrid_without_arm_dims_returns_none_arm():
+    mapper = ActionMapper({"mode": "hybrid", "arm_start": 3})
+    result = mapper.map([0.2, 0.0, 0.0])
+    assert result["base_cmd"]["linear"]["x"] == pytest.approx(0.1)
+    assert result["arm_cmd"] is None
+
+
 def test_joint_mode():
     mapper = ActionMapper({"mode": "joint", "joint_names": ["j1", "j2"]})
     result = mapper.map([0.1, 0.2])

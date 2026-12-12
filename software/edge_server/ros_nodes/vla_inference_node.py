@@ -154,6 +154,8 @@ class VLAInferenceNode(Node):
         intent.goal_y = float(intent_dto.goal_y)
         intent.goal_yaw = float(intent_dto.goal_yaw)
         intent.waypoint = intent_dto.waypoint
+        intent.arm_joint_names = list(intent_dto.arm_joint_names)
+        intent.arm_positions = [float(value) for value in intent_dto.arm_positions]
         self.pub_intent.publish(intent)
 
         result = InferenceResult()

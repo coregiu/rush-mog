@@ -957,7 +957,7 @@ QoS：
 
 - 规则桩：停止/前进/后退/左转/右转/左移/右移；
 - 任务意图：建图/探索/搜索/导航/回家；
-- `predict(data) -> ActionIntentDTO`，字段：`task_id, target, intent, value, confidence, reverse_request, task_type, object_label, goal_x/y/yaw, waypoint, source`；
+- `predict(data) -> ActionIntentDTO`，字段：`task_id, target, intent, value, confidence, reverse_request, task_type, object_label, goal_x/y/yaw, waypoint, source, arm_joint_names, arm_positions`；
 - 真实模型替换 `_load_model()` 与 `predict()` 即可，接口不变；
 - 置信度 < `confidence_threshold` → `needs_confirmation` → `PAUSED`。
 
@@ -970,7 +970,8 @@ QoS：
 | `stub` | 只用规则桩，不访问网络 |
 
 - **地址发现**：Center 启动/心跳时 `POST /api/center/handshake`（JSON 或表单）上报 IP、端口、`infer_url`；Edge 记录快照，`vla_inference_node` 每 `remote.discovery_interval_sec`（默认 5s）从 `remote.discovery_url`（默认 `http://127.0.0.1/api/center`）拉取地址，调用 Center 的 `/v1/infer`；
-- Center 返回 `base_cmd`（第一步速度）→ 按幅值映射成单个意图：前进/后退/左移/右移/左转/右转/停止；`ActionIntentDTO.source` 标记 `stub`/`remote`；
+- Center 返回 `base_cmd`（第一步速度）→ 按幅值映射成单个底盘意图：前进/后退/左移/右移/左转/右转/停止；
+- Center `action.mode=hybrid` 时同时返回 `arm_cmd`（第一步关节目标）→ 填入 `ActionIntentDTO.arm_joint_names/arm_positions` → `custom_msgs/ActionIntent` → `action_generator_node` 经关节限位校验后发布 `/arm/trajectory`；`ActionIntentDTO.source` 标记 `stub`/`remote`；
 - 远程调用在 `vla_inference_node` 的 `ThreadPoolExecutor(1)` 里执行：单飞 + 只保留最新帧，不阻塞 ROS 定时器；急停/切模式后丢弃过期结果；
 - 失败后进入 `retry_after_sec`（默认 5s）降级窗口并告警；`auto` 在恢复后自动回到远程推理；
 - 配置：`vla_engine.remote.*`（`timeout_sec`、`max_rate_hz`、`api_key`、`image_key`、`confidence`、`fallback_to_rules` 等）；握手字段与部署见 `software/edge_server/README.md` §5.5.1 和 `software/center_server/deploy/DEPLOY.md`。

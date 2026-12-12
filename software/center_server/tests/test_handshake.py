@@ -73,7 +73,7 @@ def test_payload_reports_ip_port_and_endpoints():
         assert payload["status"] == "ok"
 
         params = json.loads(payload["params_json"])
-        assert params["action.mode"] == "base_twist"
+        assert params["action.mode"] == "hybrid"
         assert "action.max_linear_x" in params
 
         meta = json.loads(payload["meta_json"])

@@ -187,16 +187,27 @@ class ActionGeneratorNode(Node):
             # 建图/导航/搜索任务由导航节点控制底盘，VLA 单步通道让出
             self._publish_stop()
             return
-        if self.latest_scan is None:
-            # 无雷达数据时按 DESIGN.md 11 的异常策略拒绝运动
+        twist = self.planner.intent_to_twist(intent)
+        base_moving = any(
+            abs(value) > 1e-9
+            for value in (
+                twist.linear.x,
+                twist.linear.y,
+                twist.angular.z,
+            )
+        )
+        if self.latest_scan is None and base_moving:
+            # 无雷达数据时按 DESIGN.md 11 的异常策略拒绝底盘运动；
+            # 纯机械臂帧（底盘速度为 0）不受此限制。
             self._warn_throttled("no laser data, motion rejected")
             self._publish_stop()
             return
 
-        twist = self.planner.intent_to_twist(intent)
-        laser = self.latest_scan.ranges
-        angle_min = self.latest_scan.angle_min
-        angle_increment = self.latest_scan.angle_increment
+        laser = self.latest_scan.ranges if self.latest_scan is not None else None
+        angle_min = self.latest_scan.angle_min if self.latest_scan is not None else None
+        angle_increment = (
+            self.latest_scan.angle_increment if self.latest_scan is not None else None
+        )
         ok, reason = self.safety.check_twist(
             twist, laser, angle_min, angle_increment
         )
@@ -212,7 +223,7 @@ class ActionGeneratorNode(Node):
         self.last_twist = twist
         self.last_cmd_time = now
 
-        if intent.target == "arm":
+        if intent.target == "arm" or len(intent.arm_positions) > 0:
             traj = self.planner.intent_to_arm_traj(intent, self.latest_joint)
             if traj is not None:
                 arm_ok, arm_reason = self.safety.check_arm_traj(

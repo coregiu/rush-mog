@@ -284,7 +284,7 @@ Center Server 在 HTTP 端口绑定成功后，由后台线程向 Edge 发送：
   "health_port": 8000, "health_path": "/v1/health",
   "params_port": 8000, "params_path": "/v1/params",
   "infer_port": 8000,  "infer_path": "/v1/infer",
-  "params_json": "{\"action.mode\":\"base_twist\",\"action.max_linear_x\":0.5}",
+  "params_json": "{\"action.mode\":\"hybrid\",\"action.max_linear_x\":0.5}",
   "meta_json": "{\"protocol\":\"http-json-v1\",\"capabilities\":[\"infer\"],\"model\":{\"backend\":\"smolvla\"}}",
   "handshake": "startup",
   "timestamp": "2026-11-15T05:20:00+00:00"
@@ -320,7 +320,7 @@ curl -s http://127.0.0.1:8000/v1/params | python3 -m json.tool
   "ok": true,
   "module": "center",
   "params": [
-    {"key": "action.mode", "label": "动作映射模式", "value": "base_twist",
+    {"key": "action.mode", "label": "动作映射模式", "value": "hybrid",
      "type": "enum", "options": ["raw", "base_twist", "hybrid", "joint"],
      "group": "动作映射", "editable": true},
     {"key": "action.max_linear_x", "label": "最大线速度 X", "value": 0.5,
@@ -413,20 +413,20 @@ curl -X POST http://127.0.0.1:8000/v1/params \
   "task_id": "pick-cup-001",
   "session_id": "robot-01",
   "instruction": "把红色杯子拿起来",
-  "actions": [[0.12, -0.03, 0.05], [0.10, -0.02, 0.04]],
-  "action": [0.12, -0.03, 0.05],
-  "action_dim": 3,
+  "actions": [[0.12, -0.03, 0.05, 0.10, -0.20, 0.30], [0.10, -0.02, 0.04, 0.08, -0.18, 0.28]],
+  "action": [0.12, -0.03, 0.05, 0.10, -0.20, 0.30],
+  "action_dim": 6,
   "chunk_size": 2,
   "base_cmd": {
     "linear": {"x": 0.06, "y": -0.012, "z": 0.0},
     "angular": {"x": 0.0, "y": 0.0, "z": 0.05}
   },
-  "arm_cmd": null,
+  "arm_cmd": {"j1": 0.10, "j2": -0.20, "j3": 0.30},
   "mapped": {
-    "mode": "base_twist",
-    "raw": [0.12, -0.03, 0.05],
+    "mode": "hybrid",
+    "raw": [0.12, -0.03, 0.05, 0.10, -0.20, 0.30],
     "base_cmd": {"linear": {"x": 0.06, "y": -0.012, "z": 0.0}, "angular": {"x": 0.0, "y": 0.0, "z": 0.05}},
-    "arm_cmd": null,
+    "arm_cmd": {"j1": 0.10, "j2": -0.20, "j3": 0.30},
     "clipped": false
   },
   "model": {"backend": "smolvla", "path": "lerobot/smolvla_base", "device": "cuda", "dtype": "float16"},
@@ -439,7 +439,8 @@ curl -X POST http://127.0.0.1:8000/v1/params \
 
 - `actions`：模型原始动作块（每步一个向量），ROS 可按 `chunk_size` 顺序执行。
 - `base_cmd`：**第一步**映射后的底盘速度（仅 `base_twist`/`hybrid` 模式）。
-- `arm_cmd`：**第一步**映射后的机械臂关节（仅 `hybrid`/`joint` 模式）。
+- `arm_cmd`：**第一步**映射后的机械臂关节（仅 `hybrid`/`joint` 模式），键名按
+  `action.joint_names` 顺序；`action.mode=hybrid` 时底盘和机械臂同一帧返回。
 - `latency_ms`：服务端总耗时；`model_latency_ms`：模型调用耗时。
 - `warnings`：state 补齐/图像复制等非致命提示。
 
@@ -595,7 +596,7 @@ SmolVLA 只输出向量，不携带“这是速度还是关节”的语义；映
 |---|---|---|---|
 | `raw` | null | null | 只返回 `actions`/`action`，不做映射 |
 | `base_twist` | 前 3 维 → `[vx, vy, wz]` | null | 取 `base_indices`（默认 `[0,1,2]`）限幅后输出 |
-| `hybrid` | 前 3 维 | `arm_start` 之后 | 底盘速度 + 机械臂关节 |
+| `hybrid`（默认） | 前 3 维 | `arm_start` 之后 | 底盘速度 + 机械臂关节 |
 | `joint` | null | 全部维度 | 按 `joint_names` 输出 `arm_cmd` |
 
 `action.normalized`：
@@ -609,6 +610,11 @@ SmolVLA 只输出向量，不携带“这是速度还是关节”的语义；映
 
 其他参数：`action.deadband`（m/s，小于该值归零）、`action.invert`（逐轴取反）、
 `action.joint_limits`（关节限位）、`action.arm_start`、`action.round_digits`。
+
+> `action.joint_names` 只是动作向量的标签，不是硬件通道定义。当前仓库没有
+> 给出 j1..j5 对应的物理轴，动作空间里也没有夹爪。若硬件是 5 关节 + 1 夹爪，
+> 建议微调成 9 维动作空间 `[vx, vy, wz, j1..j5, gripper]`，并在
+> `joint_names`/`joint_limits` 中显式加入 `gripper`。
 
 > 对通用 `lerobot/smolvla_base`，输出动作通常对应训练机器人的关节/末端。
 > 请先把 `action.mode` 设为 `raw` 或 `joint` 验证链路，再微调出适合本车的
@@ -661,7 +667,7 @@ SmolVLA 只输出向量，不携带“这是速度还是关节”的语义；映
 | `model.chunk_size` | 50 | 加载后被 checkpoint chunk 覆盖 |
 | `model.preload` | false | 启动即加载 |
 | `model.apply_postprocessor` | true | 是否执行 LeRobot 后处理（反归一化） |
-| `action.mode` | `base_twist` | 动作解释方式 |
+| `action.mode` | `hybrid` | 动作解释方式；`hybrid`=底盘+机械臂 |
 | `action.normalized` | true | 模型输出是否归一化 |
 | `action.max_linear_x` 等 | 0.5/0.4/1.0 | 速度限幅 |
 | `handshake.enabled` | true | 是否向 Edge 握手（`edge_url` 为空时亦不发送） |
