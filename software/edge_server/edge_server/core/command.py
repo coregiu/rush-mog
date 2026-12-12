@@ -633,7 +633,31 @@ _MOTION_RULES = (
     (_compile(r"(左移|向左平移|往左移|\bstrafe\s*left\b)"), "move.strafe_left"),
     (_compile(r"(右移|向右平移|往右移|\bstrafe\s*right\b)"), "move.strafe_right"),
 )
-_STOP_WORDS = frozenset({"停", "停下", "停止", "刹车", "stop"})
+_STOP_WORDS = frozenset(
+    {
+        "停",
+        "停下",
+        "停止",
+        "刹车",
+        "stop",
+        "急停",
+        "全部停止",
+        "停止全部",
+        "停止所有",
+        "所有都停",
+        "都停下",
+        "全都停下",
+        "stop all",
+        "halt",
+    }
+)
+# 全局 stop：本地停车 + 取消导航/搜索 + 取消场景（顺序：先切断运动，再收尾）。
+def stop_commands() -> list:
+    return [
+        {"command": "move.stop", "args": {}},
+        {"command": "nav.cancel", "args": {}},
+        {"command": "scenario.cancel", "args": {}},
+    ]
 _FASTER_RE = _compile(r"(加速|快一点|快些|\bfaster\b)")
 _SLOWER_RE = _compile(r"(减速|慢一点|慢些|\bslower\b)")
 _BUTTON_WORDS = {
@@ -678,22 +702,19 @@ class CommandParser:
         normalized = " ".join(raw.lower().split())
         batch_id = new_request_id("text")
 
-        # 1) 停车：安全优先；有活动场景时顺带取消场景。
+        # 1) 停车：安全优先。stop 是全局停止：底盘、导航、搜索、场景一起收尾，
+        #    不再依赖 has_active_scenario（状态可能还没回灌，漏取消更危险）。
         if normalized in _STOP_WORDS:
-            commands = [{"command": "move.stop", "args": {}}]
-            if has_active_scenario:
-                commands.append({"command": "scenario.cancel", "args": {}})
-            return self._batch(commands, raw, "stop", source, batch_id)
+            return self._batch(stop_commands(), raw, "stop", source, batch_id)
+
+        # 1b) 实车习惯：select 键就是 stop；语音说“选择/select”也走全局停止，
+        #     不再当成普通 move.button。
+        if normalized in {"选择", "select"}:
+            return self._batch(stop_commands(), raw, "stop", source, batch_id)
 
         # 2) 取消/停止寻找/停止跟随。
         if self.resolver.resolve(raw).is_cancel:
-            return self._batch(
-                [{"command": "move.stop", "args": {}}, {"command": "scenario.cancel", "args": {}}],
-                raw,
-                "cancel",
-                source,
-                batch_id,
-            )
+            return self._batch(stop_commands(), raw, "cancel", source, batch_id)
 
         # 3) 按键口令（三角/开始…）。
         if normalized in _BUTTON_WORDS:
@@ -740,13 +761,7 @@ class CommandParser:
                 batch_id,
             )
         if intent.kind == "cancel":
-            return self._batch(
-                [{"command": "move.stop", "args": {}}, {"command": "scenario.cancel", "args": {}}],
-                raw,
-                "cancel",
-                source,
-                batch_id,
-            )
+            return self._batch(stop_commands(), raw, "cancel", source, batch_id)
         if intent.spec is not None and intent.kind != "ignore":
             spec = intent.spec
             # “去某个不认识的地方”解析出来是 (0,0) 导航点；不要执行，交回 L3 追问/拒绝。

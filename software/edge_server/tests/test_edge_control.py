@@ -90,6 +90,9 @@ def test_button_mapping():
     assert button_command("square", "up") == "I"
     assert button_command("triangle", "up") == ""
     assert button_command("stop", "down") == "0"
+    # 实车习惯：select 键就是 stop（下发 0），松开不再发命令。
+    assert button_command("select", "down") == "0"
+    assert button_command("select", "up") == ""
 
 
 def test_stick_mapping():

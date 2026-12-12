@@ -66,7 +66,11 @@ class DepthScanNode(Node):
         self._depth_logged = False
         self._bridge = cv_bridge.CvBridge()
 
-        self.pub_scan = self.create_publisher(LaserScan, self.scan_topic, 10)
+        # 传感器流用 BEST_EFFORT，和 lidar_node / SLAM / nav / safety 的
+        # sensor_data QoS 完全一致，避免 Reliable->BestEffort 匹配问题。
+        self.pub_scan = self.create_publisher(
+            LaserScan, self.scan_topic, qos_profile_sensor_data
+        )
         self.create_subscription(CameraInfo, self.info_topic, self.on_info, 10)
         self.create_subscription(
             Image, self.depth_topic, self.on_depth, qos_profile_sensor_data

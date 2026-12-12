@@ -2550,6 +2550,24 @@ class EdgeServerNode(Node):
         with self._state_lock:
             if self._estop:
                 return ""
+        # 实车习惯：select 键就是 stop，走全局停止（底盘+导航+搜索+场景）。
+        # 页面加载/隐藏用的 button:stop:down 仍只做普通停车，避免误取消场景。
+        # 旧协议仍返回要下发的 STM32 命令（首条 move.stop）。
+        if str(message or "").strip().lower() in (
+            "button:select:down",
+            "button:select:press",
+        ):
+            try:
+                batch = self.command_parser.parse_text("停止", source="web")
+                result = self.command_router.dispatch(batch)
+            except Exception as exc:  # noqa: BLE001 - 旧接口失败保持静默
+                self.get_logger().warn(f"global stop failed: {exc}")
+                return ""
+            results = result.get("results") or []
+            data = results[0].get("data") if results else {}
+            if not isinstance(data, Mapping):
+                return ""
+            return str(data.get("body_command") or "")
         request = legacy_request(message)
         if request is None:
             return ""
