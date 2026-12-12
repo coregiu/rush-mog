@@ -583,6 +583,35 @@ class EdgeHttpApp:
             raise RuntimeError("YOLO 识别未启用")
         return handler(fields)
 
+    # ------------------------------------------------------------- command
+    def command_dispatch(self, payload: Mapping[str, Any]) -> dict:
+        """``POST /api/command``：两层统一命令入口（结构化或文本）。"""
+        handler = getattr(self.runtime, "command_dispatch", None)
+        if handler is None:
+            raise RuntimeError("统一命令接口未启用")
+        return handler(payload)
+
+    def command_catalog(self) -> dict:
+        """``GET /api/command/catalog``：两层命令目录。"""
+        handler = getattr(self.runtime, "command_catalog", None)
+        if handler is None:
+            raise RuntimeError("统一命令接口未启用")
+        return handler()
+
+    def command_result(self, request_id: str) -> dict:
+        """``GET /api/command/{id}``：单条命令状态。"""
+        handler = getattr(self.runtime, "command_result", None)
+        if handler is None:
+            raise RuntimeError("统一命令接口未启用")
+        return handler(str(request_id or ""))
+
+    def command_recent(self, limit: int = 20) -> dict:
+        """``GET /api/command``：最近命令。"""
+        handler = getattr(self.runtime, "command_recent", None)
+        if handler is None:
+            raise RuntimeError("统一命令接口未启用")
+        return handler(int(limit))
+
     # ------------------------------------------------------------- radar
     def radar_payload(self) -> dict:
         handler = getattr(self.runtime, "radar_status", None)
@@ -993,6 +1022,31 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, payload)
             return
 
+        if path == "/api/command":
+            body = self._read_body(_MAX_PARAM_BYTES)
+            if body is None:
+                return
+            payload = self._parse_command_body(body)
+            if payload is None:
+                return
+            try:
+                result = app.command_dispatch(payload)
+            except ValueError as exc:
+                code = getattr(exc, "code", "invalid_command_request")
+                self._send_json(400, app.error_payload(code, str(exc)))
+                return
+            except RuntimeError as exc:
+                self._send_json(503, app.error_payload("command_unavailable", str(exc)))
+                return
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.exception("command dispatch failed")
+                self._send_json(
+                    500, app.error_payload("command_failed", f"命令执行失败: {exc}")
+                )
+                return
+            self._send_json(200, result)
+            return
+
         if path == "/api/center/handshake":
             body = self._read_body()
             if body is None:
@@ -1327,6 +1381,53 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, payload, head_only=head_only)
             return
 
+        if path == "/api/command/catalog":
+            try:
+                payload = app.command_catalog()
+            except RuntimeError as exc:
+                self._send_json(
+                    503, app.error_payload("command_unavailable", str(exc)), head_only
+                )
+                return
+            self._send_json(200, payload, head_only=head_only)
+            return
+
+        if path == "/api/command":
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            raw_limit = (query.get("limit") or ["20"])[-1]
+            try:
+                limit = max(1, min(100, int(raw_limit)))
+            except (TypeError, ValueError):
+                limit = 20
+            try:
+                payload = app.command_recent(limit)
+            except RuntimeError as exc:
+                self._send_json(
+                    503, app.error_payload("command_unavailable", str(exc)), head_only
+                )
+                return
+            self._send_json(200, payload, head_only=head_only)
+            return
+
+        if path.startswith("/api/command/"):
+            request_id = urllib.parse.unquote(path[len("/api/command/") :])
+            try:
+                payload = app.command_result(request_id)
+            except RuntimeError as exc:
+                self._send_json(
+                    503, app.error_payload("command_unavailable", str(exc)), head_only
+                )
+                return
+            if not payload.get("result"):
+                self._send_json(
+                    404,
+                    app.error_payload("command_not_found", f"命令不存在: {request_id}"),
+                    head_only=head_only,
+                )
+                return
+            self._send_json(200, payload, head_only=head_only)
+            return
+
         if path == "/api/modules":
             self._send_json(200, app.modules_payload_with_reported(), head_only=head_only)
             return
@@ -1463,6 +1564,47 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             for key, values in form.items():
                 fields[str(key)] = values[-1] if values else ""
         return fields
+
+    def _parse_command_body(self, body: bytes) -> Optional[Dict[str, Any]]:
+        """``/api/command`` 请求体：JSON / 表单 / 纯文本（自然语言）。"""
+        content_type = str(self.headers.get("Content-Type", "") or "").lower()
+        text = body.decode("utf-8", "replace").strip()
+        if not text:
+            self._send_json(
+                400, self._app().error_payload("empty_command", "缺少命令内容")
+            )
+            return None
+        if "application/json" in content_type or text.startswith("{"):
+            try:
+                payload = json.loads(text)
+            except (UnicodeDecodeError, ValueError):
+                self._send_json(
+                    400, self._app().error_payload("invalid_body", "JSON 解析失败")
+                )
+                return None
+            if not isinstance(payload, dict):
+                self._send_json(
+                    400,
+                    self._app().error_payload("invalid_body", "请求体必须是 JSON 对象"),
+                )
+                return None
+            return payload
+        if "application/x-www-form-urlencoded" in content_type or (
+            "=" in text and "&" in text
+        ):
+            payload: Dict[str, Any] = dict(self._parse_fields(body))
+            args = payload.get("args")
+            if isinstance(args, str) and args.strip().startswith("{"):
+                try:
+                    payload["args"] = json.loads(args)
+                except ValueError:
+                    self._send_json(
+                        400, self._app().error_payload("invalid_args", "args 不是合法 JSON")
+                    )
+                    return None
+            return payload
+        # 纯文本：按自然语言命令处理。
+        return {"text": text}
 
     def _parse_updates(self, body: bytes) -> Optional[Dict[str, Any]]:
         content_type = str(self.headers.get("Content-Type", "") or "").lower()
