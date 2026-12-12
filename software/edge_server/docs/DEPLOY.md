@@ -4,9 +4,13 @@
 >
 > 相关文档：设计文档 [`DESIGN.md`](DESIGN.md) ｜ 健康检查契约 [`HEALTHCHECK.md`](HEALTHCHECK.md) ｜ 硬件架构 [`../../../hardware/README.md`](../../../hardware/README.md)
 >
-> **2026-11-21 更新（本次重新整理）**：§2 重写为「从空机器到开机自启」的 P0–P7 手动流程，新增 §2.0 目标机变量表、§2.5 配置裁剪清单、§2.6 单元全文与字段说明、§2.7 验收对照与打勾清单；部署 launch 版本化为 `launch/edge_server_deploy.launch.py`（随 `colcon build` 安装，不再手工复制）；systemd 单元版本化为 `software/tools/systemd/edge_server.service`；§7.5 补充单元残缺/端口权限/运行目录/linger 等新故障；实测环境为 x86_64 开发机（`eagle@172.31.4.88`），树莓派路径保持原样。
+> **2026-11-21 更新（本次重新整理）**：§2 重写为「从空机器到开机自启」的 P0–P7 手动流程，新增 §2.0 目标机变量表、§2.5 配置裁剪清单、§2.6 单元全文与字段说明、§2.7 验收对照与打勾清单；部署 launch 版本化为 `launch/edge_server_deploy.launch.py`（随 `colcon build` 安装，不再手工复制）；systemd 单元版本化为 `software/tools/systemd/edge_server.service`；§7.5 补充单元残缺/端口权限/运行目录/linger 等新故障；实测环境为 x86_64 开发机（`$DEV_HOST`），树莓派路径保持原样。
 >
-> **2026-11-28 更新（Astra Pro 实机部署）**：在 `192.168.3.26` 上定位并修复 dashboard「深度相机离线」：机器只装了 `ros-humble-orbbec-camera`，它会一路回退去驱动初代 `2bc5:0403`，日志每 11 s 报 `Device response size(0) < response header size(10)`。§6.6 补充驱动自检、`libusb-1.0-0-dev` 依赖、GitHub 直连失败时的 tarball 获取、重启与验收命令。
+> **2026-11-28 更新（Astra Pro 实机部署）**：在 `$EDGE_SERVER_IP` 上定位并修复 dashboard「深度相机离线」：机器只装了 `ros-humble-orbbec-camera`，它会一路回退去驱动初代 `2bc5:0403`，日志每 11 s 报 `Device response size(0) < response header size(10)`。§6.6 补充驱动自检、`libusb-1.0-0-dev` 依赖、GitHub 直连失败时的 tarball 获取、重启与验收命令。
+>
+> **2026-12-06 更新（实车欠压复位 + 开机加固）**：实车操作电机后 `dashboard.html` 打不开，定位为 **LM2596 5V 供电被电机浪涌拖垮 → Pi 欠压硬复位**（1 小时内 5 次启动，内核多次 `Undervoltage detected!`），叠加"开机到网页可用要 2 min 16 s"，看起来就像彻底死机。本次新增 §7.6 完整现场、判定命令、根因与硬件整改清单；新增 `edge_server_watchdog`（HTTP 看门狗）与 `power_monitor`（欠压掉电留痕）两个单元，`edge_server.service` 改为 `network.target` + `Restart=always`，Web 的 listen backlog 由 5 提到 128；开机到网页从 2 min 16 s 降到约 69 s（服务端 30 s 内绑好端口），`systemd` userspace 从 3 min 40 s 降到 20 s。
+>
+> **2026-12-06 补充（蓝牙音箱 + 图传）**：§6.1 修掉"打开音箱半天连不上"（连接前暖机 PipeWire/WirePlumber、重试 20 s→5 s、冷启动只重启一次 WirePlumber、恢复冷却 180 s→120 s）和"音箱连上后图传变卡"（关掉 WirePlumber 的 v4l2 监控，音频栈不再 probe Astra 的 `/dev/video*`）。实测音箱已开机时 3~20 s 连上；`pw-cli` 里视频节点从 4 个降到 0。
 
 ## 目录
 - 0. 速查与三条铁律
@@ -22,8 +26,8 @@
 ## 0. 速查与三条铁律
 ### 0.1 目标机器
 ```text
-实车      ubuntu@192.168.3.26（Raspberry Pi 4B，Ubuntu 22.04 arm64）
-开发机    eagle@172.31.4.88（x86_64，Ubuntu 22.04.5；2026-11-21 在此完成整套部署验证）
+实车      ubuntu@$EDGE_SERVER_IP（Raspberry Pi 4B，Ubuntu 22.04 arm64）
+开发机    $DEV_HOST（x86_64，Ubuntu 22.04.5；按实际开发机地址替换）
 部署目录  /opt/edge_server
 服务      edge_server.service（开机自启，User 见 §2.0）
 运行配置  /opt/edge_server/config/deploy.yaml（EDGE_SERVER_CONFIG）
@@ -31,11 +35,11 @@
 ```
 仓库根目录在开发机上是 `/home/eagle/workspace/projects/rush-mog`；Windows/WSL 环境对应
 `F:\CODE\rush-mog` 与 `/mnt/f/CODE/rush-mog`。入口地址、路径和端口统一列在 §8.1；AP 模式下手机连
-`RUSH-MOG` Wi-Fi 后访问 `http://192.168.3.26/`。
+`RUSH-MOG` Wi-Fi 后访问 `http://$EDGE_SERVER_IP/`。
 
 ### 0.2 一条命令重启
 ```bash
-PI=ubuntu@192.168.3.26
+PI=ubuntu@$EDGE_SERVER_IP
 ssh $PI 'sudo systemctl restart edge_server'
 ```
 `restart` 是异步的，就绪轮询见 §3.3。改了代码不能只 restart，必须先 `colcon build`（§4）。
@@ -50,6 +54,8 @@ ssh $PI 'sudo systemctl restart edge_server'
 ```text
 上电
  └─ systemd（multi-user.target）
+     ├─ power_monitor.service（常驻，5 s 一次记录欠压/掉电，写 /var/log/edge_server/power.log）
+     ├─ edge_server_watchdog.timer（每 30 s 探一次 /api/power，Web 卡死就 restart edge_server）
      └─ edge_server.service（User=ubuntu，开机自启）
          └─ /bin/bash -lc 'source /opt/ros/humble/setup.bash
                           && source /opt/edge_server/install/setup.bash
@@ -62,6 +68,12 @@ ssh $PI 'sudo systemctl restart edge_server'
   `install/.../share/edge_server/launch/`，**不再是手工复制的外挂文件**；它只启动 Edge Server +
   健康网关，不启动 SLAM/Nav2/感知全栈（全栈见 §5）。
 - 运行配置由 `EDGE_SERVER_CONFIG=/opt/edge_server/config/deploy.yaml` 指定，优先级高于 `install/.../config/robot.yaml`。
+- **开机时序（2026-12-06 实测）**：内核 7.7 s + userspace 20.3 s = 27.96 s 到达 `multi-user.target`，
+  `edge_server.service` 在开机后 13.0 s 启动，**30 s 内绑好 80 端口**（`edge_server_node started`）；
+  从 `systemctl reboot` 到上位机拿到 `dashboard.html` 200 实测 **69 s**（含关机 3 s、Wi-Fi 重新关联
+  和上位机 ARP 刷新）。改之前是 2 min 16 s 才起 Web，原因见 §7.6。
+- `power_monitor` 与看门狗是**可选加固件**，装在 `/opt/edge_server/tools/`，用
+  `software/tools/systemd/install-hardening.sh` 一键安装/回滚（§7.6.4）。
 
 | 层 | 内容 | 启停方式 |
 |---|---|---|
@@ -120,20 +132,52 @@ edge_server_node + health_monitor_node
 
 ### 2.0 目标机变量与前置检查（P0）
 
-先把这张表填好，后文所有命令都用它：
+> **网络拓扑先配环境变量，再安装。** 所有现场 IP 只存在
+> `/etc/rush-mog-center/rush-mog.env`，代码/YAML 不再写死。模板见
+> `software/tools/rush-mog.env.example`。本文用 `$EDGE_SERVER_IP`
+> 指代该文件里分配好的 Edge 地址，执行前先 `set -a; . /etc/rush-mog-center/rush-mog.env; set +a`。
 
 | 变量 | 实车（树莓派 4B） | 开发机（2026-11-21 实测） | 用途 |
 |---|---|---|---|
-| `$HOST` | `ubuntu@192.168.3.26` | `eagle@172.31.4.88` | ssh / rsync 目标 |
+| `$HOST` | `ubuntu@$EDGE_SERVER_IP` | `$DEV_HOST` | ssh / rsync 目标 |
 | `$USER` / UID | `ubuntu` / `1000` | `eagle` / `1000` | systemd `User=`、`/run/user/<uid>` |
 | 架构 / 系统 | aarch64 / Ubuntu 22.04 | x86_64 / Ubuntu 22.04.5 | 只影响 apt 源与构建耗时 |
 | `$DEPLOY` | `/opt/edge_server` | `/opt/edge_server` | colcon 工作区 |
-| Web / MJPEG | `80` / `8080` | `80` / `8080` | 80 需要 `CAP_NET_BIND_SERVICE` |
-| 健康网关 | `127.0.0.1:8090` | `127.0.0.1:8090` | 仅本机可访问 |
+| Web / MJPEG | `$EDGE_SERVER_HTTP_PORT` / `$EDGE_SERVER_STREAM_PORT` | `80` / `8080` | 80 需要 `CAP_NET_BIND_SERVICE` |
+| 健康网关 | `127.0.0.1:$EDGE_SERVER_HEALTH_PORT` | `127.0.0.1:8090` | 仅本机可访问 |
 | 硬件 | STM32(UART3)、D6 雷达(UART4)、Astra Pro(USB)、ICM-45686(I2C1)、NewMine 音箱 | 无 | 决定 §2.5 的裁剪项 |
 
+#### 2.0.1 安装前配置拓扑环境变量（必做）
+
+在两台机器上都创建系统级 env 文件；**Edge 的 IP 必须提前分配好**：
+
 ```bash
-HOST=ubuntu@192.168.3.26      # 按上表改
+# 1) 写模板（仓库路径按实际改；Windows 侧是 software/tools/rush-mog.env.example）
+sudo install -D -m 600 \
+  /opt/rush-mog/software/tools/rush-mog.env.example \
+  /etc/rush-mog-center/rush-mog.env
+
+# 2) 编辑必填项
+sudoedit /etc/rush-mog-center/rush-mog.env
+#   EDGE_SERVER_IP=<提前分配给树莓派的固定 IP>
+#   CENTER_SERVER_IP=<GPU/PC 主机固定 IP>
+#   EDGE_SERVER_HTTP_PORT=80
+#   EDGE_SERVER_STREAM_PORT=8080
+#   EDGE_SERVER_HEALTH_PORT=8090
+#   CENTER_SERVER_PORT=8000
+
+# 3) 校验（后续命令直接用这些变量）
+set -a; . /etc/rush-mog-center/rush-mog.env; set +a
+test -n "$EDGE_SERVER_IP" && test -n "$CENTER_SERVER_IP" && \
+  echo "Edge=$EDGE_SERVER_IP Center=$CENTER_SERVER_IP"
+```
+
+`edge_server.service`、`rush-mog-camera.service`、`rush-mog-lidar.service` 都通过
+`EnvironmentFile=-/etc/rush-mog-center/rush-mog.env` 读取；`center_server` 启动时会自动加载同一文件，
+并用 `EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT` 拼出握手目标。**安装脚本在缺少该文件或两个 IP 时会拒绝继续。**
+
+```bash
+HOST=ubuntu@$EDGE_SERVER_IP   # 先 source 上面的 env 文件
 USER_NAME=ubuntu              # 按上表改
 ```
 
@@ -429,6 +473,10 @@ mkdir -p config
 cp src/edge_server/edge_server/config/robot.yaml config/deploy.yaml
 ```
 
+> `deploy.yaml` 里**不需要再填 Edge/Center 的 IP**：`vla_engine.remote.discovery_url`、
+> `remote.host`、`edge.ros_health_url/ros_params_url`、`edge.web.*` 会由
+> `/etc/rush-mog-center/rush-mog.env` 在加载后覆盖。下面只按硬件裁剪功能开关即可。
+
 **2) 按环境裁剪**（在 `/opt/edge_server/config` 下执行）
 
 | 场景 | 命令 | 不改的后果 |
@@ -514,6 +562,10 @@ scp /tmp/edge_server.service $HOST:/tmp/
 ssh $HOST 'sudo install -m 644 /tmp/edge_server.service /etc/systemd/system/edge_server.service'
 ```
 
+> Windows 上 checkout 的单元是 CRLF，systemd 对行尾敏感；装完补一条
+> `sudo sed -i 's/\r$//' /etc/systemd/system/edge_server.service`。
+> `software/tools/systemd/install-hardening.sh` 已经自动做这个转换。
+
 **3) 启用并启动**
 
 ```bash
@@ -537,15 +589,19 @@ sudo journalctl -u edge_server -n 30 --no-pager | grep -E 'Loaded edge_server co
 
 ```ini
 [Unit]
-Description=Rush-MoG Edge Server (web :80, MJPEG :8080, ROS health :8090)
+Description=Rush-MoG Edge Server (web, MJPEG, ROS health)
 Documentation=file:///opt/edge_server/src/edge_server/docs/DEPLOY.md
-After=network-online.target bluetooth.service user@1000.service
-Wants=network-online.target bluetooth.service
+After=network.target bluetooth.service user@1000.service
+Wants=network.target bluetooth.service
+# 掉电/崩溃后无限次拉起，不因 5 次失败被 systemd 判死（§7.6）
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 User=ubuntu
 WorkingDirectory=/opt/edge_server
+# 现场拓扑（EDGE_SERVER_IP/CENTER_SERVER_IP/端口）统一来自该文件
+EnvironmentFile=-/etc/rush-mog-center/rush-mog.env
 # 运行配置与运行目录：部署期唯一真相来源
 Environment=EDGE_SERVER_CONFIG=/opt/edge_server/config/deploy.yaml
 Environment=ROS_HOME=/var/lib/edge_server/ros
@@ -560,8 +616,11 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 # SIGINT 让 launch 正常收尾（两个节点一起退出）；超时强杀
 KillSignal=SIGINT
 TimeoutStopSec=10
-Restart=on-failure
+Restart=always
 RestartSec=5
+# 安装前必须分配好 IP；缺失时直接失败
+ExecStartPre=/bin/bash -c 'test -n "$$EDGE_SERVER_IP" || { echo "EDGE_SERVER_IP 未配置：/etc/rush-mog-center/rush-mog.env"; exit 1; }'
+ExecStartPre=/bin/bash -c 'test -n "$$CENTER_SERVER_IP" || { echo "CENTER_SERVER_IP 未配置：/etc/rush-mog-center/rush-mog.env"; exit 1; }'
 # 服务里写死 bash -lc：登录 shell 是 zsh 时 setup.bash 会算错前缀（§7.1）
 ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /opt/edge_server/install/setup.bash && exec ros2 launch edge_server edge_server_deploy.launch.py'
 
@@ -574,13 +633,14 @@ WantedBy=multi-user.target
 | 字段 | 作用 | 去掉会怎样 |
 |---|---|---|
 | `User=` | 用普通用户跑，不用 root | 需 root，权限过大 |
+| `EnvironmentFile=-/etc/rush-mog-center/rush-mog.env` | 注入 `EDGE_SERVER_IP`/`CENTER_SERVER_IP`/端口；`-` 只表示文件缺失不阻塞 systemd 解析 | 配置层拿不到拓扑；`ExecStartPre` 会拒绝无 IP 启动 |
 | `AmbientCapabilities=CAP_NET_BIND_SERVICE` | 非 root 绑 80 | `Permission denied`，web 起不来 |
 | `ROS_HOME` / `ROS_LOG_DIR` | 构建与运行日志固定落 `/var` | 日志散落 `~/.ros`，`sudo` 下会写不进 |
 | `XDG_RUNTIME_DIR` / `PULSE_SERVER` / `DBUS_SESSION_BUS_ADDRESS` | 连到用户级 PipeWire 与 D-Bus | 蓝牙播放/录音报连接失败 |
 | `KillSignal=SIGINT` + `TimeoutStopSec=10` | launch 正常收尾，10 s 后强杀（§3.6） | 默认 SIGTERM，节点可能不清理 |
-| `Restart=on-failure` + `RestartSec=5` | 崩溃自动拉起（配置写错会连挂 5 次后被 systemd 停下，看 `journalctl` 即可） | 崩了就一直是 failed |
+| `Restart=always` + `RestartSec=5` + `StartLimitIntervalSec=0` | 崩溃、被看门狗 restart、正常退出都重新拉起，且不因连续失败被 systemd 停下 | 崩了就一直是 failed；掉电复位后也可能停在 failed |
 | `ExecStart` 里 `bash -lc` + 两个 `source` | 与服务登录 shell 无关，环境确定 | zsh 下算错前缀，`ros2: command not found` |
-| `After=/Wants=network-online.target bluetooth.service` | 等网络与蓝牙就绪 | 开机抢跑，重连要等下一轮 |
+| `After=/Wants=network.target bluetooth.service` | 等网络栈与蓝牙就绪，但**不等** `network-online.target` | 改回 `network-online.target` 会多等 2 min（wait-online 超时，§7.6） |
 
 ### 2.7 部署结果对照与从零检查清单（P7）
 
@@ -638,7 +698,7 @@ stop      → 端口全部释放，is-active=inactive；start 后 3 个端口恢
 ## 3. 日常启停与验证
 ### 3.1 启停与状态
 ```bash
-PI=ubuntu@192.168.3.26        # 开发机换成 eagle@172.31.4.88
+PI=ubuntu@$EDGE_SERVER_IP        # 开发机换成 $DEV_HOST
 
 ssh $PI 'systemctl status edge_server --no-pager'   # 看状态
 ssh $PI 'sudo systemctl start edge_server'
@@ -650,15 +710,15 @@ ssh $PI 'systemctl is-active edge_server'           # 脚本里用这个
 
 ### 3.2 开机自启与日志
 ```bash
-ssh ubuntu@192.168.3.26 'systemctl is-enabled edge_server'          # enabled = 开机自启
-ssh ubuntu@192.168.3.26 'sudo systemctl disable edge_server'        # 取消自启，不停止当前进程
-ssh ubuntu@192.168.3.26 'sudo systemctl enable edge_server'         # 恢复自启
-ssh ubuntu@192.168.3.26 'sudo systemctl disable --now edge_server'  # 取消自启并立即停止
+ssh ubuntu@$EDGE_SERVER_IP 'systemctl is-enabled edge_server'          # enabled = 开机自启
+ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl disable edge_server'        # 取消自启，不停止当前进程
+ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl enable edge_server'         # 恢复自启
+ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl disable --now edge_server'  # 取消自启并立即停止
 ```
 ```bash
-ssh ubuntu@192.168.3.26 'sudo journalctl -u edge_server -n 100 --no-pager'  # 最近 100 行
-ssh ubuntu@192.168.3.26 'sudo journalctl -u edge_server -f'                 # 实时跟随，Ctrl-C 退出
-ssh ubuntu@192.168.3.26 'sudo journalctl -u edge_server -b --no-pager'      # 本次开机以来
+ssh ubuntu@$EDGE_SERVER_IP 'sudo journalctl -u edge_server -n 100 --no-pager'  # 最近 100 行
+ssh ubuntu@$EDGE_SERVER_IP 'sudo journalctl -u edge_server -f'                 # 实时跟随，Ctrl-C 退出
+ssh ubuntu@$EDGE_SERVER_IP 'sudo journalctl -u edge_server -b --no-pager'      # 本次开机以来
 ```
 ROS 自己的日志在 `/var/log/edge_server/ros/`（由 unit 里的 `ROS_LOG_DIR` 指定）。
 
@@ -666,7 +726,7 @@ ROS 自己的日志在 `/var/log/edge_server/ros/`（由 unit 里的 `ROS_LOG_DI
 `restart` 是异步的：命令返回时节点还没绑好端口（Pi 实测约 6 秒，x86_64 开发机约 1.6 秒），紧接着 `curl` 可能得到 `000`。先轮询就绪：
 ```bash
 for i in $(seq 1 20); do
-  code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://192.168.3.26/ || true)
+  code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://$EDGE_SERVER_IP/ || true)
   [ "$code" = "200" ] && break
   sleep 1
 done
@@ -674,37 +734,37 @@ echo "web=$code"
 ```
 然后看各接口：
 ```bash
-curl -s -o /dev/null -w 'web=%{http_code}\n'    http://192.168.3.26/
-curl -s -o /dev/null -w 'dash=%{http_code}\n'   http://192.168.3.26/dashboard.html
-curl -s -o /dev/null -w 'stream=%{http_code}\n' http://192.168.3.26:8080/stream
-curl -s http://192.168.3.26/status; echo
-curl -s http://192.168.3.26/api/modules/ros/health; echo
+curl -s -o /dev/null -w 'web=%{http_code}\n'    http://$EDGE_SERVER_IP/
+curl -s -o /dev/null -w 'dash=%{http_code}\n'   http://$EDGE_SERVER_IP/dashboard.html
+curl -s -o /dev/null -w 'stream=%{http_code}\n' http://$EDGE_SERVER_IP:8080/stream
+curl -s http://$EDGE_SERVER_IP/status; echo
+curl -s http://$EDGE_SERVER_IP/api/modules/ros/health; echo
 ```
 预期（本机已接 Astra Pro）：`web=200`、`dash=200`、`stream=200`（没接相机的机器是 `503`，也正常）；STM32 已接线时 `/status` 里 `"serial_connected":true`、`"encoder_ok":true`，没接或没上电时为 `false`；`"ros_status":"degraded"`（缺相机/雷达/IMU，属预期）；健康接口 `"ready":true`、`"healthy":false`，`reason` 列出缺哪些设备。`degraded` 不代表服务坏了，`ready:true` 才是关键。
 
 ### 3.4 整机开关机
 **上电**：先接好相机、雷达、STM32 串口再上电（避免热插拔 USB）；等约 2～3 分钟（实机 `systemd-analyze`：kernel 7s + userspace 2min19s，主要在等网络）；服务自动启动，按 §3.3 验证。没起来时：
 ```bash
-ssh ubuntu@192.168.3.26 'systemctl is-enabled edge_server; systemctl status edge_server --no-pager'
-ssh ubuntu@192.168.3.26 'sudo journalctl -u edge_server -b -n 100 --no-pager'
+ssh ubuntu@$EDGE_SERVER_IP 'systemctl is-enabled edge_server; systemctl status edge_server --no-pager'
+ssh ubuntu@$EDGE_SERVER_IP 'sudo journalctl -u edge_server -b -n 100 --no-pager'
 ```
 **关机**：
 ```bash
-ssh ubuntu@192.168.3.26 'sudo shutdown -h now'
+ssh ubuntu@$EDGE_SERVER_IP 'sudo shutdown -h now'
 ```
-等 SSH 断开、Pi 绿色 ACT 灯停止闪烁后再断总电源。**不要直接拔电**：ROS 日志、`edge_params.json` 都在写 SD 卡，硬断电容易把卡写坏。**重启**用 `ssh ubuntu@192.168.3.26 'sudo reboot'`，重启后服务随开机自启，无需手工干预。
+等 SSH 断开、Pi 绿色 ACT 灯停止闪烁后再断总电源。**不要直接拔电**：ROS 日志、`edge_params.json` 都在写 SD 卡，硬断电容易把卡写坏。**重启**用 `ssh ubuntu@$EDGE_SERVER_IP 'sudo reboot'`，重启后服务随开机自启，无需手工干预。
 
 ### 3.5 连不上 Pi
 ```bash
-ping 192.168.3.26
-ssh -v ubuntu@192.168.3.26
+ping $EDGE_SERVER_IP
+ssh -v ubuntu@$EDGE_SERVER_IP
 ```
-ping 不通：查电源、Wi-Fi/网线；Pi 用 `wlan0` 的 `192.168.3.26`，Wi-Fi 未配好时可能处于 AP 模式 `192.168.3.26`。ping 通但 SSH 拒绝：确认用户名 `ubuntu`，以及本机 `~/.ssh/id_ed25519` 是否已授权。都正常但服务没起：按 §3.2 的 `journalctl` 排查。
+ping 不通：查电源、Wi-Fi/网线；Pi 用 `wlan0` 的 `$EDGE_SERVER_IP`，Wi-Fi 未配好时可能处于 AP 模式 `$EDGE_SERVER_IP`。ping 通但 SSH 拒绝：确认用户名 `ubuntu`，以及本机 `~/.ssh/id_ed25519` 是否已授权。都正常但服务没起：按 §3.2 的 `journalctl` 排查。
 
 ### 3.6 急停
 优先用**硬件断电/急停开关**。软件层面最快的是：
 ```bash
-ssh ubuntu@192.168.3.26 'sudo systemctl stop edge_server'
+ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl stop edge_server'
 ```
 停止时 systemd 发 `SIGINT`（`KillSignal=SIGINT`），launch 会一并结束两个节点；`TimeoutStopSec=10`，超过 10 秒会强杀。底盘节点的 `/cmd_vel` 超时和 STM32 遥测超时也会自动停车，但**不要依赖软件兜底**。
 
@@ -712,10 +772,10 @@ ssh ubuntu@192.168.3.26 'sudo systemctl stop edge_server'
 服务方式看不到实时输出时，可以停服务、前台跑：
 ```bash
 # 1) 先停服务，释放 80/8080/8090
-ssh ubuntu@192.168.3.26 'sudo systemctl stop edge_server'
+ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl stop edge_server'
 
 # 2) 前台启动（80 端口需要权限，所以用 sudo；配置必须显式指向 deploy.yaml）
-ssh -t ubuntu@192.168.3.26 \
+ssh -t ubuntu@$EDGE_SERVER_IP \
   'sudo bash -lc "export EDGE_SERVER_CONFIG=/opt/edge_server/config/deploy.yaml && \
                   source /opt/ros/humble/setup.bash && \
                   source /opt/edge_server/install/setup.bash && \
@@ -733,7 +793,7 @@ ros2 pkg prefix edge_server
 ### 4.1 发布前准备（SSH 免密 + 本地测试）
 ```bash
 ssh-keygen -t ed25519 -C "rush-mog-edge"   # 已有可跳过
-ssh-copy-id ubuntu@192.168.3.26
+ssh-copy-id ubuntu@$EDGE_SERVER_IP
 ```
 之后 rsync/ssh 不再反复输入密码。发布前先在本地跑测试：
 ```bash
@@ -746,7 +806,7 @@ PYTHONPATH=.:$PYTHONPATH python3 -m pytest -q tests
 在 WSL 下执行：
 ```bash
 cd /mnt/f/CODE/rush-mog
-PI=ubuntu@192.168.3.26
+PI=ubuntu@$EDGE_SERVER_IP
 
 rsync -avz --delete --exclude='__pycache__' --exclude='.pytest_cache' \
   software/edge_server/ $PI:/opt/edge_server/src/edge_server/
@@ -775,9 +835,9 @@ ssh $PI 'bash -lc "source /opt/ros/humble/setup.bash && \
 先按 §3.3 等 Web 就绪，再补充：
 ```bash
 ssh $PI 'systemctl is-active edge_server'
-curl -s http://192.168.3.26/status
-curl -s http://192.168.3.26/api/speaker | python3 -m json.tool
-curl -s http://192.168.3.26/api/modules/edge/params | python3 -m json.tool | grep -A2 speaker
+curl -s http://$EDGE_SERVER_IP/status
+curl -s http://$EDGE_SERVER_IP/api/speaker | python3 -m json.tool
+curl -s http://$EDGE_SERVER_IP/api/modules/edge/params | python3 -m json.tool | grep -A2 speaker
 ssh $PI 'sudo journalctl -u edge_server -n 50 --no-pager'
 ```
 
@@ -785,17 +845,34 @@ ssh $PI 'sudo journalctl -u edge_server -n 50 --no-pager'
 | 改动 | 需要同步 | 需要构建 | 需要重启服务 | 备注 |
 |---|---|---|---|---|
 | 节点 Python 逻辑 | `edge_server` | `edge_server` | 是 | 最常见 |
-| `web/` 页面/JS/CSS | `edge_server` | `edge_server` | 建议重启 | 构建会把 web 装到 install；浏览器强刷 |
+| `web/` 页面/JS/CSS | `edge_server` | `edge_server` | 建议重启 | 构建会把 web 装到 install；静态资源缓存 30 天，浏览器必须 Ctrl-F5（或改文件名/加 `?v=`） |
 | `launch/`（含 `edge_server_deploy.launch.py`）、`config/robot.yaml` | `edge_server` | `edge_server` | 是 | 部署 launch 随构建装进 install；运行配置仍以远程 `deploy.yaml` 为准 |
 | `package.xml` / `setup.py` / 入口点 | `edge_server` | `custom_msgs edge_server` 或清理后全量 | 是 | 入口点变化必须重装 |
 | `custom_msgs` | `custom_msgs` + `edge_server` | 两者都构建 | 是 | 所有使用该消息的进程都需重启 |
+| `model/`（YOLO 模型/类别名） | `edge_server` | `edge_server` | 建议重启 | 构建把模型装到 install；首次还需装 onnxruntime（见下） |
 | 只改远程 `config/deploy.yaml` | 不需要 rsync | 不需要 | 是 | 直接编辑远端配置（§4.5） |
 | 改 `software/tools/systemd/edge_server.service` | 单独复制 | 不需要 | `daemon-reload` + restart | 单元在 `/etc`，不在 rsync 范围（§4.5） |
+
+**YOLO 识别页（`/yolo`）的额外依赖**：Pi 上需要 `onnxruntime`（不需要 torch）。
+树莓派通常无外网，先在开发机下 aarch64 wheel 再拷过去：
+
+```bash
+pip download onnxruntime==1.19.2 --only-binary=:all: \
+  --platform manylinux_2_28_aarch64 --python-version 310 --abi cp310 \
+  --implementation cp --no-deps -d ./wheels
+scp wheels/onnxruntime-*.whl ubuntu@$EDGE_SERVER_IP:/tmp/
+ssh $EDGE_SERVER_IP 'sudo python3 -m pip install --no-deps /tmp/onnxruntime-*.whl'
+curl -s http://$EDGE_SERVER_IP/api/yolo | python3 -m json.tool | grep runtime_available
+```
+
+> `onnxruntime` 的 Python 依赖只有 numpy；apt 自带的 numpy 1.21.5 不够新时，
+> 一并下载/安装 `numpy-1.21.6-cp310-...aarch64.whl` 即可（ABI 与 1.21.5 兼容）。
+> 模型文件缺失或未装 onnxruntime 不会影响控制/图传，`/yolo` 会给出提示。
 
 ### 4.5 特殊改动
 **只改远程运行配置：**
 ```bash
-ssh ubuntu@192.168.3.26
+ssh ubuntu@$EDGE_SERVER_IP
 sudoedit /opt/edge_server/config/deploy.yaml
 sudo systemctl restart edge_server
 ```
@@ -806,8 +883,8 @@ sudo systemctl restart edge_server
 > 如果目标机单元还是旧路径（`ExecStart` 里带 `/opt/edge_server/deploy/`），按 §4.5 的单元安装步骤换成本仓库模板一次即可。
 **改 systemd 单元：**
 ```bash
-scp /path/to/edge_server.service ubuntu@192.168.3.26:/tmp/edge_server.service
-ssh ubuntu@192.168.3.26 '
+scp /path/to/edge_server.service ubuntu@$EDGE_SERVER_IP:/tmp/edge_server.service
+ssh ubuntu@$EDGE_SERVER_IP '
   sudo cp /tmp/edge_server.service /etc/systemd/system/edge_server.service &&
   sudo systemctl daemon-reload &&
   sudo systemctl restart edge_server
@@ -818,14 +895,14 @@ ssh ubuntu@192.168.3.26 '
 ### 4.6 回滚
 发布前保留上一版源码（**放在 colcon 工作区之外**，否则会被当成重名包）：
 ```bash
-ssh ubuntu@192.168.3.26 '
+ssh ubuntu@$EDGE_SERVER_IP '
   mkdir -p /opt/edge_server/backup &&
   rm -rf /opt/edge_server/backup/edge_server.bak &&
   cp -a /opt/edge_server/src/edge_server /opt/edge_server/backup/edge_server.bak'
 ```
 回滚时把备份写回 `src/edge_server`，重新 build 并 restart：
 ```bash
-ssh ubuntu@192.168.3.26 '
+ssh ubuntu@$EDGE_SERVER_IP '
   rsync -a --delete /opt/edge_server/backup/edge_server.bak/ /opt/edge_server/src/edge_server/ &&
   bash -lc "source /opt/ros/humble/setup.bash && cd /opt/edge_server && colcon build --packages-select edge_server" &&
   sudo systemctl restart edge_server'
@@ -836,9 +913,9 @@ ssh ubuntu@192.168.3.26 '
 ### 5.1 部署模式 vs 全栈模式
 **部署模式**（当前开机自启）只跑 `edge_server_node` + `health_monitor_node`，负责网页、手柄、串口、图传、健康检查。**全栈模式**下 `robot_bringup.launch.py` 会再启动 VLA、感知、定位、导航、速度仲裁等节点，**并且也会启动一个 `edge_server_node`**。两者**不能同时跑**，否则 80 端口冲突。切全栈：
 ```bash
-ssh ubuntu@192.168.3.26 'sudo systemctl stop edge_server'
+ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl stop edge_server'
 
-ssh -t ubuntu@192.168.3.26 \
+ssh -t ubuntu@$EDGE_SERVER_IP \
   'sudo bash -lc "source /opt/ros/humble/setup.bash && \
                   source /opt/edge_server/install/setup.bash && \
                   ros2 launch edge_server robot_bringup.launch.py"'
@@ -855,7 +932,7 @@ ros2 launch edge_server nav2_stack.launch.py map:=$HOME/rush_mog/maps/rush_mog.y
 ```
 建议放在 `tmux` 里跑，断 SSH 不会把进程带走：
 ```bash
-ssh ubuntu@192.168.3.26
+ssh ubuntu@$EDGE_SERVER_IP
 tmux new -s stack
 # 里面 source 环境后 ros2 launch ...
 # Ctrl-B D 退出，tmux attach -t stack 回来
@@ -867,21 +944,49 @@ tmux new -s stack
 # tmux 里 Ctrl-C；或按具体 launch 文件结束，避免误伤 systemd 的服务进程
 pkill -INT -f 'nav2_stack.launch.py'
 pkill -INT -f 'slam_stack.launch.py'
-ssh ubuntu@192.168.3.26 'sudo systemctl stop edge_server'
+ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl stop edge_server'
 ```
 
 ## 6. 外设接入
 ### 6.1 蓝牙音箱与语音播报
 2026-11-15 起仓库默认 `model=newmine`（NewMine），可切 `am510`（HONOR AM510）；型号名/MAC 在 `edge.speaker.models.<id>` 配置。换设备后先 `bluetoothctl devices` 查实际名称/MAC，再更新 `/opt/edge_server/config/deploy.yaml`。
 
-**自动连接**：音箱开机且不被手机/其他主机占用；`edge_server_node` 启动后立即尝试连接，之后每 20s 重试。连接成功后 PipeWire 创建 `bluez_output.<MAC>.a2dp-sink` sink，节点将其设为默认输出并应用 `edge.speaker.volume`。查看状态：
+**自动连接**：音箱开机且不被手机/其他主机占用；`edge_server_node` 启动后**先暖机音频栈**（`systemctl --user start pipewire pipewire-pulse wireplumber`，冷启动时再 `restart wireplumber` 一次让 WirePlumber 把 A2DP `MediaEndpoint` 注册进 BlueZ），然后立即尝试连接，之后每 **5 s** 重试（`connect_interval_sec`），单次 `connect` 超时 **10 s**。连接成功后 PipeWire 创建 `bluez_output.<MAC>.a2dp-sink` sink，节点将其设为默认输出并应用 `edge.speaker.volume`。查看状态：
 ```bash
-curl -s http://192.168.3.26/api/speaker | python3 -m json.tool
+curl -s http://$EDGE_SERVER_IP/api/speaker | python3 -m json.tool
 ```
 `state=connected, audio_ready=true` 可播报；`state=error` 看 `last_error`（常见 `br-connection-page-timeout`）；`state=scanning/connecting` 正在重试。手动强制重连：
 ```bash
-curl -X POST http://192.168.3.26/api/speaker/connect
+curl -X POST http://$EDGE_SERVER_IP/api/speaker/connect
 ```
+
+**为什么以前"打开音箱半天连不上"（2026-12-06 修复）**
+
+- 开机时 `WirePlumber` 常比 `bluetoothd` 晚就绪，A2DP `MediaEndpoint` 没注册进 BlueZ，
+  `bluetoothctl connect` 一直报 `br-connection-profile-unavailable`；
+- 旧逻辑要等 **180 s** 冷却才 `restart wireplumber` 兜底，而重启又会拆掉刚建好的 sink；实测
+  一个启动周期内 WirePlumber 被重启 **8 次**，表现为"连上又掉、半天连不上"；
+- 现在：启动先暖机、冷启动只重启一次（`_audio_stack_warmup_done` 一次性标志）、重试 5 s、
+  恢复冷却 120 s。实测音箱已开机时 **3~20 s** 内连上且 `audio_ready=true`。
+
+**蓝牙与图传共存（"音箱连上后视频变卡"）**
+
+`WirePlumber` 自带 v4l2 监控，音频栈每次启动/重启都会去 probe Astra 的 `/dev/video*`
+（日志 `spa.v4l2: VIDIOC_QUERYCTRL: Inappropriate ioctl for device`）。Astra 是 USB 2.0 设备
+还经过 Hub，被 probe 时会掉帧——**这是"音箱一连上、图传就卡"的直接原因**。2026-12-06 已关闭：
+
+```bash
+cat ~/.config/wireplumber/main.lua.d/85-rush-mog-no-v4l2.lua   # v4l2_monitor.enable = function() end
+bash -lc 'export XDG_RUNTIME_DIR=/run/user/1000; pw-cli list-objects Node | grep -c video'  # 期望 0
+```
+
+模板在 `software/tools/audio/85-rush-mog-no-v4l2.lua`，`install-hardening.sh` 会自动装到
+运行用户家目录并重启 WirePlumber。
+
+残留因素是无线侧的：2.4 GHz Wi-Fi 与蓝牙共用 Pi 4 的一根天线，A2DP 和 MJPEG 抢空口。要彻底
+不看运气，就把 Wi-Fi 换到 **5 GHz**（`iw dev wlan0 link` 看 `freq`，2437 就是 2.4G），或降图传
+码率（`edge.camera.stream_width` / `quality`）。跑车时 `vcgencmd get_throttled` 若出现 `0x10000`，
+先按 §7.6 修供电——欠压会让蓝牙和 Wi-Fi 一起抽风。
 
 **手动连接 / 重配（bluetoothctl）**：
 ```bash
@@ -905,7 +1010,7 @@ scan off
 
 **语音播报**：
 ```bash
-curl -X POST http://192.168.3.26/api/speaker/say \
+curl -X POST http://$EDGE_SERVER_IP/api/speaker/say \
   -H 'Content-Type: application/json' -d '{"text":"机器人已启动"}'
 
 # 也可以直接用 ROS 话题
@@ -915,7 +1020,7 @@ ros2 topic pub --once /body/say std_msgs/msg/String "{data: 请注意避让}"
 - 每个 TTS 默认前置 450ms 静音（`tts.pre_roll_ms`），避免 A2DP 从 SUSPENDED 唤醒时吞掉第一个字；`playback_latency_ms`（默认 250）通过 `PULSE_LATENCY_MSEC` 请求更大播放缓冲。
 - 播放队列串行，最多 20 条；`POST /api/speaker/stop` 清空并停止。播放本地文件先放到 `/var/lib/edge_server/audio/`，再 `POST /api/speaker/play`，只允许该目录（防任意路径读取），支持 wav/mp3/ogg/flac/m4a/aac：
 ```bash
-curl -X POST http://192.168.3.26/api/speaker/play \
+curl -X POST http://$EDGE_SERVER_IP/api/speaker/play \
   -H 'Content-Type: application/json' -d '{"file":"prompt.wav"}'
 ```
 
@@ -935,17 +1040,17 @@ loginctl show-user ubuntu -p Linger
 NewMine / HONOR AM510 等蓝牙音箱的麦克风只在 HFP/HSP profile 下可用。录音模块自动：停掉 A2DP 播放 → `pactl set-card-profile bluez_card.<MAC> headset-head-unit` → 等 `bluez_input.<MAC>.headset-head-unit` 输入源 → 用 `parec` 采集 8 kHz mono s16le，写 WAV 并按 100ms 发布 `/edge/audio` → 停止后恢复原 A2DP profile 和播放 sink。
 ```bash
 # 开始 10 秒录音
-curl -X POST http://192.168.3.26/api/microphone/start \
+curl -X POST http://$EDGE_SERVER_IP/api/microphone/start \
   -H 'Content-Type: application/json' -d '{"duration":10}'
 
 # 查看状态 / 停止
-curl -s http://192.168.3.26/api/microphone | python3 -m json.tool
-curl -X POST http://192.168.3.26/api/microphone/stop
+curl -s http://$EDGE_SERVER_IP/api/microphone | python3 -m json.tool
+curl -X POST http://$EDGE_SERVER_IP/api/microphone/stop
 
 # 列表 / 下载 / 回放
-curl -s http://192.168.3.26/api/microphone/recordings
-curl -OJ http://192.168.3.26/api/microphone/recordings/<file>.wav
-curl -X POST http://192.168.3.26/api/microphone/play \
+curl -s http://$EDGE_SERVER_IP/api/microphone/recordings
+curl -OJ http://$EDGE_SERVER_IP/api/microphone/recordings/<file>.wav
+curl -X POST http://$EDGE_SERVER_IP/api/microphone/play \
   -H 'Content-Type: application/json' -d '{"file":"<file>.wav"}'
 ```
 录音期间：`GET /api/microphone` 的 `recording=true`、`source=bluez_input...`；默认 `gain=3.0` 会在写 WAV/发 ROS 前做软件增益（约 +9.5dB），可在 `/api/microphone/gain` 或 dashboard 参数里调整为 1.0..8.0；`ros2 topic hz /edge/audio` 约 10 Hz；输出 sink 变为 `...headset-head-unit` 属正常；停止后 `GET /api/speaker` 的 sink 恢复 `...a2dp-sink`。录音文件在 `/var/lib/edge_server/audio/mic`，只允许通过 API 下载。
@@ -959,7 +1064,7 @@ vcgencmd get_throttled          # throttled=0x50000
 cat /sys/class/hwmon/hwmon1/in0_lcrit_alarm   # 0=正常，1=当前欠压
 vcgencmd measure_volts core
 vcgencmd measure_temp
-curl -s http://192.168.3.26/api/power | python3 -m json.tool
+curl -s http://$EDGE_SERVER_IP/api/power | python3 -m json.tool
 ```
 位定义与状态映射：`0x1` 当前欠压 → `error`；`0x2` ARM 限频、`0x4` 降频/限流、`0x8` 软温度限制 → `degraded`；`0x10000` 历史欠压、`0x40000` 历史降频、`0x80000` 历史温度限制 → 当前 `ok`、`warning=true`，dashboard 显示“历史欠压已恢复”；`/sys/class/hwmon/hwmon*/in0_lcrit_alarm=1` → `error`。
 
@@ -983,7 +1088,7 @@ ps -eLo pid,tid,cls,rtprio,ni,comm | grep -E 'pipewire|wireplumber'
 # WiFi 省电
 iw dev wlan0 get power_save
 # 麦克风增益/录音
-curl -s http://192.168.3.26/api/microphone | python3 -m json.tool
+curl -s http://$EDGE_SERVER_IP/api/microphone | python3 -m json.tool
 ```
 如果仍卡顿，优先把 Pi 的 WiFi 切到 **5GHz**（当前 `wlan0` 在 2.4GHz channel 1，与蓝牙共用天线），或靠近路由器/音箱；这是无线共存问题，软件缓冲只能缓解，不能完全消除 2.4GHz 干扰。
 
@@ -1277,7 +1382,7 @@ curl -s http://127.0.0.1/status | python3 -c \
 ```
 
 dashboard 的「深度相机」卡片读的是 `health.devices[camera|depth_camera]` 与
-`/status.camera`；只要上面前两项通过，刷新 `http://192.168.3.26/dashboard.html`
+`/status.camera`；只要上面前两项通过，刷新 `http://$EDGE_SERVER_IP/dashboard.html`
 即可看到 `RGB 10Hz / DEP 15Hz / MJPEG OK`，不再是「未接入」。
 
 **7) 页面取流**
@@ -1308,7 +1413,7 @@ dashboard 的「深度相机」卡片读的是 `health.devices[camera|depth_came
 `error`）；部署机 `deploy.yaml` 目前是 `required: false`，这样没接相机时只报 `degraded`。确认相机
 长期在线后，把 `deploy.yaml` 的两项改成 `true` 才能让掉线升级为 `error`。
 
-**10) 2026-11-28 实机部署记录（192.168.3.26）**
+**10) 2026-11-28 实机部署记录（$EDGE_SERVER_IP）**
 
 初始现象：`lsusb` 能看到 `2bc5:0403`/`2bc5:0501`，`/dev/astra_pro` 也存在，
 `rush-mog-camera` 是 active，但 dashboard 一直「深度相机离线」：
@@ -1518,7 +1623,7 @@ HTTP `/cmd` 返回 `ok` 只代表命令被接受，**不代表串口写成功**�
 ```bash
 for i in $(seq 1 9); do
   curl -s -X POST -H 'Content-Type: text/plain' \
-    --data 'button:stop:down' http://192.168.3.26/cmd >/dev/null
+    --data 'button:stop:down' http://$EDGE_SERVER_IP/cmd >/dev/null
   sleep 0.5
 done
 ```
@@ -1538,11 +1643,11 @@ ls -l /dev/ttyAMA1          # 应存在，root:dialout
 groups | grep dialout       # ubuntu 应在 dialout 组
 
 # 2) 看服务是否连上
-curl -s http://192.168.3.26/status | python3 -m json.tool | grep -E "serial|encoder"
+curl -s http://$EDGE_SERVER_IP/status | python3 -m json.tool | grep -E "serial|encoder"
 
 # 3) 发一条安全停车命令（LED 应翻转一次）
 curl -s -X POST -H 'Content-Type: text/plain' \
-  --data 'button:stop:down' http://192.168.3.26/cmd; echo
+  --data 'button:stop:down' http://$EDGE_SERVER_IP/cmd; echo
 
 # 4) 直接读遥测（先停服务，避免抢占串口）
 sudo systemctl stop edge_server
@@ -1592,6 +1697,9 @@ sudo systemctl start edge_server
 | 服务反复重启 | 配置 YAML 写错/端口被占 | `journalctl -u edge_server -n 100` |
 | 日志时间比北京时间慢 8 小时 | Pi 时区是 UTC | `sudo timedatectl set-timezone Asia/Shanghai`（可选） |
 | 网页/接口全部超时 | 服务没起或 Pi 掉线 | `ping`、`systemctl status`、`journalctl -b` |
+| 操作电机一会儿后 dashboard 打不开，几分钟后自己恢复，`uptime` 只有几分钟 | Pi 欠压硬复位（LM2596 带不动电机浪涌） | 按 §7.6 判定并留证；硬件整改见 §7.6.5 |
+| 掉电/重启后要等 2 min 多网页才回来 | `network-online.target` 被 wait-online 的 2 min 超时拖住 | 已加固（§7.6.4）；确认 `systemctl is-enabled systemd-networkd-wait-online` 为 `masked` |
+| 页面时好时坏、SSH 一直正常 | Web 半死或客户端/Wi-Fi 侧 | 看门狗会兜底；按 §7.6.3 逐项排除 |
 | `Unit edge_server.service has a bad unit file setting` / `Assignment outside of section` / `Service has no ExecStart=` | 单元文件被写残：只剩 `Environment=` 行，没有 `[Unit]`/`[Service]`/`ExecStart` | 按 §2.6 重新安装模板（`sed 's/^User=.*/User=<user>/' 模板 \| sudo tee ...`），再 `daemon-reload` |
 | `is-enabled` 是 `static`、`enable` 报无 `[Install]` | 同上：单元缺少 `[Install] WantedBy=` | 重装单元后 `systemctl enable edge_server` |
 | `status=203/EXEC` 或 `ros2: No such file or directory` | `ExecStart` 没走 `bash -lc`，或 ROS 不在 `PATH` | 用模板里的 `ExecStart`（`bash -lc` + 两个 `source`） |
@@ -1599,6 +1707,152 @@ sudo systemctl start edge_server
 | `ROS_LOG_DIR`/`ROS_HOME` 报 Read-only / Permission denied | `/var/log/edge_server/ros`、`/var/lib/edge_server/ros` 没建或属主不对 | `sudo install -d -o <user> -g <user> /var/...`（§2.6 第 1 步） |
 | 开机没有 `/run/user/1000`，蓝牙/音频相关全失败 | 没执行 `loginctl enable-linger <user>` | `sudo loginctl enable-linger <user>`，`systemctl restart edge_server` |
 | 服务 5 秒一次反复重启 | `Restart=on-failure` 生效，配置/YAML 或端口有错 | `journalctl -u edge_server -n 100`；修好后 `systemctl reset-failed edge_server` 再 start |
+
+### 7.6 dashboard 打不开 / Pi 自动复位（欠压，2026-12-06 实车）
+
+> 一句话结论：**不是 Web 服务挂了，是树莓派被电机浪涌拖到欠压、直接掉电复位**；复位本身只要
+> 半分钟，但改之前"开机 → 网页可用"要 2 min 16 s，所以用户看到的是"操作一会儿 dashboard 就打不开"。
+
+#### 7.6.1 三步分清是哪一类故障
+
+```bash
+Pi=ubuntu@$EDGE_SERVER_IP
+ssh $Pi 'last -x | head -12; uptime'                    # ① 有没有多次 boot？现在 up 多久？
+ssh $Pi 'sudo journalctl -b -1 -k | tail -20'           # ② 上一次启动是怎么结束的？
+ssh $Pi 'vcgencmd get_throttled'                        # ③ 0x10000 = 本次启动内欠压过
+```
+
+| 观察到的 | 结论 | 去哪 |
+|---|---|---|
+| `last -x` 有多条 `runlevel`/`reboot`，`uptime` 只有几分钟 | Pi 在反复复位 | 本文 7.6.2 |
+| 上一次 boot 的日志出现 `Undervoltage detected!`；或最后几行突然截断、**没有** `systemd-shutdown` | 欠压/掉电硬复位（不是软件崩溃） | 本文 7.6.2 + 7.6.5 |
+| 上一次 boot 有 `Out of memory` / `kernel panic` | 内存或内核问题 | `journalctl -b -1 --no-pager \| grep -iE 'oom\|panic'` |
+| Pi 一直 up、SSH 正常，只有浏览器打不开 | Web 半死 / 客户端 / Wi-Fi | 本文 7.6.3 |
+
+判据细节：**正常关机/重启**在上一次 boot 的日志结尾一定有
+`systemd-shutdown[1]: Syncing filesystems` → `Sending SIGTERM`；**掉电**则是日志直接断在
+某条业务日志上。欠压位 `0x10000` 只活在当前这次启动里，一复位就清零，所以事后只能靠内核日志
+和 `power_monitor`（7.6.4）留痕。
+
+#### 7.6.2 2026-12-06 实车现场
+
+这个 Pi 从 11-29 连续跑了 7 天没重启，12-06 下午开始动车后的 1 小时内启动了 **5 次**（本地时间 UTC+8）：
+
+| 时间 | 事件 |
+|---|---|
+| 16:41:32 | 跑了 7 天的那次启动**硬复位**（无关机流程） |
+| 16:42:14 | 开机 |
+| **16:43:17** | 内核 `hwmon hwmon1: Undervoltage detected!` |
+| 16:59:17 | 正常关机（手动 reboot）→ 16:59:18 开机 |
+| 17:27:45 | **硬复位**（无关机流程）→ 17:28:29 开机 |
+| **17:32:12 / 17:32:16** | `i2c transfer timed out` + `Undervoltage detected!` |
+| 17:32:49 | **硬复位** → 17:33:32 开机 |
+| **17:42:54** | **硬复位**（正在操作小车）→ 17:43:55 开机 |
+| 17:46:11 | Web 才绑上 80 端口（开机后 2 min 16 s） |
+
+已排除的项：无 kernel panic、无 OOM（8 GB 只用 541 MB）、无过热（SoC 48 °C、`get_throttled=0x0`）、
+无 USB 过流、根分区 `Filesystem state: clean`、`edge_server` 的 `NRestarts=0`（说明不是服务崩，
+是整机没了）。
+
+**根因是供电，不是软件：**
+
+- 供电链是 `12V 电池 → LM2596 → 5V → Pi 4B + Astra Pro + 雷达 + 蓝牙`；
+- 5V 侧峰值约 3.5 A（Pi 4B 1.5 A + 相机 0.8 A + 雷达启动 >1 A），而 **LM2596 模块标称 3 A**，
+  还要靠散热片硬扛，瞬态响应很差；
+- 电机走 12V 经 L298N，启停/换向的浪涌把 12V 母线拉低 → LM2596 输入塌陷 → 5V 掉到 Pi 的
+  4.63 V 欠压阈值以下 → PMIC 直接复位，快到来不及写日志（所以有的复位连 `Undervoltage` 都没有）；
+- 相机还挂在一个 Genesys Logic USB Hub 上，Hub + 相机都吃 Pi 的 5V，与 §3.4「不经 Hub」的要求相反。
+
+**"打不开"为什么持续那么久**：改之前 `systemd-networkd-wait-online` 要等 `wlan0` 连上，而
+`wpa_supplicant` 排在 `sysinit.target` 之后、`cloud-init.service` 又 `Before=sysinit.target` 且
+`After=systemd-networkd-wait-online` —— 形成一个环，只能靠 **2 min 超时**打破。于是每次复位后
+Web 至少要 2~3 分钟才回来，看起来就像彻底死机。
+
+#### 7.6.3 Pi 还活着、只有页面打不开
+
+按顺序排除：
+
+1. **Web 线程卡死**（进程 active、SSH 正常、`/dashboard.html` 超时）：
+   `curl -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1/api/power` 超时 → 交给看门狗
+   （7.6.4）或手工 `sudo systemctl restart edge_server`。
+2. **客户端/浏览器**：`ping $EDGE_SERVER_IP`、`Ctrl-F5` 硬刷新、换手机试。2026-12-06 17:50:05
+   的日志里是 4 条 `ConnectionResetError`（客户端 RST），服务端没有任何错误，属于这一类。
+3. **Wi-Fi 抖动**：`iw dev wlan0 link` 看 `signal`，`/proc/net/wireless` 看 link quality；
+   2.4 GHz 与蓝牙共存时优先 5 GHz（§6.4）。
+4. **上位机 center_server 轮询叠加**：`software/tools/edge_link.py` 会周期性打 Pi，复位后会让
+   "连不上"的体感更长，排查时先停掉它。
+
+#### 7.6.4 已做的软件加固（2026-12-06 已在 3.26 生效）
+
+| 加固件 | 作用 | 位置 |
+|---|---|---|
+| `edge_server.service` 改 `network.target` + `Restart=always` + `StartLimitIntervalSec=0` | 不再被 2 min 的 wait-online 拖住；任何退出都拉起 | `/etc/systemd/system/edge_server.service` |
+| `systemd-networkd-wait-online.service` **mask** | 去掉开机 2 min 空等的根源 | `/etc/systemd/system/`（→ `/dev/null`） |
+| `apt-daily.timer` / `apt-daily-upgrade.timer` **disable** | 开机不再抢 1 min 28 s 的 CPU/IO（Pi 上 load 会到 3） | 无 |
+| `power_monitor.service` | 每 5 s 记录 `get_throttled` + `lcrit_alarm`，**跨重启留痕** | `/opt/edge_server/tools/power_monitor.py` |
+| `edge_server_watchdog.timer` | 每 30 s 探 `/api/power`，连续 3 次失败就 `restart edge_server` | `/opt/edge_server/tools/edge_server_watchdog.sh` |
+| `edge_web.py` 的 `request_queue_size` 5 → 128 | dashboard 突发重连不再丢 SYN（原来 `ss -ltn` 的 backlog 只有 5，页面会偶发转圈） | `edge_server/edge_web.py` 的 `_EdgeHTTPServer` / `_MjpegHTTPServer` |
+
+> 最后一项是源码改动：2026-12-06 在实车上是**按仓库同版本热替换** `install/.../site-packages/edge_server/edge_web.py`
+> 后 restart 生效的（改前两边 md5 一致，`26ca5e3e…`）；仓库源码已同步，下次 `colcon build` 会自然带上。
+
+**实测效果**：userspace 从 **3 min 39.6 s → 20.3 s**（整机 27.96 s 到 `multi-user.target`），
+`edge_server` 开机后 **13.0 s** 启动、**30 s 内**绑好 80 端口；从 `systemctl reboot` 到上位机
+拿到 `dashboard.html` 200 实测 **69 s**（含关机 3 s、Wi-Fi 关联与上位机 ARP 刷新）。看门狗做过
+故障注入：把探活 URL 指向死端口后它按预期 `restart`，Web 7 s 内恢复。
+
+**安装 / 查看 / 回滚**（目标机没有仓库时，先把 `software/tools/systemd/` 传到 `/tmp/rush-hardening`）：
+
+```bash
+sudo bash /tmp/rush-hardening/install-hardening.sh            # 安装 + 启用
+sudo bash /tmp/rush-hardening/install-hardening.sh --restart  # 顺便重启 edge_server 生效
+sudo bash /tmp/rush-hardening/install-hardening.sh --rollback # 只恢复开机等待（撤销第 4 步）
+
+# 查看
+systemctl list-timers edge_server_watchdog.timer
+systemctl status power_monitor --no-pager
+tail -n 30 /var/log/edge_server/power.log
+cat /var/lib/edge_server/power_state.json
+```
+
+`power.log` 的关键用法：**复位后第一次启动**会写下
+
+```text
+2026-12-06T10:15:05+00:00 boot previous_updated_at=2026-12-06T10:11:46+00:00 previous_mask=0x0 previous_undervoltage=False
+```
+
+`previous_updated_at` 就是上一次运行**最后活着的时刻**（每 5 s 落一次盘）。它和 journal 最后一条
+日志对得上、且没有 `systemd-shutdown`，就能判定是掉电而不是软件崩溃；如果 `previous_mask` 里带
+`0x10000`/`0x1`，就是欠压实锤。
+
+#### 7.6.5 待做的硬件整改（根因，软件只能缩短恢复时间和留证据）
+
+1. **Pi 单独一路 5V/5A UBEC**（12V→5V 5A 同步降压，带散热），线径 ≥20 AWG、尽量短；
+2. Pi 5V 入口并 **1000 µF 低 ESR 电解 + 0.1 µF 陶瓷**，吸收电机浪涌；
+3. 电机 12V 与 Pi 5V 分开走线，**电池负极单点汇流**，电机大电流地不要穿过 Pi 的地；
+4. 相机直插 Pi USB3（不经 Hub）；Hub 必须用就**独立供电**；
+5. 电池入口加 **15~20 A 保险丝** + 低压保护（<10.5 V 报警/停车）；
+6. 想量化就加 **INA226**（I2C）测 5V 电流与电池电压，发 `/battery_state`（§4.3）；
+7. STM32 固件加 PWM 软启动斜坡（`controller.c` 的 `pwm_rate` 爬坡），降低电机启动浪涌。
+
+> 仓库 `hardware/README.md` §4.1 早就写了「5V/5A UBEC，Pi 单独一路」，实车装的是 LM2596 3A，
+> 这就是差距。硬件改完后用 7.6.6 复测。
+
+#### 7.6.6 验收
+
+```bash
+# 硬件是否真的够电：跑车过程中反复采样，应始终 0x0
+while true; do date +%T; vcgencmd get_throttled; sleep 2; done
+
+# 软件侧
+systemd-analyze                                   # userspace 应 < 30 s
+systemctl list-timers edge_server_watchdog.timer  # 每 30 s 一次
+cat /var/lib/edge_server/power_state.json         # updated_at 持续刷新
+grep -c 'boot' /var/log/edge_server/power.log     # 每次启动一条
+
+# 端到端：从上位机看
+curl -o /dev/null -w '%{http_code} %{time_total}\n' http://$EDGE_SERVER_IP/dashboard.html
+```
 
 ## 8. 速查表
 ### 8.1 路径与端口
@@ -1609,17 +1863,20 @@ sudo systemctl start edge_server
 | 运行配置 | `/opt/edge_server/config/deploy.yaml`（`EDGE_SERVER_CONFIG`） |
 | 部署 launch | `/opt/edge_server/install/edge_server/share/edge_server/launch/edge_server_deploy.launch.py`（源自 `launch/edge_server_deploy.launch.py`） |
 | systemd unit | `/etc/systemd/system/edge_server.service`（模板 `software/tools/systemd/edge_server.service`） |
+| 加固工具 | `/opt/edge_server/tools/`（`power_monitor.py`、`edge_server_watchdog.sh`） |
+| 欠压/掉电日志 | `/var/log/edge_server/power.log`（>2 MB 切 `.1`） |
+| 最后心跳 | `/var/lib/edge_server/power_state.json`（`updated_at` 即最后活着的时刻） |
 | 应用日志 | `journalctl -u edge_server` |
 | ROS 日志 | `/var/log/edge_server/ros/` |
 | ROS home | `/var/lib/edge_server/ros/` |
 | 状态文件 | `/var/lib/edge_server/edge_params.json` |
 | 音频目录 | `/var/lib/edge_server/audio`（`/api/speaker/play` 只允许此目录） |
 | 录音目录 | `/var/lib/edge_server/audio/mic` |
-| Web / 手柄 | `http://192.168.3.26/`（:80） |
-| Dashboard | `http://192.168.3.26/dashboard.html` |
-| 状态 / 模块 | `http://192.168.3.26/status`、`http://192.168.3.26/api/modules` |
-| 图传 MJPEG | `http://192.168.3.26:8080/stream` |
-| ROS 健康 | `http://192.168.3.26/api/modules/ros/health`；本机 `http://127.0.0.1:8090/ros/health` |
+| Web / 手柄 | `http://$EDGE_SERVER_IP/`（:80） |
+| Dashboard | `http://$EDGE_SERVER_IP/dashboard.html` |
+| 状态 / 模块 | `http://$EDGE_SERVER_IP/status`、`http://$EDGE_SERVER_IP/api/modules` |
+| 图传 MJPEG | `http://$EDGE_SERVER_IP:8080/stream` |
+| ROS 健康 | `http://$EDGE_SERVER_IP/api/modules/ros/health`；本机 `http://127.0.0.1:8090/ros/health` |
 | 音箱 / 麦克风 / 电源 | `/api/speaker`、`/api/microphone`、`/api/power` |
 | 雷达设备 | `/dev/rush_lidar`（UART4 GPIO8/9） |
 | 雷达状态 | `ros2 topic echo /lidar/status --once` |
@@ -1668,9 +1925,9 @@ base:
 ```
 改完重启并确认：
 ```bash
-ssh ubuntu@192.168.3.26 'sudo systemctl restart edge_server'
-ssh ubuntu@192.168.3.26 'sudo journalctl -u edge_server -n 20 --no-pager | grep serial'
-curl -s http://192.168.3.26/status | grep -o '"serial_connected":[a-z]*'
+ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl restart edge_server'
+ssh ubuntu@$EDGE_SERVER_IP 'sudo journalctl -u edge_server -n 20 --no-pager | grep serial'
+curl -s http://$EDGE_SERVER_IP/status | grep -o '"serial_connected":[a-z]*'
 ```
 正常日志：`STM32 serial connected: /dev/ttyAMA1@115200`。收不到遥测按 §7.2 顺序排查。
 

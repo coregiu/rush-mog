@@ -15,19 +15,23 @@ server:
 # 启动后主动向 Edge Server 握手：上报本机 IP、推理端口和模型能力。
 # Edge Server 记录后，机载 VLA 节点通过 GET /api/center 发现本服务地址。
 # 握手失败只影响可见性/自动发现，不影响 /v1/infer 本身。
-# 现场拓扑（Rush-MOG 实验室）：
-#   Center Server  192.168.3.25:8000（Windows / Linux GPU 主机）
-#   Edge Server    192.168.3.26:80   （树莓派，/api/center 注册表）
+#
+# 现场 IP 不写在这里：部署前把拓扑写入系统级 env 文件
+#   Linux   /etc/rush-mog-center/rush-mog.env
+#   Windows C:\ProgramData\rush-mog-center\rush-mog.env
+# 必填 EDGE_SERVER_IP / CENTER_SERVER_IP（模板见 software/tools/rush-mog.env.example）。
+# 下面的 edge_url/public_host 留空即从环境变量加载；环境变量优先，
+# 仅当未设置对应环境变量时，这里的显式值才生效。
 handshake:
   enabled: true
-  edge_url: "http://192.168.3.26"  # Edge Server 基地址；按现场网络修改
+  edge_url: ""                     # 空=由 EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT 拼装
   path: "/api/center/handshake"    # 兼容旧版 Edge 时可用 /api/modules/report
   interval_sec: 10.0               # 成功后的心跳间隔（Edge 重启后自动重连）
   retry_sec: 2.0                   # 失败后的首次重试间隔
   max_retry_sec: 30.0              # 指数退避上限
   timeout_sec: 3.0
   api_key: ""                      # Edge 启用鉴权时填写
-  public_host: "192.168.3.25"      # 空=自动探测；本机固定 IP 更利于排障
+  public_host: ""                  # 空=由 CENTER_SERVER_IP 指定
   service_name: "SmolVLA Center Server"
 
 model:
@@ -61,9 +65,11 @@ model:
 action:
   # raw：只返回模型动作；base_twist：前 3 维映射为 [vx, vy, wz]；
   # hybrid：前 3 维速度 + 其余机械臂；joint：全部按机械臂关节。
-  # 注意：base_twist/hybrid 需要在本车上微调过的动作空间；lerobot/smolvla_base
-  #       是通用权重，动作空间取决于训练机器人，不能直接当底盘速度策略使用。
-  mode: "base_twist"
+  # hybrid 是“小车移动 + 机械臂操作”的默认模式。
+  # 目标动作空间（9 维）：[vx, vy, wz, j1, j2, j3, j4, j5, gripper]
+  # 通用 lerobot/smolvla_base 只有 6 维，hybrid 下只能映射 j1..j3；
+  # j4/j5/gripper 需要 9 维微调 checkpoint 才会出现。
+  mode: "hybrid"
   base_indices: [0, 1, 2]
   normalized: true                # true：模型输出 [-1,1]，按 max_* 缩放
   max_linear_x: 0.5               # m/s
@@ -72,13 +78,17 @@ action:
   deadband: 0.0
   invert: [false, false, false]   # 电机/坐标方向不一致时逐轴取反
   arm_start: 3
-  joint_names: ["j1", "j2", "j3", "j4", "j5"]
+  # 5 个臂关节 + 1 个夹爪；joint_names 必须与微调模型的动作维度顺序一致。
+  # j1..j5 的具体物理轴（底座/肩/肘/腕）由本车机械臂定义，仓库不做假设。
+  joint_names: ["j1", "j2", "j3", "j4", "j5", "gripper"]
   joint_limits:
     j1: [-3.14, 3.14]
     j2: [-1.57, 2.09]
     j3: [-1.57, 2.09]
     j4: [-3.14, 3.14]
     j5: [-3.14, 3.14]
+    # 夹爪行程按实际舵机/模型动作约定修改（0=闭合，1=张开 的占位）。
+    gripper: [0.0, 1.0]
   round_digits: 6
 
 logging:

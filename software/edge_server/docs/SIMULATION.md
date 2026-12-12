@@ -21,6 +21,20 @@
 
 > 结论：**应用逻辑和协议链路可以完整调**；动力学和传感器精度必须回真车。
 
+### 1.1 dashboard 上哪些“异常”是预期的
+
+| 卡片 | 仿真状态 | 原因 |
+|---|---|---|
+| 深度相机 | 正常 | `sim_sensors_node` 同时发布彩色与深度 |
+| 陀螺仪 | 正常 | `/imu/data` 带姿态/角速度/重力分量 |
+| 麦克风、音箱、电源转换板 | 禁用 | 仿真不接 BlueZ 与 `vcgencmd`，`sim.yaml` 显式关闭 |
+| 板载计算机 | 跟随 ROS 健康 | 任一必需设备 `error` 时整机显示故障 |
+| 机械臂 | 未知 | 硬件未接入，健康检查如实报 `unknown` |
+
+> **禁用 ≠ 故障**。只有红色“故障”才代表链路/数据问题；先看
+> `/ros/health` 的 `reason` 和对应设备的 `detail`。健康检查复用了真实
+> `sensor_msgs/Imu` 契约（没有磁力计字段），不会因为缺 `magnetic_field` 误报。
+
 ---
 
 ## 2. 三个层级
@@ -40,13 +54,26 @@ Tier 1 要补 host 测试的原因。
 ## 3. 快速开始
 
 ```bash
-# 1) 构建（只需一次；改了 Python 重新 build edge_server）
-cd <ros2_ws>
-colcon build --packages-select custom_msgs edge_server
-source /opt/ros/humble/setup.bash
-source install/setup.bash
+# 1) 同步文件
+cd /mnt/f/CODE/rush-mog
 
-# 2) 一键仿真：body_sim + sim_sensors + 全量 edge_server + slam_toolbox
+rsync -avz --delete \
+  --exclude='__pycache__' --exclude='.pytest_cache' \
+  software/edge_server/ \
+  /opt/edge_server/src/edge_server/
+
+rsync -avz --delete \
+  --exclude='__pycache__' --exclude='.pytest_cache' \
+  software/custom_msgs/ \
+  /opt/edge_server/src/custom_msgs/
+
+# 2) 构建（只需一次；改了 Python 重新 build edge_server）
+cd /opt/edge_server
+colcon build --packages-select custom_msgs edge_server
+source /opt/ros/humble/setup.zsh
+source install/setup.zsh
+
+# 3) 一键仿真：body_sim + sim_sensors + 全量 edge_server + slam_toolbox
 ros2 launch edge_server sim_stack.launch.py
 ```
 
@@ -62,6 +89,11 @@ ros2 launch edge_server sim_stack.launch.py
 
 仿真端口与真车 systemd 的 80/8080/8090 分离；**不要同时启动真车实例**，
 否则 DDS 节点名/话题会冲突（尤其 `edge_server_node`）。
+
+`sim_stack.launch.py` 会在启动子进程前显式设置 `EDGE_SERVER_HTTP_PORT=8081`、
+`EDGE_SERVER_STREAM_PORT=8082`、`EDGE_SERVER_HEALTH_PORT=8091` 及本机发现/健康 URL，
+因此即使机器上存在生产 `/etc/rush-mog-center/rush-mog.env`，仿真也不会被生产端口覆盖。
+现场 IP 仍由该 env 文件提供（`EDGE_SERVER_IP` 用于 dashboard 展示；仿真监听 `0.0.0.0`）。
 
 常用开关：
 
@@ -200,7 +232,8 @@ ros2 run edge_server body_sim \
 | `/scan` | 10 Hz | 360 线，`laser_link`，0.05–8m |
 | `/camera/color/image_raw` | 10 Hz | 320×240 合成色块，供 MJPEG |
 | `/camera/color/camera_info` | 10 Hz | fx/fy/cx/cy |
-| `/imu/data` | 100 Hz | 由位姿 yaw/odom 角速度生成 |
+| `/camera/depth/image_raw` | 10 Hz | 320×240 `16UC1`，按同一世界逐列射线投射 |
+| `/imu/data` | 100 Hz | 由位姿 yaw/odom 角速度生成，静止时 Z 轴带重力 |
 | `/center/target_detections` | 5 Hz | map 系真值，带 track_id/FOV/遮挡 |
 | `/battery_state` | 1 Hz | 12V/82% |
 | 静态 TF | 一次 | `base_link→laser_link/camera_link/imu_link` |

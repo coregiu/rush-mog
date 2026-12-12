@@ -5,7 +5,16 @@
 2. 环境变量 ``CENTER_SERVER_CONFIG``；
 3. 内置默认值。
 
-少量环境变量可覆盖关键字段（容器部署更方便），见 ``_apply_env_overrides``。
+网络地址不写在 YAML 里：部署前把 Edge/Center 的固定 IP 写入系统级 env 文件
+（Linux ``/etc/rush-mog-center/rush-mog.env``，Windows
+``C:\\ProgramData\\rush-mog-center\\rush-mog.env``），启动时由
+``center_server.network_env`` 自动加载并按下面的优先级应用：
+
+- ``handshake.edge_url``：``CENTER_SERVER_EDGE_URL`` > ``EDGE_SERVER_URL`` >
+  ``http://$EDGE_SERVER_IP:$EDGE_SERVER_HTTP_PORT``；
+- ``handshake.public_host``：``CENTER_SERVER_PUBLIC_HOST`` > ``CENTER_SERVER_IP``。
+
+其余少量环境变量覆盖见 ``_apply_env_overrides``。
 """
 
 from __future__ import annotations
@@ -17,6 +26,12 @@ from pathlib import Path
 from typing import Any, Mapping
 
 import yaml
+
+from .network_env import (
+    edge_base_url,
+    env_str,
+    load_env_file,
+)
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "server": {
@@ -57,19 +72,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "handshake": {
         # 启动后向 Edge Server 上报本机 IP/端口/模型能力，供 VLA 推理与
         # dashboard 后续调用。edge_url 为空时不发握手（只影响可见性，不影响推理）。
+        # 地址由部署前的环境变量提供，见模块 docstring。
         "enabled": True,
-        "edge_url": "",  # 例如 http://192.168.3.26:80
+        "edge_url": "",
         "path": "/api/center/handshake",
         "interval_sec": 10.0,  # 成功后的心跳间隔；Edge 重启后自动重连
         "retry_sec": 2.0,  # 失败后的首次重试间隔
         "max_retry_sec": 30.0,
         "timeout_sec": 3.0,
         "api_key": "",  # Edge 启用鉴权时使用
-        "public_host": "",  # 空=自动探测到 Edge 的出口 IP
+        "public_host": "",  # 空=自动探测；部署时由 CENTER_SERVER_IP 指定
         "service_name": "SmolVLA Center Server",
     },
     "action": {
-        "mode": "base_twist",  # raw | base_twist | hybrid | joint
+        "mode": "hybrid",  # raw | base_twist | hybrid | joint；默认底盘+机械臂
         # 动作向量中 [vx, vy, wz] 的下标
         "base_indices": [0, 1, 2],
         # True：模型输出是 [-1, 1] 归一化速度，按 max_* 缩放；
@@ -82,7 +98,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "invert": [False, False, False],
         # hybrid 模式下机械臂动作从动作向量的第几位开始
         "arm_start": 3,
-        "joint_names": ["j1", "j2", "j3", "j4", "j5"],
+        "joint_names": ["j1", "j2", "j3", "j4", "j5", "gripper"],
         "joint_limits": {},
         "round_digits": 6,
     },
@@ -163,14 +179,24 @@ def _apply_env_overrides(cfg: dict) -> None:
         model["dtype"] = env["CENTER_SERVER_DTYPE"]
 
     handshake = cfg["handshake"]
-    if "CENTER_SERVER_EDGE_URL" in env:
-        handshake["edge_url"] = env["CENTER_SERVER_EDGE_URL"]
+    # 统一拓扑：CENTER_SERVER_EDGE_URL 显式覆盖 > EDGE_SERVER_URL >
+    # EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT。
+    edge_override = str(env.get("CENTER_SERVER_EDGE_URL") or "").strip()
+    if edge_override:
+        handshake["edge_url"] = edge_override
+    else:
+        built_edge_url = edge_base_url()
+        if built_edge_url:
+            handshake["edge_url"] = built_edge_url
     if "CENTER_SERVER_HANDSHAKE_ENABLED" in env:
         handshake["enabled"] = env["CENTER_SERVER_HANDSHAKE_ENABLED"]
     if "CENTER_SERVER_HANDSHAKE_PATH" in env:
         handshake["path"] = env["CENTER_SERVER_HANDSHAKE_PATH"]
-    if "CENTER_SERVER_PUBLIC_HOST" in env:
-        handshake["public_host"] = env["CENTER_SERVER_PUBLIC_HOST"]
+    public_host = str(env.get("CENTER_SERVER_PUBLIC_HOST") or "").strip()
+    if not public_host:
+        public_host = env_str("CENTER_SERVER_IP")
+    if public_host:
+        handshake["public_host"] = public_host
     if "CENTER_SERVER_EDGE_API_KEY" in env:
         handshake["api_key"] = env["CENTER_SERVER_EDGE_API_KEY"]
 
@@ -409,7 +435,15 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
 
     ``path`` 为空时先读 ``CENTER_SERVER_CONFIG``；仍为空则只使用默认值
     （不会隐式加载仓库 config.yaml，便于测试和容器部署）。
+
+    进入本函数先加载系统级 env 文件（若存在），因此部署前写好的
+    ``EDGE_SERVER_IP`` / ``CENTER_SERVER_IP`` 等拓扑变量会自动生效。
     """
+
+    try:
+        load_env_file()
+    except OSError as exc:
+        raise ConfigError(f"无法加载环境变量文件: {exc}") from exc
 
     selected = path or os.environ.get("CENTER_SERVER_CONFIG")
     cfg = copy.deepcopy(DEFAULT_CONFIG)

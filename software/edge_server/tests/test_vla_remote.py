@@ -44,6 +44,7 @@ class FakeCenter(BaseHTTPRequestHandler):
         "linear": {"x": 0.2, "y": 0.0, "z": 0.0},
         "angular": {"x": 0.0, "y": 0.0, "z": 0.0},
     }
+    arm_cmd = None
     lock = threading.Lock()
 
     def do_POST(self):  # noqa: N802
@@ -55,6 +56,7 @@ class FakeCenter(BaseHTTPRequestHandler):
             {
                 "ok": True,
                 "base_cmd": FakeCenter.base_cmd,
+                "arm_cmd": FakeCenter.arm_cmd,
                 "action": [0.2, 0.0, 0.0],
                 "actions": [[0.2, 0.0, 0.0]],
                 "latency_ms": 1.0,
@@ -110,6 +112,7 @@ def center():
         "linear": {"x": 0.2, "y": 0.0, "z": 0.0},
         "angular": {"x": 0.0, "y": 0.0, "z": 0.0},
     }
+    FakeCenter.arm_cmd = None
     server = _serve(FakeCenter)
     try:
         yield server, f"http://127.0.0.1:{server.server_address[1]}"
@@ -166,6 +169,69 @@ def test_remote_base_cmd_to_intent(center, base_cmd, intent):
     assert result.source == "center"
     assert result.intent == intent
     assert result.confidence >= 0.6
+
+
+def test_remote_hybrid_returns_base_and_arm(center):
+    server, base_url = center
+    FakeCenter.base_cmd = {
+        "linear": {"x": 0.2, "y": 0.0, "z": 0.0},
+        "angular": {"x": 0.0, "y": 0.0, "z": 0.1},
+    }
+    FakeCenter.arm_cmd = {"j1": 0.1, "j2": -0.2, "j3": 0.3}
+    engine = _engine(
+        {
+            "discovery_url": "",
+            "host": base_url,
+            "timeout_sec": 1.0,
+        }
+    )
+    result = engine.predict(make_dto("前进并伸手"))
+    assert result.source == "center"
+    assert result.intent == "forward"
+    assert result.target == "base"
+    assert result.arm_joint_names == ["j1", "j2", "j3"]
+    assert result.arm_positions == [0.1, -0.2, 0.3]
+
+
+def test_remote_arm_only_sets_target_arm(center):
+    server, base_url = center
+    FakeCenter.base_cmd = {
+        "linear": {"x": 0.0, "y": 0.0, "z": 0.0},
+        "angular": {"x": 0.0, "y": 0.0, "z": 0.0},
+    }
+    FakeCenter.arm_cmd = {"j1": 0.5, "j2": 0.6}
+    engine = _engine(
+        {
+            "discovery_url": "",
+            "host": base_url,
+            "timeout_sec": 1.0,
+        }
+    )
+    result = engine.predict(make_dto("把杯子拿起来"))
+    assert result.source == "center"
+    assert result.target == "arm"
+    assert result.intent == "stop"
+    assert result.arm_joint_names == ["j1", "j2"]
+    assert result.arm_positions == [0.5, 0.6]
+
+
+def test_remote_ignores_bad_arm_values(center):
+    server, base_url = center
+    FakeCenter.base_cmd = {
+        "linear": {"x": 0.2, "y": 0.0, "z": 0.0},
+        "angular": {"x": 0.0, "y": 0.0, "z": 0.0},
+    }
+    FakeCenter.arm_cmd = {"j1": 0.1, "j2": "bad", "j3": float("nan")}
+    engine = _engine(
+        {
+            "discovery_url": "",
+            "host": base_url,
+            "timeout_sec": 1.0,
+        }
+    )
+    result = engine.predict(make_dto())
+    assert result.arm_joint_names == ["j1"]
+    assert result.arm_positions == [0.1]
 
 
 def test_remote_builds_request_payload(center):

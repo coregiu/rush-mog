@@ -1,7 +1,44 @@
-# Windows（192.168.3.25）部署说明
+# Windows Center Server 部署说明
 
 > 本目录脚本用于把 Center Server 以 **Windows 开机任务** 方式常驻运行。
 > 完整部署、日常运维、升级回滚见 [`../DEPLOY.md`](../DEPLOY.md)。
+
+## 安装前：配置网络环境变量
+
+现场 IP 不再写进脚本/`config.yaml`。首次安装推荐直接用参数生成：
+
+```powershell
+# 管理员 PowerShell，仓库根目录
+cd F:\CODE\rush-mog\software\center_server
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install_windows.ps1 `
+  -EdgeIp 192.168.3.26 -CenterIp 192.168.3.25
+```
+
+`-EdgeIp` 是树莓派固定 IP，`-CenterIp` 是本机固定 IP。脚本会生成
+`C:\ProgramData\rush-mog-center\rush-mog.env`：
+
+```ini
+EDGE_SERVER_IP=192.168.3.26
+EDGE_SERVER_HTTP_PORT=80
+CENTER_SERVER_IP=192.168.3.25
+CENTER_SERVER_PORT=8000
+RUSH_MOG_SUBNET=192.168.3.0/24
+```
+
+也可以手工复制模板后编辑：
+
+```powershell
+New-Item -ItemType Directory -Force "C:\ProgramData\rush-mog-center" | Out-Null
+Copy-Item software\tools\rush-mog.env.example "C:\ProgramData\rush-mog-center\rush-mog.env"
+notepad "C:\ProgramData\rush-mog-center\rush-mog.env"
+```
+
+`install_windows.ps1` 会校验这两个 IP；缺失会拒绝安装。`start_center.ps1`
+每次启动都会重新读取该文件（也可用 `RUSH_MOG_ENV_FILE` 指定其他路径），
+读取失败会写入 `C:\ProgramData\rush-mog-center\center_server.log`。
+
+> 任务注册使用 `-DontStopOnIdleEnd`，不会因为电脑空闲 10 分钟被结束。
+> 旧任务若出现“跑一会儿就停”，重跑一次 `install_windows.ps1` 即可刷新设置。
 
 ## 文件
 
@@ -46,6 +83,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/v1/warmup
 | 项目 | 路径 |
 |---|---|
 | 代码/venv | `F:\CODE\rush-mog\software\center_server` / `.venv` |
+| 拓扑环境变量 | `C:\ProgramData\rush-mog-center\rush-mog.env` |
 | 配置 | `config.yaml`（`CENTER_SERVER_CONFIG`） |
 | 模型 | `F:\CODE\rush-mog\models\smolvla_base` |
 | HF 缓存 | `C:\ProgramData\rush-mog-center\hf-cache` |
@@ -56,7 +94,13 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/v1/warmup
 ## 说明
 
 - 任务以 `SYSTEM` 身份开机启动，不依赖用户登录；`F:` 为本地固定磁盘。
-- 防火墙只放行 `192.168.3.0/24` 访问 TCP 8000；其他网段默认拒绝。
-- 更新环境变量（IP/模型/设备）改 `start_center.ps1` 后重启任务；长期配置也可写进 `config.yaml`。
+- 任务设置 `-DontStopOnIdleEnd`，不会因电脑空闲被结束；`RestartCount=3`
+  在异常退出时自动重试。
+- 防火墙只放行 `RUSH_MOG_SUBNET`（默认由 `EDGE_SERVER_IP` 推导 `/24`）访问
+  `CENTER_SERVER_PORT`（默认 8000）；其他网段默认拒绝。
+- 更新 IP/端口改 `C:\ProgramData\rush-mog-center\rush-mog.env` 后重启任务。
+  模型/设备等本机参数也可写进该 env 文件（`CENTER_SERVER_MODEL_PATH` /
+  `CENTER_SERVER_DEVICE` / `CENTER_SERVER_DTYPE`）；`start_center.ps1` 只在
+  未设置时填默认值。写 `config.yaml` 也可以，但同名环境变量会覆盖 YAML。
 - 卸载：`Unregister-ScheduledTask -TaskName rush-mog-center -Confirm:$false`，
-  并删除防火墙规则 `Rush-MOG Center Server (8000)`。
+  并删除防火墙规则 `Rush-MOG Center Server (<port>)`。

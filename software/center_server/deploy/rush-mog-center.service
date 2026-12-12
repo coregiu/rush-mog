@@ -10,7 +10,13 @@ Type=simple
 User=center
 Group=center
 WorkingDirectory=/opt/rush-mog-center
+# 现场拓扑（EDGE_SERVER_IP/CENTER_SERVER_IP）来自共享文件；
+# center.env 只放本机部署参数（模型路径/设备等），后加载者优先。
+EnvironmentFile=-/etc/rush-mog-center/rush-mog.env
 EnvironmentFile=-/etc/rush-mog/center.env
+# 拓扑必须在安装前分配；缺失时直接失败，避免握手目标变成自动探测地址。
+ExecStartPre=/bin/bash -c 'test -n "$$EDGE_SERVER_IP" || { echo "EDGE_SERVER_IP 未配置：/etc/rush-mog-center/rush-mog.env"; exit 1; }'
+ExecStartPre=/bin/bash -c 'test -n "$$CENTER_SERVER_IP" || { echo "CENTER_SERVER_IP 未配置：/etc/rush-mog-center/rush-mog.env"; exit 1; }'
 # 启动即加载模型：首请求更快，但会占显存；不需要可去掉 --warmup
 ExecStart=/opt/rush-mog-center/.venv/bin/python -m center_server \
     --config /opt/rush-mog-center/config.yaml --warmup

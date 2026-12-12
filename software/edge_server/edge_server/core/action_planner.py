@@ -14,6 +14,9 @@ class ActionPlanner:
         self.max_lin = float(cfg.get("max_linear_speed", 0.8))
         self.max_ang = float(cfg.get("max_angular_speed", 1.0))
         self.accel_limit = float(cfg.get("acceleration_limit", 0.3))
+        self.arm_trajectory_sec = max(
+            0.1, float(cfg.get("arm_trajectory_sec", 1.0))
+        )
 
     def intent_to_twist(self, intent) -> Twist:
         twist = Twist()
@@ -72,12 +75,40 @@ class ActionPlanner:
         traj.points.append(point)
         return traj
 
-    def intent_to_arm_traj(self, intent, current_joint: dict):
-        """DESIGN.md 5.4：机械臂意图 -> JointTrajectory。
+    def arm_command_to_traj(self, joint_names, positions):
+        """Center ``arm_cmd``（关节名 + 目标位置）-> JointTrajectory。"""
 
-        当前 VLA 桩只输出底盘意图；机械臂真实运动学/轨迹规划待模型接入后实现，
-        这里对非机械臂目标返回 None，避免向机械臂发布误导性轨迹。
+        names = [str(name) for name in (joint_names or []) if str(name).strip()]
+        values = [float(value) for value in (positions or [])]
+        if not names or len(names) != len(values):
+            return None
+        if any(not math.isfinite(value) for value in values):
+            return None
+
+        traj = JointTrajectory()
+        traj.joint_names = names
+        point = JointTrajectoryPoint()
+        point.positions = values
+        point.velocities = [0.0] * len(values)
+        whole = int(self.arm_trajectory_sec)
+        point.time_from_start.sec = whole
+        point.time_from_start.nanosec = int(
+            round((self.arm_trajectory_sec - whole) * 1e9)
+        )
+        traj.points.append(point)
+        return traj
+
+    def intent_to_arm_traj(self, intent, current_joint: dict):
+        """机械臂意图 -> JointTrajectory。
+
+        优先使用 Center 下发的 ``arm_joint_names``/``arm_positions``；
+        只有旧的 ``target=arm`` 意图（无具体关节目标）时保持当前关节位置。
         """
+
+        names = list(getattr(intent, "arm_joint_names", []) or [])
+        positions = list(getattr(intent, "arm_positions", []) or [])
+        if names and positions:
+            return self.arm_command_to_traj(names, positions)
         if getattr(intent, "target", "base") != "arm":
             return None
         return self.make_hold_traj(current_joint)

@@ -5,6 +5,13 @@
 > 接口：HTTP/JSON，`POST /v1/infer`、`GET/POST /v1/params`、`GET/POST /v1/handshake`
 > 部署与运维：见 [`deploy/DEPLOY.md`](deploy/DEPLOY.md)（Windows 计划任务 / Linux Docker）
 > 机载 ROS：[`software/edge_server`](../edge_server/README.md)
+>
+> **网络拓扑**：部署前把 `EDGE_SERVER_IP` / `CENTER_SERVER_IP` 和端口写入
+> 系统级 env 文件（Linux `/etc/rush-mog-center/rush-mog.env`，Windows
+> `C:\ProgramData\rush-mog-center\rush-mog.env`；模板
+> [`software/tools/rush-mog.env.example`](../tools/rush-mog.env.example)）。
+> `center_server` 启动时自动加载，并用 `EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT`
+> 拼出握手目标；代码/YAML 不写死现场 IP。
 
 本目录是 Rush-MOG 架构中的**中心推理模块**。机载 ROS（树莓派 4B/5 或 Jetson
 Orin Nano）负责相机/激光/里程计采集与底盘安全控制；中心服务器加载 SmolVLA，
@@ -242,8 +249,8 @@ InferenceService.infer
     "failures": 0,
     "last_error": "",
     "last_ok_at": "2026-11-15T05:20:10+00:00",
-    "last_response": {"ok": true, "ip": "192.168.3.25", "port": 8000,
-                      "infer_url": "http://192.168.3.25:8000/v1/infer"}
+    "last_response": {"ok": true, "ip": "$CENTER_SERVER_IP", "port": 8000,
+                      "infer_url": "http://$CENTER_SERVER_IP:8000/v1/infer"}
   }
 }
 ```
@@ -271,13 +278,13 @@ Center Server 在 HTTP 端口绑定成功后，由后台线程向 Edge 发送：
   "version": "0.2.0",
   "status": "ok",
   "summary": "ready=True backend=smolvla device=cuda model=lerobot/smolvla_base",
-  "ip": "192.168.3.25",
+  "ip": "$CENTER_SERVER_IP",
   "port": 8000,
   "scheme": "http",
   "health_port": 8000, "health_path": "/v1/health",
   "params_port": 8000, "params_path": "/v1/params",
   "infer_port": 8000,  "infer_path": "/v1/infer",
-  "params_json": "{\"action.mode\":\"base_twist\",\"action.max_linear_x\":0.5}",
+  "params_json": "{\"action.mode\":\"hybrid\",\"action.max_linear_x\":0.5}",
   "meta_json": "{\"protocol\":\"http-json-v1\",\"capabilities\":[\"infer\"],\"model\":{\"backend\":\"smolvla\"}}",
   "handshake": "startup",
   "timestamp": "2026-11-15T05:20:00+00:00"
@@ -313,7 +320,7 @@ curl -s http://127.0.0.1:8000/v1/params | python3 -m json.tool
   "ok": true,
   "module": "center",
   "params": [
-    {"key": "action.mode", "label": "动作映射模式", "value": "base_twist",
+    {"key": "action.mode", "label": "动作映射模式", "value": "hybrid",
      "type": "enum", "options": ["raw", "base_twist", "hybrid", "joint"],
      "group": "动作映射", "editable": true},
     {"key": "action.max_linear_x", "label": "最大线速度 X", "value": 0.5,
@@ -406,20 +413,20 @@ curl -X POST http://127.0.0.1:8000/v1/params \
   "task_id": "pick-cup-001",
   "session_id": "robot-01",
   "instruction": "把红色杯子拿起来",
-  "actions": [[0.12, -0.03, 0.05], [0.10, -0.02, 0.04]],
-  "action": [0.12, -0.03, 0.05],
-  "action_dim": 3,
+  "actions": [[0.12, -0.03, 0.05, 0.10, -0.20, 0.30, 0.0, 0.0, 0.8], [0.10, -0.02, 0.04, 0.08, -0.18, 0.28, 0.0, 0.0, 0.7]],
+  "action": [0.12, -0.03, 0.05, 0.10, -0.20, 0.30, 0.0, 0.0, 0.8],
+  "action_dim": 9,
   "chunk_size": 2,
   "base_cmd": {
     "linear": {"x": 0.06, "y": -0.012, "z": 0.0},
     "angular": {"x": 0.0, "y": 0.0, "z": 0.05}
   },
-  "arm_cmd": null,
+  "arm_cmd": {"j1": 0.10, "j2": -0.20, "j3": 0.30, "j4": 0.0, "j5": 0.0, "gripper": 0.8},
   "mapped": {
-    "mode": "base_twist",
-    "raw": [0.12, -0.03, 0.05],
+    "mode": "hybrid",
+    "raw": [0.12, -0.03, 0.05, 0.10, -0.20, 0.30, 0.0, 0.0, 0.8],
     "base_cmd": {"linear": {"x": 0.06, "y": -0.012, "z": 0.0}, "angular": {"x": 0.0, "y": 0.0, "z": 0.05}},
-    "arm_cmd": null,
+    "arm_cmd": {"j1": 0.10, "j2": -0.20, "j3": 0.30, "j4": 0.0, "j5": 0.0, "gripper": 0.8},
     "clipped": false
   },
   "model": {"backend": "smolvla", "path": "lerobot/smolvla_base", "device": "cuda", "dtype": "float16"},
@@ -432,7 +439,8 @@ curl -X POST http://127.0.0.1:8000/v1/params \
 
 - `actions`：模型原始动作块（每步一个向量），ROS 可按 `chunk_size` 顺序执行。
 - `base_cmd`：**第一步**映射后的底盘速度（仅 `base_twist`/`hybrid` 模式）。
-- `arm_cmd`：**第一步**映射后的机械臂关节（仅 `hybrid`/`joint` 模式）。
+- `arm_cmd`：**第一步**映射后的机械臂关节（仅 `hybrid`/`joint` 模式），键名按
+  `action.joint_names` 顺序；`action.mode=hybrid` 时底盘和机械臂同一帧返回。
 - `latency_ms`：服务端总耗时；`model_latency_ms`：模型调用耗时。
 - `warnings`：state 补齐/图像复制等非致命提示。
 
@@ -588,7 +596,7 @@ SmolVLA 只输出向量，不携带“这是速度还是关节”的语义；映
 |---|---|---|---|
 | `raw` | null | null | 只返回 `actions`/`action`，不做映射 |
 | `base_twist` | 前 3 维 → `[vx, vy, wz]` | null | 取 `base_indices`（默认 `[0,1,2]`）限幅后输出 |
-| `hybrid` | 前 3 维 | `arm_start` 之后 | 底盘速度 + 机械臂关节 |
+| `hybrid`（默认） | 前 3 维 | `arm_start` 之后 | 底盘速度 + 机械臂关节 |
 | `joint` | null | 全部维度 | 按 `joint_names` 输出 `arm_cmd` |
 
 `action.normalized`：
@@ -602,6 +610,12 @@ SmolVLA 只输出向量，不携带“这是速度还是关节”的语义；映
 
 其他参数：`action.deadband`（m/s，小于该值归零）、`action.invert`（逐轴取反）、
 `action.joint_limits`（关节限位）、`action.arm_start`、`action.round_digits`。
+
+> 本车机械臂按 **5 关节 + 1 夹爪**配置，`action.joint_names` 默认是
+> `["j1", "j2", "j3", "j4", "j5", "gripper"]`，目标动作空间为 9 维
+> `[vx, vy, wz, j1..j5, gripper]`。j1..j5 的具体物理轴由机械臂定义；
+> `gripper` 限位暂用 `[0, 1]` 占位，需按实际夹爪协议修改。通用 6 维
+> checkpoint 仍只能映射 j1..j3，要控制 j4/j5/夹爪需 9 维微调权重。
 
 > 对通用 `lerobot/smolvla_base`，输出动作通常对应训练机器人的关节/末端。
 > 请先把 `action.mode` 设为 `raw` 或 `joint` 验证链路，再微调出适合本车的
@@ -619,8 +633,15 @@ SmolVLA 只输出向量，不携带“这是速度还是关节”的语义；映
 3. 仓库 `config.yaml`（CLI 默认探测）；
 4. 内置默认值。
 
-环境变量可覆盖 host/port/api_key/backend/path/device/dtype。配置校验在
-启动时完成，非法值直接退出（exit 2），不会带病运行。
+启动时会先加载系统级 env 文件（Linux `/etc/rush-mog-center/rush-mog.env`、Windows
+`C:\ProgramData\rush-mog-center\rush-mog.env`，可用 `RUSH_MOG_ENV_FILE` 覆盖），
+再合并 YAML。对 `_apply_env_overrides` 支持的字段，优先级为：
+**进程环境变量 > env 文件 > `config.yaml` > 内置默认值**。
+
+可被环境变量覆盖的字段：host/port/api_key/backend/path/device/dtype，
+以及握手地址 `edge_url`/`public_host`（由 `EDGE_SERVER_IP` /
+`CENTER_SERVER_IP` 自动拼装）。配置校验在启动时完成，非法值直接退出
+（exit 2），不会带病运行。
 
 ### 6.2 配置表
 
@@ -647,29 +668,39 @@ SmolVLA 只输出向量，不携带“这是速度还是关节”的语义；映
 | `model.chunk_size` | 50 | 加载后被 checkpoint chunk 覆盖 |
 | `model.preload` | false | 启动即加载 |
 | `model.apply_postprocessor` | true | 是否执行 LeRobot 后处理（反归一化） |
-| `action.mode` | `base_twist` | 动作解释方式 |
+| `action.mode` | `hybrid` | 动作解释方式；`hybrid`=底盘+机械臂 |
 | `action.normalized` | true | 模型输出是否归一化 |
 | `action.max_linear_x` 等 | 0.5/0.4/1.0 | 速度限幅 |
 | `handshake.enabled` | true | 是否向 Edge 握手（`edge_url` 为空时亦不发送） |
-| `handshake.edge_url` | 空（生产配置示例 `http://${edge_server}`） | Edge Server 基地址 |
+| `handshake.edge_url` | 空（自动） | 留空时由 `EDGE_SERVER_IP` + `EDGE_SERVER_HTTP_PORT` 拼装 |
 | `handshake.path` | `/api/center/handshake` | 握手指令路径（兼容旧版可改 `/api/modules/report`） |
 | `handshake.interval_sec` | 10 s | 成功后的心跳间隔 |
 | `handshake.retry_sec` / `max_retry_sec` | 2 s / 30 s | 失败指数退避 |
 | `handshake.timeout_sec` | 3 s | 单次握手 HTTP 超时 |
 | `handshake.api_key` | 空 | Edge 启用鉴权时使用 |
-| `handshake.public_host` | 空 | 空=自动探测到 Edge 的出口 IP（Edge 仍以对端 IP 为准） |
+| `handshake.public_host` | 空（自动） | 留空时由 `CENTER_SERVER_IP` 提供；仍为空则自动探测出口 IP |
 | `handshake.service_name` | `SmolVLA Center Server` | dashboard 展示名 |
 
 ### 6.3 环境变量
 
-`CENTER_SERVER_CONFIG`、`CENTER_SERVER_HOST`、`CENTER_SERVER_PORT`、
+拓扑（安装前配置）：
+
+- `EDGE_SERVER_IP`、`EDGE_SERVER_HTTP_PORT`、`EDGE_SERVER_URL`：
+  握手目标；`edge_url` 留空时由它们拼装；
+- `CENTER_SERVER_IP`：上报给 Edge 的本机 IP（`public_host` 留空时使用）；
+- `CENTER_SERVER_PORT`、`CENTER_SERVER_URL`：本机端口/完整地址覆盖；
+- `RUSH_MOG_ENV_FILE`：自定义 env 文件路径（默认 Linux
+  `/etc/rush-mog-center/rush-mog.env`、Windows `C:\ProgramData\rush-mog-center\rush-mog.env`）。
+
+本机部署参数：`CENTER_SERVER_CONFIG`、`CENTER_SERVER_HOST`、`CENTER_SERVER_PORT`、
 `CENTER_SERVER_API_KEY`、`CENTER_SERVER_BACKEND`、`CENTER_SERVER_MODEL_PATH`、
 `CENTER_SERVER_DEVICE`、`CENTER_SERVER_DTYPE`、`CENTER_SERVER_EDGE_URL`、
 `CENTER_SERVER_HANDSHAKE_ENABLED`、`CENTER_SERVER_HANDSHAKE_PATH`、
 `CENTER_SERVER_PUBLIC_HOST`、`CENTER_SERVER_EDGE_API_KEY`。
 
 部署时的环境变量模板（Windows `start_center.ps1` / Docker `.env` / systemd
-`center.env`）见 [`deploy/DEPLOY.md`](deploy/DEPLOY.md)。
+`center.env`）见 [`deploy/DEPLOY.md`](deploy/DEPLOY.md)；共享拓扑模板见
+[`../tools/rush-mog.env.example`](../tools/rush-mog.env.example)。
 
 ---
 
@@ -686,7 +717,7 @@ response: actions[T][D] + base_cmd(第 1 步) + arm_cmd(第 1 步)
 
 1. **发原始相机帧**，不要发 `MultiModalPreprocessor` 缩放后的 224×224 图；
    SmolVLA 需要较高分辨率。
-2. **state 顺序固定**：例如 `[x, y, yaw, j1..j5]`，与微调数据一致；
+2. **state 顺序固定**：例如 `[x, y, yaw, j1..j5]`（有夹爪反馈时再加 `gripper`），与微调数据一致；
    服务端只做补零/截断，不猜测语义。
 3. **按 8–15 Hz 发请求**，但不要阻塞 ROS 定时器：用后台线程/异步队列，
    只保留最新帧，避免 Wi-Fi/GPU 抖动拖垮控制循环。
@@ -701,9 +732,13 @@ response: actions[T][D] + base_cmd(第 1 步) + arm_cmd(第 1 步)
 
 ```python
 # ROS 节点内（示意）
+import os
+
 from center_server.clients import CenterServerClient, CenterServerError
 
-client = CenterServerClient("http://192.168.1.50:8000", timeout_sec=2.0)
+center_host = os.environ.get("CENTER_SERVER_IP", "127.0.0.1")
+center_port = os.environ.get("CENTER_SERVER_PORT", "8000")
+client = CenterServerClient(f"http://{center_host}:{center_port}", timeout_sec=2.0)
 
 try:
     result = client.infer(

@@ -4,7 +4,10 @@
 #   ./scripts/run.sh                 # 首次自动建 .venv 并安装基础依赖
 #   ./scripts/run.sh --vla           # 额外安装 torch/lerobot 真实推理栈
 #   ./scripts/run.sh --reinstall --vla --warmup
-#   CENTER_SERVER_EDGE_URL=http://192.168.3.26 ./scripts/run.sh
+#   EDGE_SERVER_IP=<pi-ip> CENTER_SERVER_IP=<this-ip> ./scripts/run.sh
+#
+# 现场 IP 只在部署前写入 /etc/rush-mog-center/rush-mog.env（模板见
+# software/tools/rush-mog.env.example）；center_server 启动时自动读取。
 #
 # 额外参数会透传给 `python -m center_server`（如 --check/--warmup/--port）。
 set -euo pipefail

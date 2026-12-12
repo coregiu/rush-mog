@@ -528,7 +528,7 @@ string metrics_json
 | `imu` | imu | `/imu/data` | 是 | 100 Hz | 全零/非有限值判非法 |
 | `microphone` | microphone | `/body/mic_status` | 否 | 1 Hz | JSON；`online=false` 判非法（HFP 不可用/未连接） |
 | `speaker` | speaker | `/body/audio_status` | 否 | 1 Hz | JSON；`online=false` 判非法（蓝牙断开/sink 未就绪） |
-| `arm` | arm | `/arm/joint_states` | 否 | 10 Hz | **当前无反馈，unknown**；接入后校验 j1..j5 |
+| `arm` | arm | `/arm/joint_states` | 否 | 10 Hz | **当前无反馈，unknown**；接入后校验 j1..j5 + gripper |
 | `base` | base | `/base/status` | 是 | 1 Hz | JSON；`encoder_ok=false` 判非法 |
 | `battery` | battery | `/battery_state` | 否 | 1 Hz | 低于 `battery_low_percent` 判非法 |
 | `power` | power | `/body/power_status` | 否 | 1 Hz | JSON；`online=false` 或 `status=error/degraded` 判非法 |
@@ -602,7 +602,7 @@ string metrics_json
 arm:
   topic: "/arm/joint_states"
   message_type: "sensor_msgs/msg/JointState"
-  joint_names: ["j1", "j2", "j3", "j4", "j5"]
+  joint_names: ["j1", "j2", "j3", "j4", "j5", "gripper"]
 ```
 
 - 缺少任一关节：`degraded`（可选设备）；

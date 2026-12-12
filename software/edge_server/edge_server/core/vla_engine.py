@@ -11,16 +11,18 @@ Center Server 通过启动握手把 ``base_url`` 登记到 Edge Server；本引�
 - 单步底盘动作：前进/后退/左转/右转/左移/右移/停止；
 - 长任务意图：建图、探索、搜索、导航到航点/坐标、回家。
 
-Center 返回的 ``base_cmd`` 是 **第一步** 底盘速度；本引擎按速度幅值映射成
-单个 ``ActionIntentDTO``，仍交给上层的 action_generator/safety/velocity_mux
-执行，不直接发 ``/cmd_vel``。
+Center 返回的 ``base_cmd`` 是 **第一步** 底盘速度，``arm_cmd`` 是第一步机械臂
+关节目标；本引擎把两者打包进同一个 ``ActionIntentDTO``，仍交给上层的
+action_generator/safety/velocity_mux 执行，不直接发 ``/cmd_vel`` 或
+``/arm/trajectory``。
 """
 
 from __future__ import annotations
 
+import math
 import time
-from dataclasses import dataclass
-from typing import Any, Dict, Mapping, Optional
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Mapping, Optional
 
 from .center_client import (
     CenterClient,
@@ -34,11 +36,11 @@ from ..utils.logger import get_logger
 
 DEFAULT_REMOTE: Dict[str, Any] = {
     "enabled": True,
-    # Edge Server 的 CENTER 注册表；留空则只用静态 host/port
-    "discovery_url": "http://127.0.0.1/api/center",
+    # Edge Server 的 CENTER 注册表；留空=由 EDGE_SERVER_IP/EDGE_SERVER_HTTP_PORT 拼装
+    "discovery_url": "",
     "discovery_interval_sec": 5.0,
     "discovery_timeout_sec": 1.0,
-    "host": "",  # 静态回退地址；可写 IP 或完整 http://host:port
+    "host": "",  # 静态回退地址；留空=由 CENTER_SERVER_IP 提供
     "port": 8000,
     "api_key": "",
     "timeout_sec": 1.5,
@@ -74,6 +76,9 @@ class ActionIntentDTO:
     waypoint: str = ""
     # --- 可观测性：center | rule ---
     source: str = "rule"
+    # --- 机械臂（Center hybrid/joint 的 arm_cmd），与底盘同一帧执行 ---
+    arm_joint_names: List[str] = field(default_factory=list)
+    arm_positions: List[float] = field(default_factory=list)
 
 
 class VLAEngine:
@@ -264,14 +269,21 @@ class VLAEngine:
             return self._stop_after_failure(task_id)
 
         cmd = response.get("base_cmd")
-        if not isinstance(cmd, Mapping):
+        arm = response.get("arm_cmd")
+        if not isinstance(cmd, Mapping) and not isinstance(arm, Mapping):
             self._on_remote_failure(
-                now, "Center 响应缺少 base_cmd（action.mode 需为 base_twist/hybrid）"
+                now,
+                "Center 响应缺少 base_cmd/arm_cmd（action.mode 需为 "
+                "base_twist/hybrid/joint）",
             )
             return self._stop_after_failure(task_id)
 
         self._remote_retry_at = 0.0
-        return self._intent_from_cmd(cmd, task_id)
+        return self._intent_from_cmd(
+            cmd if isinstance(cmd, Mapping) else {},
+            task_id,
+            arm if isinstance(arm, Mapping) else None,
+        )
 
     def _client(self, now: float) -> Optional[CenterClient]:
         if self._center is not None and (now - self._center_at) < self._discovery_interval:
@@ -354,8 +366,35 @@ class VLAEngine:
                 state.append(float(value))
         return state
 
+    @staticmethod
+    def _arm_from_cmd(
+        arm: Optional[Mapping[str, Any]],
+    ) -> tuple[List[str], List[float]]:
+        """把 Center 的 ``arm_cmd``（{j1: pos, ...}）转成等长数组。"""
+
+        if not isinstance(arm, Mapping):
+            return [], []
+        names: List[str] = []
+        positions: List[float] = []
+        for name, raw in arm.items():
+            try:
+                position = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(position):
+                continue
+            key = str(name).strip()
+            if not key:
+                continue
+            names.append(key)
+            positions.append(position)
+        return names, positions
+
     def _intent_from_cmd(
-        self, cmd: Mapping[str, Any], task_id: str
+        self,
+        cmd: Mapping[str, Any],
+        task_id: str,
+        arm: Optional[Mapping[str, Any]] = None,
     ) -> ActionIntentDTO:
         linear = cmd.get("linear") if isinstance(cmd.get("linear"), Mapping) else {}
         angular = cmd.get("angular") if isinstance(cmd.get("angular"), Mapping) else {}
@@ -369,6 +408,7 @@ class VLAEngine:
         turn_threshold = abs(float(self.remote_cfg.get("turn_threshold", 0.15)))
         linear_threshold = abs(float(self.remote_cfg.get("linear_threshold", 0.02)))
         confidence = float(self.remote_cfg.get("confidence", 0.9))
+        arm_names, arm_positions = self._arm_from_cmd(arm)
 
         intent = "stop"
         value = 0.0
@@ -382,13 +422,19 @@ class VLAEngine:
             intent = "strafe_left" if vy > 0.0 else "strafe_right"
             value = abs(vy)
 
+        # 纯机械臂帧（底盘速度为 0）把 target 标成 arm；hybrid 帧 target 仍是
+        # base，但 arm_* 一起下发，action_generator 会同时发布 /cmd_vel_raw
+        # 和 /arm/trajectory。
+        target = "arm" if arm_positions and intent == "stop" else "base"
         return ActionIntentDTO(
             task_id=task_id,
-            target="base",
+            target=target,
             intent=intent,
             value=float(value),
             confidence=confidence,
             source="center",
+            arm_joint_names=arm_names,
+            arm_positions=arm_positions,
         )
 
     def _on_remote_failure(self, now: float, message: str) -> None:

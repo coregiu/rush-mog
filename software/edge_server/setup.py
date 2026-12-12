@@ -15,6 +15,8 @@ setup(
         (os.path.join("share", package_name, "launch"), glob("launch/*.launch.py")),
         (os.path.join("share", package_name, "config"), glob("edge_server/config/*.yaml")),
         (os.path.join("share", package_name, "web"), glob("web/*")),
+        # YOLO 模型/类别名随包装到 share/edge_server/model（/yolo 页面与目标检测用）。
+        (os.path.join("share", package_name, "model"), glob("model/*")),
     ],
     install_requires=["setuptools"],
     zip_safe=True,
@@ -46,7 +48,6 @@ setup(
             "voice_scenario_node = ros_nodes.scenario_node:main",
             # v2：底盘/IMU 适配（实车启用）
             "base_bridge_node = ros_nodes.base_bridge_node:main",
-            "esp32_bridge_node = ros_nodes.esp32_bridge_node:main",
             "edge_server_node = ros_nodes.edge_server_node:main",
             "lidar_node = ros_nodes.lidar_node:main",
             "imu_node = ros_nodes.imu_node:main",

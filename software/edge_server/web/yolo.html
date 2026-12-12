@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>YOLO 识别 · RUSH-MOG</title>
+    <link rel="icon" type="image/x-icon" href="favicon.ico">
+    <link rel="stylesheet" href="yolo.css">
+</head>
+<body>
+    <header class="topbar">
+        <div class="brand">
+            <a class="back" href="/" title="返回手柄页" aria-label="返回手柄页">←</a>
+            <span class="logo" aria-hidden="true">🦞</span>
+            <div class="brand-text">
+                <h1>YOLO 视觉识别</h1>
+                <p class="sub">RUSH-MOG Edge Server · <span id="edge-host">-</span></p>
+            </div>
+        </div>
+        <div class="pills">
+            <span id="stream-pill" class="pill pill-idle"><i></i>图传未连接</span>
+            <span id="detect-pill" class="pill pill-idle"><i></i>识别关闭</span>
+        </div>
+    </header>
+
+    <main class="layout">
+        <section class="stage">
+            <div id="viewport" class="viewport">
+                <img id="camera" alt="机器人相机画面" draggable="false">
+                <canvas id="overlay" aria-hidden="true"></canvas>
+                <div id="placeholder" class="placeholder">
+                    <span class="placeholder-icon">📷</span>
+                    <span id="placeholder-text">正在连接图传…</span>
+                </div>
+                <div class="hud" id="hud">
+                    <span id="hud-fps">-- fps</span>
+                    <span id="hud-latency">-- ms</span>
+                    <span id="hud-count">0 目标</span>
+                </div>
+            </div>
+
+            <div class="stage-foot">
+                <p id="status-line" class="status-line" role="status" aria-live="polite">正在初始化…</p>
+                <div class="actions">
+                    <button id="toggle-btn" class="btn btn-primary" type="button">开始识别</button>
+                    <button id="stream-btn" class="btn" type="button">暂停画面</button>
+                </div>
+            </div>
+        </section>
+
+        <aside class="panel">
+            <section class="card">
+                <h2>识别参数</h2>
+                <div class="field">
+                    <div class="field-head"><label for="conf">置信度阈值</label><output id="conf-value">0.25</output></div>
+                    <input id="conf" type="range" min="0.05" max="0.9" step="0.01" value="0.25">
+                    <p class="hint">越低越容易检出，误检也更多。</p>
+                </div>
+                <div class="field">
+                    <div class="field-head"><label for="iou">IoU 阈值</label><output id="iou-value">0.45</output></div>
+                    <input id="iou" type="range" min="0.2" max="0.9" step="0.01" value="0.45">
+                    <p class="hint">重叠框去重的门限。</p>
+                </div>
+                <div class="field">
+                    <div class="field-head"><label for="fps">识别帧率</label><output id="fps-value">1.0</output></div>
+                    <input id="fps" type="range" min="0.5" max="8" step="0.5" value="1">
+                    <p class="hint">树莓派 4B 单帧约 300 ms，1 fps 约多占半个核，2 fps 约 0.9 个核。</p>
+                </div>
+                <div class="field field-inline">
+                    <label for="max-det">最多目标</label>
+                    <input id="max-det" type="number" min="1" max="100" step="1" value="20">
+                </div>
+                <button id="reset-btn" class="btn btn-ghost btn-block" type="button">清空统计</button>
+            </section>
+
+            <section class="card">
+                <h2>检测结果 <span id="det-count" class="badge">0</span></h2>
+                <ul id="det-list" class="det-list">
+                    <li class="det-empty">还没有识别到目标</li>
+                </ul>
+            </section>
+
+            <section class="card">
+                <h2>模型与运行</h2>
+                <dl id="model-info" class="model-info">
+                    <div><dt>模型</dt><dd id="mi-name">-</dd></div>
+                    <div><dt>输入</dt><dd id="mi-input">-</dd></div>
+                    <div><dt>类别</dt><dd id="mi-classes">-</dd></div>
+                    <div><dt>推理</dt><dd id="mi-backend">-</dd></div>
+                    <div><dt>线程</dt><dd id="mi-threads">-</dd></div>
+                </dl>
+                <p id="mi-path" class="path">-</p>
+            </section>
+
+            <div id="error-box" class="error-box" hidden>
+                <strong id="error-title">识别不可用</strong>
+                <p id="error-text"></p>
+            </div>
+        </aside>
+    </main>
+
+    <footer class="footer">
+        <span>模型目录 <code>edge_server/model/</code></span>
+        <span>推理端：Edge Server（onnxruntime CPU）</span>
+    </footer>
+
+    <script src="yolo-common.js"></script>
+    <script src="yolo-page.js"></script>
+</body>
+</html>

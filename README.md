@@ -239,6 +239,23 @@ target architecture, BOM, PCB, assembly, power/safety, wiring, and calibration.
 
 ## Get Started
 
+**0. Allocate IPs and configure environment variables before installation**.
+Runtime code and YAML no longer hard-code site IPs. The Edge Server IP must be
+allocated up front and written to the shared env file:
+
+```bash
+# Linux: /etc/rush-mog-center/rush-mog.env (systemd EnvironmentFile)
+sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog-center/rush-mog.env
+sudoedit /etc/rush-mog-center/rush-mog.env     # EDGE_SERVER_IP / CENTER_SERVER_IP / ports
+# Windows: C:\ProgramData\rush-mog-center\rush-mog.env (read by install/start scripts)
+```
+
+`center_server`, `edge_server`, the systemd units, and `tools/edge_link.py` all
+load this file automatically; `center_server` builds its handshake target from
+`EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT`. See
+[the env template](software/tools/rush-mog.env.example) and
+[software/README.md §2.2](software/README.md).
+
 **1. Prepare the hardware**: follow the [Hardware Design Notes](hardware/README.md)
 to assemble the base, sensors, and power; flash the
 [STM32 firmware](software/body_control/README.md).

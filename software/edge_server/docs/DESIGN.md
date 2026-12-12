@@ -747,12 +747,12 @@ edge_server:
 | C | 仅 Pi + STM32 | edge_server 远程 | 降级演示；Web/底盘仍在 Pi 本地闭环 |
 
 代码对 A/B/C 相同；区别只是节点放在哪台机器、DDS 网络怎么配。网络方面，
-Pi 可用 hostapd/dnsmasq 提供 `RUSH-MOG` AP（`192.168.3.26`），也可接入现有局域网；
+Pi 可用 hostapd/dnsmasq 提供 `RUSH-MOG` AP（`${EDGE_SERVER_IP}`），也可接入现有局域网；
 手机/PC 直接访问 Pi 的 80 端口。
 
 ### 2.10 Edge Server 与 ROS 的边界
 
-ESP32 与树莓派两个模块已合并为**一台树莓派 Edge Server**：
+网页/手柄、底盘串口与 ROS 节点已合并到**一台树莓派 Edge Server**：
 
 - `edge_server_node` 在 Pi 上提供 80 端口网页/API、8080 MJPEG；
 - 直接通过 Pi UART 连接 STM32 USART3（115200 8N1），发送 ASCII 方向+PWM 命令，
@@ -761,8 +761,8 @@ ESP32 与树莓派两个模块已合并为**一台树莓派 Edge Server**：
   松开/停止后 ROS 导航恢复；ROS raw 命令保留第二字节并带 1s 租约；
 - ROS 侧仍由 `edge_server` 的 VLA/SLAM/导航/搜索/场景节点组成，与 Edge Server 同机运行；
   `health_monitor_node` 的 HTTP `:8090` 由 Edge Server 同机代理；
-- 旧的 `esp32_bridge_node`（Wi-Fi HTTP 桥）和 `base_bridge_node`（二进制串口）
-  仅作为历史兼容保留，`robot.yaml` 默认 `base.transport=edge_serial`。
+- 旧的 `base_bridge_node`（二进制串口）仅作为历史兼容保留，
+  `robot.yaml` 默认 `base.transport=edge_serial`。
 
 ### 2.11 交互/接入层（L4）
 
@@ -905,7 +905,6 @@ software/
 | 13 | `edge_server_node` | Pi Edge Server：80 网页/API、8080 MJPEG、STM32 ASCII 串口、运动仲裁、悬崖遥测 | ↔ `/cmd_vel`、`/odom`、`/joint_states`、`/base/status`、`/body/cliff_status`、`/center/safety_state`、`/api/voice` |
 | 13a | `lidar_node` | LD19/D6 UART 驱动，47 字节帧解析/分箱 | → `/scan`、`/lidar/status`、`base_link→laser_link` TF |
 | 13b | `base_bridge_node` | 旧版二进制串口桥（legacy） | ↔ `/odom`、`/imu/data`、`/battery_state` |
-| 13c | `esp32_bridge_node` | 旧 ESP32 Wi-Fi HTTP 桥（legacy） | ↔ 旧 ESP32 协议 |
 | 14 | `imu_node` | Pi I2C 直连 ICM-45686 | → `/imu/data` |
 | 15 | `health_monitor_node` | 节点/设备健康、HTTP 网关 | → `/center/health`、`/center/healthcheck`、`:8090` |
 | 16 | `sim_sensors_node`（仅仿真） | 2D 世界射线/相机/IMU/真值目标、静态 TF | → `/scan`、`/camera/*`、`/imu/data`、`/center/target_detections` |
@@ -957,7 +956,7 @@ QoS：
 
 - 规则桩：停止/前进/后退/左转/右转/左移/右移；
 - 任务意图：建图/探索/搜索/导航/回家；
-- `predict(data) -> ActionIntentDTO`，字段：`task_id, target, intent, value, confidence, reverse_request, task_type, object_label, goal_x/y/yaw, waypoint, source`；
+- `predict(data) -> ActionIntentDTO`，字段：`task_id, target, intent, value, confidence, reverse_request, task_type, object_label, goal_x/y/yaw, waypoint, source, arm_joint_names, arm_positions`；
 - 真实模型替换 `_load_model()` 与 `predict()` 即可，接口不变；
 - 置信度 < `confidence_threshold` → `needs_confirmation` → `PAUSED`。
 
@@ -970,7 +969,8 @@ QoS：
 | `stub` | 只用规则桩，不访问网络 |
 
 - **地址发现**：Center 启动/心跳时 `POST /api/center/handshake`（JSON 或表单）上报 IP、端口、`infer_url`；Edge 记录快照，`vla_inference_node` 每 `remote.discovery_interval_sec`（默认 5s）从 `remote.discovery_url`（默认 `http://127.0.0.1/api/center`）拉取地址，调用 Center 的 `/v1/infer`；
-- Center 返回 `base_cmd`（第一步速度）→ 按幅值映射成单个意图：前进/后退/左移/右移/左转/右转/停止；`ActionIntentDTO.source` 标记 `stub`/`remote`；
+- Center 返回 `base_cmd`（第一步速度）→ 按幅值映射成单个底盘意图：前进/后退/左移/右移/左转/右转/停止；
+- Center `action.mode=hybrid` 时同时返回 `arm_cmd`（第一步关节目标）→ 填入 `ActionIntentDTO.arm_joint_names/arm_positions` → `custom_msgs/ActionIntent` → `action_generator_node` 经关节限位校验后发布 `/arm/trajectory`；`ActionIntentDTO.source` 标记 `stub`/`remote`；
 - 远程调用在 `vla_inference_node` 的 `ThreadPoolExecutor(1)` 里执行：单飞 + 只保留最新帧，不阻塞 ROS 定时器；急停/切模式后丢弃过期结果；
 - 失败后进入 `retry_after_sec`（默认 5s）降级窗口并告警；`auto` 在恢复后自动回到远程推理；
 - 配置：`vla_engine.remote.*`（`timeout_sec`、`max_rate_hz`、`api_key`、`image_key`、`confidence`、`fallback_to_rules` 等）；握手字段与部署见 `software/edge_server/README.md` §5.5.1 和 `software/center_server/deploy/DEPLOY.md`。
@@ -1648,7 +1648,9 @@ scenario_node（兼容名 voice_scenario_node）
 | `web/ps2.js` / `ps2.css` | 手柄视觉与交互 |
 | `web/dashboard.html` / `dashboard.js` | 数字孪生：EDGE + ROS 2 合并节点、BOM 硬件矩阵、蓝牙音箱/语音播报/麦克风录音面板 |
 | `web/audio.js` | 音频控制（与运动链路独立） |
-| `web/yolo.js` | 视觉检测展示 |
+| `web/yolo.html` / `yolo-page.js` / `yolo.css` | `/yolo` 识别页：图传 + 叠框 + 阈值/帧率/模型信息 |
+| `web/yolo-common.js` | 页面共用的 `/api/yolo` 客户端与画框（手柄页 🦞 也复用） |
+| `web/yolo.js` | 手柄页 🦞 快捷开关：调用服务端 ONNX 推理并叠框（不再依赖 tfjs/COCO-SSD） |
 
 注意：`/cmd` 只接受**纯文本**，不要发 JSON；页面改动后要 `colcon build` + `systemctl restart`，浏览器再 Ctrl-F5。
 
@@ -2190,18 +2192,18 @@ ros2 launch edge_server robot_bringup.launch.py
 
 ```bash
 # 找拖鞋
-curl -X POST -d '帮我找一下拖鞋' http://192.168.6.36/api/voice
+curl -X POST -d '帮我找一下拖鞋' http://${EDGE_SERVER_IP}/api/voice
 
 # 跟随
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"text":"跟着我","source":"text"}' \
-  http://192.168.6.36/api/scenario/execute
+  http://${EDGE_SERVER_IP}/api/scenario/execute
 
 # 看场景状态
-curl http://192.168.6.36/api/scenario
+curl http://${EDGE_SERVER_IP}/api/scenario
 
 # 停止跟随
-curl -X POST -d '别跟了' http://192.168.6.36/api/voice
+curl -X POST -d '别跟了' http://${EDGE_SERVER_IP}/api/voice
 ```
 
 无硬件联调（假 Action server，覆盖找物/跟随/急停/取物降级/mission）：

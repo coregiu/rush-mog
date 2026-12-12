@@ -25,6 +25,7 @@ from .config import ConfigError, default_config_path, load_config, validate_conf
 from .errors import ApiError
 from .handshake import HandshakeAnnouncer
 from .http_api import HttpApi
+from .network_env import center_ip, default_env_path, edge_ip, load_env_file
 from .service import InferenceService
 
 LOGGER = logging.getLogger("center_server.server")
@@ -246,7 +247,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--edge-url",
         default=None,
-        help="Edge Server 地址，例如 http://192.168.3.26（覆盖 handshake.edge_url）",
+        help="Edge Server 地址（覆盖 handshake.edge_url；默认由 EDGE_SERVER_IP/EDGE_SERVER_HTTP_PORT 拼装）",
     )
     parser.add_argument(
         "--no-handshake",
@@ -278,6 +279,11 @@ def _configure_logging(level: str) -> None:
 def _resolve_config_path(explicit: str | None) -> str | None:
     if explicit:
         return explicit
+    # 允许把 CENTER_SERVER_CONFIG 写进系统级 env 文件。
+    try:
+        load_env_file()
+    except OSError:
+        pass
     env_path = os.environ.get("CENTER_SERVER_CONFIG")
     if env_path:
         return env_path
@@ -383,6 +389,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     _configure_logging(cfg["logging"]["level"])
+    env_file = default_env_path()
+    LOGGER.info(
+        "network env: file=%s (exists=%s), EDGE_SERVER_IP=%s, CENTER_SERVER_IP=%s",
+        env_file,
+        env_file.is_file(),
+        edge_ip() or "<unset>",
+        center_ip() or "<unset>",
+    )
     LOGGER.info(
         "%s %s starting (backend=%s, config=%s)",
         SERVICE_NAME,

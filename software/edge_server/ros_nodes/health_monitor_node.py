@@ -47,6 +47,7 @@ from edge_server.core.health_monitor import (
 from edge_server.http_health import HealthHttpServer
 from edge_server.utils.clock import create_steady_clock
 from edge_server.utils.config import load_config
+from edge_server.utils.network_env import env_int, env_str
 from custom_msgs.msg import AudioData, DeviceHealth, HealthStatus, SafetyState
 from custom_msgs.srv import HealthCheck
 
@@ -311,16 +312,22 @@ class HealthMonitorNode(Node):
             gz = float(msg.angular_velocity.z)
             accel_norm = math.sqrt(ax * ax + ay * ay + az * az)
             gyro_norm = math.sqrt(gx * gx + gy * gy + gz * gz)
-            mag_norm = math.sqrt(
-                float(msg.magnetic_field.x) ** 2
-                + float(msg.magnetic_field.y) ** 2
-                + float(msg.magnetic_field.z) ** 2
-            )
+            # sensor_msgs/Imu 标准定义里没有磁力计字段（只有自定义消息才可能带），
+            # 不能假设 magnetic_field 一定存在，否则整条 IMU 设备会被判成故障。
+            mag = getattr(msg, "magnetic_field", None)
+            if mag is None:
+                mag_norm = 0.0
+                has_mag = False
+            else:
+                mag_norm = math.sqrt(
+                    float(mag.x) ** 2 + float(mag.y) ** 2 + float(mag.z) ** 2
+                )
+                has_mag = mag_norm > 0.0
             metrics.update(
                 accel_norm=round(accel_norm, 3),
                 gyro_norm=round(gyro_norm, 3),
                 mag_norm=round(mag_norm, 3),
-                has_mag=mag_norm > 0.0,
+                has_mag=has_mag,
             )
             if not all(
                 math.isfinite(value)
@@ -555,11 +562,15 @@ class HealthMonitorNode(Node):
     def _configured_http_info(self) -> Dict[str, Any]:
         http_cfg = dict(self.health_cfg.get("http") or {})
         enabled = bool(http_cfg.get("enabled", True))
+        host = str(http_cfg.get("host") or env_str(
+            "EDGE_SERVER_HEALTH_BIND_HOST", "127.0.0.1"
+        ))
+        port = int(http_cfg.get("port") or env_int("EDGE_SERVER_HEALTH_PORT", 8090))
         return {
             "enabled": enabled,
-            "host": str(http_cfg.get("host", "127.0.0.1")),
-            "port": int(http_cfg.get("port", 8090)),
-            "configured_port": int(http_cfg.get("port", 8090)),
+            "host": host,
+            "port": port,
+            "configured_port": port,
             "bound": False,
             "error": "",
             "auth": bool(http_cfg.get("api_key")),
@@ -932,8 +943,10 @@ class HealthMonitorNode(Node):
         if not bool(http_cfg.get("enabled", True)):
             self._http_info = self._configured_http_info()
             return
-        host = str(http_cfg.get("host", "127.0.0.1"))
-        port = int(http_cfg.get("port", 8090))
+        host = str(http_cfg.get("host") or env_str(
+            "EDGE_SERVER_HEALTH_BIND_HOST", "127.0.0.1"
+        ))
+        port = int(http_cfg.get("port") or env_int("EDGE_SERVER_HEALTH_PORT", 8090))
         self._http = HealthHttpServer(
             host,
             port,

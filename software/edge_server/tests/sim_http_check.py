@@ -11,7 +11,7 @@
     # 或指定地址
     python3 tests/sim_http_check.py --base http://127.0.0.1:8081
 
-覆盖：/api/body 遥测、MJPEG、找物、跟随/取消、取物降级。
+覆盖：/api/body 遥测、ROS 健康、MJPEG、找物、跟随/取消、取物降级。
 """
 
 from __future__ import annotations
@@ -93,11 +93,35 @@ def main(argv=None) -> int:
     telemetry = body.get("body") or {}
     check("body telemetry", bool(telemetry.get("valid")), str(telemetry.get("seq")))
 
-    # 2) 场景节点在线
+    # 2) ROS 健康：仿真关键设备必须真的 ok（相机/深度/陀螺仪）
+    try:
+        health = get_json(f"{base}/api/modules/ros/health")
+        devices = {item.get("id"): item for item in health.get("devices") or []}
+        required_errors = [
+            f"{device_id}={item.get('detail')}"
+            for device_id, item in devices.items()
+            if item.get("enabled") and item.get("required") and item.get("status") == "error"
+        ]
+        check(
+            "ros health",
+            health.get("status") != "error" and not required_errors,
+            ", ".join(required_errors) or str(health.get("reason", "")),
+        )
+        for device_id in ("camera", "depth_camera", "imu"):
+            item = devices.get(device_id) or {}
+            check(
+                f"sim {device_id}",
+                item.get("status") == "ok",
+                str(item.get("detail", "")),
+            )
+    except Exception as exc:  # noqa: BLE001
+        check("ros health", False, str(exc))
+
+    # 3) 场景节点在线
     scenario_state = scenario(base)
     check("scenario online", bool(get_json(f"{base}/api/scenario").get("scenario_online")))
 
-    # 3) MJPEG 有帧
+    # 4) MJPEG 有帧
     try:
         with urllib.request.urlopen(options.stream, timeout=5.0) as response:
             code = response.status
@@ -106,12 +130,12 @@ def main(argv=None) -> int:
     except Exception as exc:  # noqa: BLE001
         check("camera stream", False, str(exc))
 
-    # 4) 找物
+    # 5) 找物
     post_json(f"{base}/api/scenario/execute", {"text": "帮我找一下杯子", "source": "text"})
     found = wait_state(base, {"succeeded"}, options.timeout)
     check("find cup", found.get("state") == "succeeded", str(found.get("detail")))
 
-    # 5) 取物：机械臂未接入应诚实失败（先做，避免跟随后贴障碍触发安全停车）
+    # 6) 取物：机械臂未接入应诚实失败（先做，避免跟随后贴障碍触发安全停车）
     post_json(f"{base}/api/scenario/execute", {"text": "给我拿一下杯子", "source": "text"})
     fetched = wait_state(base, {"failed"}, options.timeout)
     check(
@@ -121,7 +145,7 @@ def main(argv=None) -> int:
         str(fetched.get("detail")),
     )
 
-    # 6) 跟随 -> 取消
+    # 7) 跟随 -> 取消
     post_json(f"{base}/api/scenario/execute", {"text": "跟着我", "source": "text"})
     following = wait_state(base, {"following"}, options.timeout)
     check("follow", following.get("state") == "following", str(following.get("detail")))

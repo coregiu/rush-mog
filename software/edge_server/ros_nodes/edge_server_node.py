@@ -1,6 +1,6 @@
 """edge_server_node：树莓派上的 Edge Server（网页 + 底盘串口 + ROS 桥）。
 
-合并原 ESP32 Edge Server 与树莓派 ROS 模块后，本节点同时承担：
+本节点合并了网页/手柄服务与底盘串口桥，承担：
 
 - HTTP 80：手柄页、数字孪生 dashboard、``/cmd``、``/status``、``/api/*``；
 - HTTP 8080：ROS 相机 ``/camera/image_raw`` 的 MJPEG 图传；
@@ -8,7 +8,7 @@
 - ROS：``/cmd_vel`` -> STM32，STM32 遥测 -> ``/odom``、``/joint_states``、
   ``/base/status``。
 
-和原 ESP32 固件保持一致：
+行为约定：
 - 网页按钮/摇杆按下时下发一次，松开/停止时再下发一次；默认不周期性重发
   （``edge.motion.resend_manual=true`` 可恢复旧行为）；
 - ROS/API ``raw:`` 命令保留 PWM 第二字节，按 ``keepalive_ms`` 刷新并带 1s 租约；
@@ -60,6 +60,12 @@ from edge_server.edge_control import (
 from edge_server.edge_web import EdgeHttpApp, EdgeHttpServer, MjpegServer
 from edge_server.utils.clock import create_steady_clock
 from edge_server.utils.config import load_config
+from edge_server.utils.network_env import (
+    edge_health_url,
+    edge_ip,
+    edge_params_url,
+)
+from edge_server.yolo_service import YoloService
 from custom_msgs.msg import AudioData, SafetyState
 
 try:  # 相机/图传是可降级能力，缺失时网页仍可用
@@ -71,14 +77,15 @@ except Exception:  # noqa: BLE001
 
 
 def _local_ip() -> str:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    """Edge 对外 IP：部署前分配的 EDGE_SERVER_IP 优先，缺失才回退主机名。"""
+
+    configured = edge_ip()
+    if configured:
+        return configured
     try:
-        sock.connect(("8.8.8.8", 80))
-        return str(sock.getsockname()[0])
+        return str(socket.gethostbyname(socket.gethostname()))
     except OSError:
         return "127.0.0.1"
-    finally:
-        sock.close()
 
 
 
@@ -234,6 +241,8 @@ class EdgeServerNode(Node):
         self.started_monotonic = time.monotonic()
         self.hostname = socket.gethostname()
         self.ip_address = _local_ip()
+        # 对外网页端口来自 YAML/env（EDGE_SERVER_HTTP_PORT），用于拼接模块 URL。
+        self.web_port = int(web_cfg.get("port", 80))
         self.platform_name = platform.platform()
         self._state_lock = threading.Lock()
         self._odom_lock = threading.Lock()
@@ -487,6 +496,8 @@ class EdgeServerNode(Node):
             self,
             static_root=self._web_root,
             sdcard_root=self._sdcard_root,
+            # /model/* 只读下载；空 = share/edge_server/model（30 天缓存）。
+            model_root=str(web_cfg.get("model_root", "") or ""),
             stream_port=int(web_cfg.get("stream_port", 8080)),
         )
         self.http = EdgeHttpServer(
@@ -511,6 +522,20 @@ class EdgeServerNode(Node):
             self.camera_available,
         )
         self.mjpeg.start()
+        # YOLO 识别（/yolo 页面 + /api/yolo）：模型在包内 model/，onnxruntime 可选。
+        # 模型懒加载：网页第一次开启识别时才建 ONNX session，不影响开机时间。
+        self.yolo: Optional[YoloService] = None
+        yolo_cfg = dict(web_cfg.get("yolo") or {})
+        if bool(yolo_cfg.get("enabled", True)):
+            try:
+                self.yolo = YoloService(yolo_cfg, logger=self.get_logger())
+                self.get_logger().info(
+                    f"yolo service: model={self.yolo.model_path} (lazy load)"
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().warn(f"yolo service disabled: {exc}")
+        else:
+            self.get_logger().info("yolo service disabled by config")
         self._camera_sub = None
         self._cv_bridge = None
         if self.camera_enabled:
@@ -969,6 +994,25 @@ class EdgeServerNode(Node):
     def power_status(self) -> dict:
         return self.power.status()
 
+    # ---------------------------------------------------------------- yolo
+    def yolo_status(self) -> dict:
+        """``GET /api/yolo``：识别开关/模型/统计快照。"""
+        if self.yolo is None:
+            raise RuntimeError("YOLO 未启用（edge.web.yolo.enabled=false 或初始化失败）")
+        return self.yolo.status()
+
+    def yolo_detections(self) -> dict:
+        """``GET /api/yolo/detections``：最新检测框；网页轮询即续租。"""
+        if self.yolo is None:
+            raise RuntimeError("YOLO 未启用（edge.web.yolo.enabled=false 或初始化失败）")
+        return self.yolo.detections()
+
+    def yolo_update(self, fields: Mapping[str, Any]) -> dict:
+        """``POST /api/yolo``：开关/阈值/抽帧频率。"""
+        if self.yolo is None:
+            raise RuntimeError("YOLO 未启用（edge.web.yolo.enabled=false 或初始化失败）")
+        return self.yolo.update(fields)
+
     def speaker_status(self) -> dict:
         return self.speaker.status()
 
@@ -1389,6 +1433,12 @@ class EdgeServerNode(Node):
         started = time.monotonic()
         try:
             frame = self._cv_bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
+            # 识别吃原始分辨率（图传会缩到 stream_width）；未开启时 submit 直接丢弃。
+            if self.yolo is not None:
+                try:
+                    self.yolo.submit_frame(frame)
+                except Exception:  # noqa: BLE001 - 识别异常不能影响图传
+                    pass
             width = int(self._stream_width)
             if width > 0 and frame.shape[1] > width:
                 height = int(self._stream_height)
@@ -1645,10 +1695,8 @@ class EdgeServerNode(Node):
             if self._health_cache is not None and (now - self._health_cache_at) < 1.5:
                 return self._health_cache
         url = str(
-            (self.cfg.get("edge") or {}).get(
-                "ros_health_url", "http://127.0.0.1:8090/ros/health"
-            )
-        )
+            (self.cfg.get("edge") or {}).get("ros_health_url") or ""
+        ) or edge_health_url()
         parsed = None
         try:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -1674,15 +1722,11 @@ class EdgeServerNode(Node):
                 "status": "unknown",
                 "summary": "ROS health 网关未响应（Edge 内 ROS 子系统）",
                 "health_url": str(
-                    (self.cfg.get("edge") or {}).get(
-                        "ros_health_url", "http://127.0.0.1:8090/ros/health"
-                    )
-                ),
+                    (self.cfg.get("edge") or {}).get("ros_health_url") or ""
+                ) or edge_health_url(),
                 "params_url": str(
-                    (self.cfg.get("edge") or {}).get(
-                        "ros_params_url", "http://127.0.0.1:8090/ros/params"
-                    )
-                ),
+                    (self.cfg.get("edge") or {}).get("ros_params_url") or ""
+                ) or edge_params_url(),
                 "updated_ms": int(now * 1000.0),
                 "age_ms": 0,
                 "stale": True,
@@ -1698,15 +1742,11 @@ class EdgeServerNode(Node):
                 "status": str(health.get("status", "unknown")),
                 "summary": str(health.get("reason", "")),
                 "health_url": str(
-                    (self.cfg.get("edge") or {}).get(
-                        "ros_health_url", "http://127.0.0.1:8090/ros/health"
-                    )
-                ),
+                    (self.cfg.get("edge") or {}).get("ros_health_url") or ""
+                ) or edge_health_url(),
                 "params_url": str(
-                    (self.cfg.get("edge") or {}).get(
-                        "ros_params_url", "http://127.0.0.1:8090/ros/params"
-                    )
-                ),
+                    (self.cfg.get("edge") or {}).get("ros_params_url") or ""
+                ) or edge_params_url(),
                 "updated_ms": int(now * 1000.0),
                 "age_ms": 0,
                 "stale": False,
@@ -1815,8 +1855,10 @@ class EdgeServerNode(Node):
             "ip": self.ip_address,
             "status": status,
             "summary": summary,
-            "health_url": f"http://{self.ip_address}/status",
-            "params_url": f"http://{self.ip_address}/api/modules/edge/params",
+            "health_url": f"http://{self.ip_address}:{self.web_port}/status",
+            "params_url": (
+                f"http://{self.ip_address}:{self.web_port}/api/modules/edge/params"
+            ),
             "updated_ms": params["uptime_ms"],
             "age_ms": 0,
             "stale": False,
@@ -2005,6 +2047,11 @@ class EdgeServerNode(Node):
             worker = self._jpeg_worker
             if worker is not None and worker.is_alive():
                 worker.join(timeout=1.0)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if self.yolo is not None:
+                self.yolo.stop()
         except Exception:  # noqa: BLE001
             pass
         try:

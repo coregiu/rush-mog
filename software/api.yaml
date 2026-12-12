@@ -6,10 +6,16 @@ info:
   description: |
     Rush-MOG 各模块接口归档，按模块分组：
 
+    > **地址占位符**：运行时的 Edge/Center 地址来自部署前配置的环境变量文件
+    > （Linux `/etc/rush-mog-center/rush-mog.env`，Windows
+    > `C:\ProgramData\rush-mog-center\rush-mog.env`）。本文中的
+    > `${EDGE_SERVER_IP}`、`${CENTER_SERVER_IP}` 分别指该文件里的
+    > 固定 IP；不要在产品代码里写死。
+
     | 模块 | 传输 | 入口 | 说明 |
     | --- | --- | --- | --- |
-    | **Edge Server** | HTTP | `http://192.168.3.26`（80） | 树莓派 Edge Server：网页手柄、数字孪生、模块上报/代理、静态资源、MJPEG 图传、STM32 串口桥；内置 ROS 健康网关（`:8090`） |
-    | **Center Server** | HTTP | `http://127.0.0.1:8000` | SmolVLA 多模态推理、健康检查、模型/参数信息 |
+    | **Edge Server** | HTTP | `http://${EDGE_SERVER_IP}`（80） | 树莓派 Edge Server：网页手柄、数字孪生、模块上报/代理、静态资源、MJPEG 图传、STM32 串口桥；内置 ROS 健康网关（`:8090`） |
+    | **Center Server** | HTTP | `http://${CENTER_SERVER_IP}:8000` | SmolVLA 多模态推理、健康检查、模型/参数信息 |
     | **Body Control** | UART | STM32 USART3，115200 8N1 | 树莓派 Edge Server → STM32 的 ASCII 运动/音频命令，无 ACK |
 
     > **ROS 说明**：`software/edge_server` 的 ROS 2 话题/服务/Action 不是 HTTP，
@@ -35,7 +41,7 @@ info:
     url: https://www.apache.org/licenses/LICENSE-2.0.html
 
 servers:
-  - url: "http://192.168.3.26"
+  - url: "http://${EDGE_SERVER_IP}"
     description: Pi Edge Server（树莓派 AP，HTTP 80）
 
 # Edge/UART/健康检查默认匿名；Center 受保护端点在各 operation 上覆盖为可选鉴权
@@ -45,7 +51,7 @@ tags:
   - name: Edge Server
     description: |
       树莓派 4B/5 车载上位机（Edge Server 与 ROS 2 同机）。手机/PC 连接
-      `RUSH-MOG` Wi-Fi（树莓派 hostapd）后访问 `http://192.168.3.26`。
+      `RUSH-MOG` Wi-Fi（树莓派 hostapd）后访问 `http://${EDGE_SERVER_IP}`。
       80 端口负责网页/静态文件/控制/状态/模块监控 API，8080 端口负责
       ROS 相机 MJPEG 图传；控制命令通过 Pi UART 直接发给 STM32。
 
@@ -100,7 +106,7 @@ x-modules:
   - id: edge_server
     name: Edge Server
     transport: http
-    base_url: "http://192.168.3.26"
+    base_url: "http://${EDGE_SERVER_IP}"
     ports:
       http: 80
       mjpeg: 8080
@@ -119,7 +125,7 @@ x-modules:
   - id: center_server
     name: Center Server
     transport: http
-    base_url: "http://127.0.0.1:8000"
+    base_url: "http://${CENTER_SERVER_IP}:8000"
     source:
       - "center_server/center_server/http_api.py"
       - "center_server/center_server/service.py"
@@ -135,8 +141,8 @@ x-modules:
 x-edge-network:
   mode: AP
   ssid: "RUSH-MOG"
-  ip: "192.168.3.26"
-  gateway: "192.168.3.26"
+  ip: "${EDGE_SERVER_IP}"
+  gateway: "${EDGE_SERVER_IP}"
   subnet: "255.255.255.0"
   channel: 6
   max_clients: 4
@@ -144,7 +150,7 @@ x-edge-network:
     http: 80
     mjpeg: 8080
     ros_health: 8090
-  note: "树莓派 hostapd 提供该 AP（或接入现有局域网）；手机连上后打开 http://192.168.3.26 进入 PS2 手柄页面。"
+  note: "树莓派 hostapd 提供该 AP（或接入现有局域网）；手机连上后打开 http://${EDGE_SERVER_IP} 进入 PS2 手柄页面。"
 
 x-edge-http:
   implementation: "edge_server/edge_server/edge_web.py（stdlib ThreadingHTTPServer）"
@@ -684,7 +690,7 @@ paths:
         页面实际使用 `http://<host>:8080/stream`。
       operationId: edgeMjpegStream
       servers:
-        - url: "http://192.168.3.26:8080"
+        - url: "http://${EDGE_SERVER_IP}:8080"
           description: Edge Server MJPEG 端口
       responses:
         '200':
@@ -713,7 +719,7 @@ paths:
             Location:
               schema:
                 type: string
-              example: "http://192.168.3.26:8080/stream"
+              example: "http://${EDGE_SERVER_IP}:8080/stream"
           content:
             text/plain:
               schema:
@@ -726,6 +732,42 @@ paths:
               schema:
                 type: string
                 example: ""
+
+  /model/{name}:
+    get:
+      tags: [Edge Server]
+      summary: 模型文件下载（30 天缓存）
+      description: |
+        只读下载 Edge Server 的 `model/` 目录（`yolov8n.onnx`、`labels.txt` 等）。
+        与静态页面一样返回 `Cache-Control: public, max-age=2592000`；
+        实时数据（`/api/*`、`/status`、SSE、MJPEG）不缓存。
+      operationId: edgeModelFile
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+          example: yolov8n.onnx
+      responses:
+        '200':
+          description: 模型文件
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              example: "public, max-age=2592000"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: 文件不存在
+          content:
+            text/plain:
+              schema:
+                type: string
 
   /cmd:
     post:
@@ -957,7 +999,7 @@ paths:
                 mic_recording: false
                 power_status: ok
                 power_ok: true
-                ip: "192.168.3.26"
+                ip: "${EDGE_SERVER_IP}"
                 hostname: "rush-mog"
 
   /api/modules:
@@ -1352,6 +1394,86 @@ paths:
                 $ref: '#/components/schemas/EdgePowerStatus'
         '503':
           description: 电源监控不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+
+  /api/yolo:
+    get:
+      tags: [Edge Server]
+      summary: YOLO 识别状态
+      description: |
+        `/yolo` 页面的识别开关、模型信息、参数与最近一次推理统计。
+        模型默认 `share/edge_server/model/yolov8n.onnx`，推理在 Edge Server
+        进程内用 onnxruntime CPU 完成（不需要 torch/ultralytics）。
+        网页轮询 `/api/yolo/detections` 视为续租；页面关闭 `idle_timeout_ms`
+        （默认 15 s）后自动停止推理。
+      operationId: edgeYoloStatus
+      responses:
+        '200':
+          description: 识别状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EdgeYoloStatus'
+        '503':
+          description: 识别未启用或初始化失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+    post:
+      tags: [Edge Server]
+      summary: 开关识别 / 调整阈值与抽帧频率
+      operationId: edgeYoloUpdate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EdgeYoloUpdate'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/EdgeYoloUpdate'
+      responses:
+        '200':
+          description: 更新后的状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EdgeYoloStatus'
+        '400':
+          description: 参数非法
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+        '503':
+          description: 识别未启用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+
+  /api/yolo/detections:
+    get:
+      tags: [Edge Server]
+      summary: 最新 YOLO 检测结果（轮询即续租）
+      description: |
+        返回最近一次推理的检测框与统计。`box` 是原始相机像素坐标（如 640×480），
+        `norm` 是 0~1 归一化坐标（网页按图传实际显示尺寸缩放，无需关心缩略图）。
+        每次调用都会续租；超过 `idle_timeout_ms` 不调用则自动暂停推理。
+      operationId: edgeYoloDetections
+      responses:
+        '200':
+          description: 检测结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EdgeYoloStatus'
+        '503':
+          description: 识别未启用
           content:
             application/json:
               schema:
@@ -2690,6 +2812,98 @@ components:
         checked_ms: {type: integer, format: int64}
         age_ms: {type: integer}
 
+    EdgeYoloUpdate:
+      type: object
+      description: "`/api/yolo` 的增量更新字段（都可省略）"
+      properties:
+        enabled: {type: boolean, description: "true=开启识别，false=停止"}
+        conf: {type: number, minimum: 0.01, maximum: 0.99, example: 0.25}
+        iou: {type: number, minimum: 0.01, maximum: 0.99, example: 0.45}
+        fps: {type: number, minimum: 0.2, maximum: 30, example: 2}
+        max_det: {type: integer, minimum: 1, maximum: 100, example: 20}
+        reset: {type: boolean, description: "true=清空统计与最新结果"}
+
+    EdgeYoloDetection:
+      type: object
+      properties:
+        label: {type: string, example: person}
+        class_id: {type: integer, example: 0}
+        score: {type: number, example: 0.91}
+        box:
+          type: array
+          description: 原始相机像素坐标 [x, y, w, h]
+          items: {type: number}
+          example: [120, 66, 162, 214]
+        norm:
+          type: array
+          description: 归一化 [x, y, w, h]（0~1，网页按显示尺寸缩放）
+          items: {type: number}
+          example: [0.1875, 0.1375, 0.2531, 0.4458]
+
+    EdgeYoloStatus:
+      type: object
+      description: YOLO 识别状态快照（模型/参数/租约/最近检测）
+      required: [ok, enabled, active, paused, state, model, params, stats, detections]
+      properties:
+        ok: {type: boolean, enum: [true]}
+        enabled: {type: boolean, description: "用户开关（POST enabled）"}
+        active: {type: boolean, description: "正在推理（enabled 且在租约内）"}
+        paused: {type: boolean, description: "enabled 但租约过期，推理已暂停"}
+        state: {type: string, enum: [idle, loading, ready, error]}
+        error: {type: string}
+        hint: {type: string, description: "缺 onnxruntime/模型时的可操作提示"}
+        model:
+          type: object
+          properties:
+            path: {type: string}
+            name: {type: string, example: yolov8n.onnx}
+            exists: {type: boolean}
+            size_bytes: {type: integer, format: int64}
+            input: {type: array, items: {type: integer}, example: [320, 320]}
+            classes: {type: array, items: {type: string}}
+            threads: {type: integer}
+            runtime_available: {type: boolean, description: "onnxruntime 是否可导入"}
+            ort_version: {type: string, example: "1.19.2"}
+            backend: {type: string, example: onnxruntime}
+            loaded: {type: boolean}
+            end2end: {type: boolean}
+        params:
+          type: object
+          properties:
+            conf: {type: number, example: 0.25}
+            iou: {type: number, example: 0.45}
+            fps: {type: number, example: 2}
+            max_det: {type: integer, example: 20}
+            threads: {type: integer, example: 2}
+            input_size: {type: integer, example: 0}
+        lease:
+          type: object
+          properties:
+            timeout_ms: {type: integer, example: 15000}
+            remaining_ms: {type: integer, example: 14200}
+        stats:
+          type: object
+          properties:
+            seq: {type: integer, example: 12}
+            infer_ms: {type: number, example: 302.4}
+            fps: {type: number, example: 2}
+            count: {type: integer, example: 1}
+            age_ms: {type: integer, example: 120}
+            measured_at_ms: {type: integer, format: int64}
+        frame:
+          type: object
+          properties:
+            width: {type: integer, example: 640}
+            height: {type: integer, example: 480}
+        counts:
+          type: object
+          additionalProperties: {type: integer}
+          example: {person: 1}
+        detections:
+          type: array
+          items:
+            $ref: '#/components/schemas/EdgeYoloDetection'
+
     EdgeVoiceScenario:
       type: object
       description: 语音找东西场景状态（来自 /center/scenario_status）
@@ -3036,10 +3250,10 @@ components:
           enum: [http, https]
         base_url:
           type: string
-          example: "http://192.168.3.25:8000"
+          example: "http://${CENTER_SERVER_IP}:8000"
         infer_url:
           type: string
-          example: "http://192.168.3.25:8000/v1/infer"
+          example: "http://${CENTER_SERVER_IP}:8000/v1/infer"
         health_url:
           type: string
         params_url:
@@ -3078,7 +3292,7 @@ components:
           type: string
         ip:
           type: string
-          example: "192.168.4.2"
+          example: "${EDGE_SERVER_IP}"
         status:
           type: string
           enum: [ok, starting, degraded, error, unknown, offline, disabled]
@@ -3544,7 +3758,7 @@ components:
           description: 是否启用且配置了 edge_url
         target:
           type: string
-          example: "http://192.168.3.26/api/center/handshake"
+          example: "http://${EDGE_SERVER_IP}/api/center/handshake"
         path:
           type: string
         host:

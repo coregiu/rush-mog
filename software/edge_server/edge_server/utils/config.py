@@ -1,4 +1,9 @@
-"""配置加载：支持 ``extends`` 继承，避免仿真/部署复制整份 YAML。"""
+"""配置加载：支持 ``extends`` 继承，避免仿真/部署复制整份 YAML。
+
+运行前先加载系统级网络 env 文件（``/etc/rush-mog-center/rush-mog.env`` 等），
+再用 ``apply_network_env`` 把 ``EDGE_SERVER_IP`` / ``CENTER_SERVER_IP`` 等
+拓扑变量写入配置。现场 IP 不再出现在 YAML 里。
+"""
 
 from __future__ import annotations
 
@@ -8,6 +13,8 @@ from typing import Any, Dict, Mapping, Optional
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
+
+from .network_env import apply_network_env, load_env_file, subnet
 
 
 def resolve_config_path(node) -> str:
@@ -33,10 +40,44 @@ def load_config(node) -> Dict[str, Any]:
     - 相对路径按当前 YAML 所在目录解析；
     - 字典递归深合并，列表/标量由子配置整体覆盖；
     - ``extends`` 本身不会出现在最终配置里。
+
+    加载顺序：env 文件 -> YAML（含 extends）-> env 拓扑覆盖。
     """
+    try:
+        load_env_file()
+    except FileNotFoundError as exc:
+        node.get_logger().error(str(exc))
+        raise
+
     path = resolve_config_path(node)
     cfg = load_config_file(path)
+    cfg = apply_network_env(cfg)
     node.get_logger().info(f"Loaded edge_server config: {path}")
+    if cfg.get("network"):
+        network = cfg["network"]
+        node.get_logger().info(
+            "network env: edge=%s:%s center=%s:%s subnet=%s"
+            % (
+                network.get("edge_ip") or "<auto>",
+                network.get("edge_http_port"),
+                network.get("center_ip") or "<unset>",
+                network.get("center_port"),
+                subnet() or "<unset>",
+            )
+        )
+        if not network.get("edge_ip"):
+            node.get_logger().warn(
+                "EDGE_SERVER_IP 未配置：将回退主机名解析；"
+                "请在 /etc/rush-mog-center/rush-mog.env 中预先分配（模板 software/tools/rush-mog.env.example）"
+            )
+        remote = (cfg.get("vla_engine") or {}).get("remote") or {}
+        if remote.get("enabled", True) and not (
+            remote.get("discovery_url") or remote.get("host")
+        ):
+            node.get_logger().warn(
+                "CENTER_SERVER_IP/EDGE_SERVER_IP 均未配置：VLA 无法发现中心推理服务，"
+                "将回退规则桩"
+            )
     return cfg
 
 

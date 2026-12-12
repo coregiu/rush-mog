@@ -55,7 +55,7 @@ void exec_vehicle_state_update(enum vehicle_state run_state)
      * 避免命令任务和悬崖任务并发时，后写的运动状态覆盖刚写入的 STOP。 */
     taskENTER_CRITICAL();
 
-    if (s_motion_inhibit && run_state != STOP && run_state != BACK)
+    if (s_motion_inhibit && run_state != STOP)
     {
         run_state = STOP;
     }

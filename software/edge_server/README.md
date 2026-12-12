@@ -6,12 +6,21 @@
 部署、发布、启停与排障：[`docs/DEPLOY.md`](docs/DEPLOY.md)。
 硬件目标架构与接线/标定：[`hardware/README.md`](../../hardware/README.md)。
 
+> **网络拓扑**：现场 IP 不在代码/YAML 里写死。安装前把 `EDGE_SERVER_IP`、
+> `CENTER_SERVER_IP` 和端口写入 `/etc/rush-mog-center/rush-mog.env`（模板
+> [`software/tools/rush-mog.env.example`](../tools/rush-mog.env.example)），
+> `edge_server` 启动时自动加载。执行下文 shell 命令前先
+> `set -a; . /etc/rush-mog-center/rush-mog.env; set +a`；`$EDGE_SERVER_IP` 即该文件中的值。
+
 本包在 v1 的 VLA 推理/安全/反向操作之上，补齐：
 
 - **SLAM 建图**：slam_toolbox 消费、地图保存/加载、前沿提取；
 - **定位**：ICM-45686 + 轮式里程计 EKF、AMCL/TF、定位健康度与初始位姿；
 - **自主导航**：Nav2 或内置直航，目标校验、停滞检测、超时/急停；
 - **目标搜索**：颜色/YOLO 检测、激光测距、map 投影、前沿探索、确认、接近；
+- **YOLO 视觉识别页**：`http://<pi>/yolo` 实时画面 + 检测框 + 阈值/帧率调节；
+  模型放 `model/`，树莓派用 `onnxruntime` CPU 推理（不需要 torch/ultralytics），
+  页面关掉后自动停推理；手柄页 🦞 按钮是快捷开关（见 §5.12）；
 - **场景编排层（L3）**：网页/HTTP 语音文本 → `scenario_node` → 统一技能调用
   → 找物 / 跟随 / 取物；`voice_scenario_node` 保留为兼容入口；
 - **分层架构**：沿用 L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排、
@@ -23,7 +32,7 @@
   调用 `/v1/infer`，无 Center/超时/报错时回退规则桩（`vla_engine.backend` 可配
   `auto`/`remote`/`stub`）；
 - **Pi Edge Server**：80 端口网页/API、8080 MJPEG、树莓派直连 STM32 USART3（115200 ASCII）、
-  网页手动控制与 ROS `/cmd_vel` 共用串口出口；旧 ESP32 HTTP 桥仅保留历史兼容；
+  网页手动控制与 ROS `/cmd_vel` 共用串口出口；
 - **蓝牙音箱/麦克风（NewMine / HONOR AM510 可选）**：默认 `newmine`，可切 `am510`
   （BlueZ + PipeWire A2DP），TTS（espeak-ng 中文）与本地音频排队播放；
   录音时切 HFP、停止后恢复 A2DP，
@@ -67,7 +76,8 @@
   - `nav2_bringup`、`nav2_msgs`（Nav2 后端）
   - `slam_toolbox`（建图）
   - `robot_localization`（EKF）
-  - `ultralytics`（YOLO 检测）
+  - `onnxruntime`（`/yolo` 页面与 ONNX YOLO 推理；树莓派用 aarch64 wheel，见 §5.12）
+  - `ultralytics`（可选：目标搜索加载 `.pt` 权重的旧路径）
 - 消息包：`software/custom_msgs`（ament_cmake）
 
 > 原 v1 依赖 `audio_common_msgs`、`torch`、`librosa`、`pydantic`、`loguru`，这些不在
@@ -96,18 +106,18 @@ source install/setup.bash
 cd /mnt/f/CODE/rush-mog
 
 rsync -avz --delete \
-  --exclude='__pycache__' --exclude='.pytest_cache' \
+  --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.venv' --exclude='.idea' \
   software/edge_server/ \
-  ubuntu@192.168.3.26:/opt/edge_server/src/edge_server/
+  ubuntu@$EDGE_SERVER_IP:/opt/edge_server/src/edge_server/
 
 rsync -avz --delete \
-  --exclude='__pycache__' --exclude='.pytest_cache' \
+  --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.venv' --exclude='.idea' \
   software/custom_msgs/ \
-  ubuntu@192.168.3.26:/opt/edge_server/src/custom_msgs/
+  ubuntu@$EDGE_SERVER_IP:/opt/edge_server/src/custom_msgs/
 
 # 注意：远端登录 shell 是 zsh，必须显式用 bash -lc 包一层
 
-ssh ubuntu@192.168.3.26 'bash -lc "
+ssh ubuntu@$EDGE_SERVER_IP 'bash -lc "
   source /opt/ros/humble/setup.bash &&
   cd /opt/edge_server &&
   colcon build --packages-select custom_msgs edge_server &&
@@ -116,7 +126,7 @@ ssh ubuntu@192.168.3.26 'bash -lc "
 
 # 只改了 `edge_server` 的 Python/网页、没有改消息时，可以只构建 `edge_server`：
 
-ssh ubuntu@192.168.3.26 'bash -lc "
+ssh ubuntu@$EDGE_SERVER_IP 'bash -lc "
   source /opt/ros/humble/setup.bash &&
   cd /opt/edge_server &&
   colcon build --packages-select edge_server &&
@@ -215,7 +225,7 @@ ros2 topic echo /lidar/status --once
 sudo setcap cap_net_bind_service=+ep /usr/bin/python3
 ```
 
-网络：树莓派用 `hostapd` + `dnsmasq` 提供 `RUSH-MOG` AP（`192.168.3.26`），
+网络：树莓派用 `hostapd` + `dnsmasq` 提供 `RUSH-MOG` AP（`$EDGE_SERVER_IP`），
 或接入现有局域网；手机/PC 打开 `http://<pi-ip>/`，视频流为
 `http://<pi-ip>:8080/stream`。
 
@@ -228,8 +238,6 @@ sudo setcap cap_net_bind_service=+ep /usr/bin/python3
 ```bash
 # 旧二进制串口桥（需把 robot.yaml 的 base.baud 改回 921600）
 ros2 launch edge_server robot_bringup.launch.py base_transport:=serial_binary
-# 旧 ESP32 HTTP 桥（需有 ESP32 固件/网络）
-ros2 launch edge_server robot_bringup.launch.py base_transport:=esp32_http
 ```
 
 ### 3.3 外部 SLAM/Nav2 栈（可选）
@@ -409,7 +417,8 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
   "{device_ids: [camera, lidar], include_metrics: false}"
 ```
 
-- 代码默认监听 `127.0.0.1:8090`；`robot.yaml` 也保持回环，由同机 Edge Server 代理；跨机监控再改 `0.0.0.0` 并设置 `health.http.api_key`。
+- 默认监听 `127.0.0.1:$EDGE_SERVER_HEALTH_PORT`；由同机 Edge Server 代理；跨机监控时用
+  `EDGE_SERVER_HEALTH_BIND_HOST=0.0.0.0` 并设置 `health.http.api_key`。
 - 设备参数（频率/超时/必需）与 health monitor 参数可在 dashboard 的 ROS 参数抽屉直接修改。
 - 设备清单在 `health.devices` 配置：camera/lidar/imu/microphone/speaker/arm/base/battery/power/odom。
 - 音箱由 `edge_server_node` 发布 `/body/audio_status`，`online=false` 时显示 `degraded`；
@@ -437,6 +446,10 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 | `POST /api/microphone/{start,stop,play,volume,list}` | 开始/停止录音、回放、音量、录音列表 |
 | `GET /api/microphone/recordings[/{name}]` | 录音列表 / 下载 WAV |
 | `GET /api/power` | 树莓派欠压/降频/温度/核心电压状态 |
+| `GET /yolo` | YOLO 识别页（实时画面叠框、阈值/帧率/模型信息；/yolo.html 的干净地址） |
+| `GET /api/yolo` | YOLO 状态：开关、模型、参数、最近一次统计 |
+| `GET /api/yolo/detections` | 最新检测框 + 帧尺寸/推理耗时；网页轮询即续租（停止轮询自动停推理） |
+| `POST /api/yolo` | 识别开关/参数：`enabled`、`conf`、`iou`、`fps`、`max_det`、`reset` |
 | `POST /api/voice` | 语音输入适配器（raw/form/JSON）→ 通用场景执行接口 |
 | `GET /api/voice` | 场景状态快照 + `/center/scenario_status` 最近一帧 |
 | `POST /api/scenario/execute` | 文本场景指令（JSON/form/raw）→ `/edge/scenario_command` |
@@ -448,10 +461,16 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 | `POST /api/center/handshake` | Center Server 启动/心跳握手，记录 IP、端口、`infer_url` |
 | `GET /api/center` | 最近一次 CENTER 握手快照（VLA 节点据此发现推理地址） |
 | `GET /stream`（8080） | ROS 相机的 MJPEG；80 端口返回 302 |
+| `GET /model/{name}` | 模型目录只读下载（如 `yolov8n.onnx`）；30 天缓存 |
 
 完整 OpenAPI 定义见 [`software/api.yaml`](../api.yaml)；实现见
 `edge_server/edge_web.py`、`edge_server/edge_control.py` 和
 `ros_nodes/edge_server_node.py`。
+
+> **缓存策略**：`/`、`/dashboard.html`、`/yolo`、`web/*` 静态资源和 `/model/*`
+> 统一 `Cache-Control: public, max-age=2592000`（30 天）；dashboard 的实时流
+> （MJPEG/SSE）和定时刷新数据（`/api/*`、`/status`）仍是 `no-store`。
+> 改页面/脚本后浏览器要 **Ctrl-F5** 强刷，或改文件名/加 `?v=` 破缓存。
 
 #### 5.5.1 CENTER 握手与 VLA 地址发现
 
@@ -461,8 +480,9 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
    [`center_server/deploy/DEPLOY.md`](../center_server/deploy/DEPLOY.md)；
 2. Edge 以 TCP 对端 IP 为准（忽略 payload 的 `ip`），按 `infer_port`/`infer_path`
    生成 `infer_url`，记录 `base_url`、health/params 地址和模型 `meta`；
-3. `vla_inference_node` 按 `vla_engine.remote.discovery_url`（默认
-   `http://127.0.0.1/api/center`，仿真配置为 8081）拉取地址，调用 Center
+3. `vla_inference_node` 按 `vla_engine.remote.discovery_url`（部署时由
+   `EDGE_SERVER_IP` + `EDGE_SERVER_HTTP_PORT` 拼成 `http://<edge-ip>/api/center`；
+   仿真固定 8081）拉取地址，调用 Center
    `/v1/infer`；发现失败/超时/HTTP 错误时按 `retry_after_sec` 降级到规则桩；
 4. Center 每 `interval_sec` 发 `heartbeat`，Edge 重启或注册表被清空后可自动恢复。
 
@@ -558,11 +578,11 @@ stereo，避免和 TTS 流切换时重新协商采样率、吞掉第一个字。
 接口示例：
 
 ```bash
-curl -s http://192.168.3.26/api/speaker | python3 -m json.tool
-curl -X POST http://192.168.3.26/api/speaker/connect
-curl -X POST http://192.168.3.26/api/speaker/say \
+curl -s http://$EDGE_SERVER_IP/api/speaker | python3 -m json.tool
+curl -X POST http://$EDGE_SERVER_IP/api/speaker/connect
+curl -X POST http://$EDGE_SERVER_IP/api/speaker/say \
   -H 'Content-Type: application/json' -d '{"text":"机器人已启动"}'
-curl -X POST http://192.168.3.26/api/speaker/volume \
+curl -X POST http://$EDGE_SERVER_IP/api/speaker/volume \
   -H 'Content-Type: application/json' -d '{"volume":60}'
 ros2 topic pub --once /body/say std_msgs/msg/String "{data: 已到达目标点}"
 ```
@@ -600,12 +620,12 @@ HFP/HSP profile 下才可用。
 | `topic` / `status_topic` | `/edge/audio` / `/body/mic_status` | ROS 话题 |
 
 ```bash
-curl -s http://192.168.3.26/api/microphone | python3 -m json.tool
-curl -X POST http://192.168.3.26/api/microphone/start   -H 'Content-Type: application/json' -d '{"duration":10}'
-curl -X POST http://192.168.3.26/api/microphone/stop
-curl -s http://192.168.3.26/api/microphone/recordings
-curl -OJ http://192.168.3.26/api/microphone/recordings/mic-20261114-123901-694.wav
-curl -X POST http://192.168.3.26/api/microphone/play   -H 'Content-Type: application/json' -d '{"file":"mic-20261114-123901-694.wav"}'
+curl -s http://$EDGE_SERVER_IP/api/microphone | python3 -m json.tool
+curl -X POST http://$EDGE_SERVER_IP/api/microphone/start   -H 'Content-Type: application/json' -d '{"duration":10}'
+curl -X POST http://$EDGE_SERVER_IP/api/microphone/stop
+curl -s http://$EDGE_SERVER_IP/api/microphone/recordings
+curl -OJ http://$EDGE_SERVER_IP/api/microphone/recordings/mic-20261114-123901-694.wav
+curl -X POST http://$EDGE_SERVER_IP/api/microphone/play   -H 'Content-Type: application/json' -d '{"file":"mic-20261114-123901-694.wav"}'
 ```
 
 ROS 侧录音时可以直接用 `ros2 topic hz /edge/audio`（约 10 Hz）确认；
@@ -646,7 +666,7 @@ ROS 侧录音时可以直接用 `ros2 topic hz /edge/audio`（约 10 Hz）确认
 | `vcgencmd` | `vcgencmd` | 命令名/路径 |
 
 ```bash
-curl -s http://192.168.3.26/api/power | python3 -m json.tool
+curl -s http://$EDGE_SERVER_IP/api/power | python3 -m json.tool
 # 关键字段：status, healthy, warning, undervoltage, throttled_raw,
 #           core_voltage_v, temperature_c
 ```
@@ -721,8 +741,8 @@ ros2 topic hz /camera/color/image_raw                 # Pi 4B 约 7–10 Hz；x8
 ros2 topic hz /camera/depth/image_raw                 # 实测 ≈27 Hz（设备按支持集协商）
 ros2 topic echo /camera/depth/image_raw --once --field encoding   # 16UC1（mm）
 ros2 run tf2_ros tf2_echo base_link camera_link
-curl -s -o /dev/null -w 'stream=%{http_code}\n' http://192.168.3.26:8080/stream   # 200
-curl -s http://192.168.3.26/api/modules/ros/health | python3 -m json.tool | grep -A3 depth_camera
+curl -s -o /dev/null -w 'stream=%{http_code}\n' http://$EDGE_SERVER_IP:8080/stream   # 200
+curl -s http://$EDGE_SERVER_IP/api/modules/ros/health | python3 -m json.tool | grep -A3 depth_camera
 ```
 
 ### 5.10 场景编排（找物 / 跟随 / 取物）
@@ -735,13 +755,21 @@ L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排只负责
 “听懂 → 调能力 → 播报结果”。场景输出 `ScenarioEffect`，由
 `skill_executor.py` 统一翻译成 Action/Service/Topic；新增场景只写纯逻辑状态机。
 
+> **HTTP 页面的语音输入**：浏览器只在**安全上下文**（HTTPS 或 localhost）开放
+> Web Speech API / `getUserMedia`，所以用 `http://<pi>` 打开手柄页时，网页本身
+> 收不到麦克风——这是浏览器策略，改代码绕不过去。此时 🎙️ 会自动降级成
+> “语音指令”面板：点输入框后用手机键盘自带的 🎤 系统听写（或直接打字），
+> 再走同一条 `/api/voice` 场景链路，**不需要 HTTPS**。
+> 想用页面内麦克风实时识别，必须 HTTPS（自签证书需被手机信任）或 localhost；
+> 另一条路是给树莓派接离线 ASR、用机器人自己的蓝牙麦克风收音（需额外模型）。
+
 **三条等价入口：**
 
 ```bash
 # 1) 手机网页语音按钮：说“帮我找一下拖鞋”（Web Speech API -> POST /api/voice）
 # 2) 任意 HTTP 客户端：
 curl -X POST -H 'Content-Type: text/plain; charset=utf-8' \
-  --data '帮我找一下拖鞋' http://192.168.3.26/api/voice
+  --data '帮我找一下拖鞋' http://$EDGE_SERVER_IP/api/voice
 
 # 3) 任意 ASR 节点/脚本（离线 ASR 也可）：
 ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
@@ -750,7 +778,7 @@ ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
 # 4) 文本场景指令（dashboard「实时监控信息」输入框同一接口）：
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"text":"找拖鞋","source":"text"}' \
-  http://192.168.3.26/api/scenario/execute
+  http://$EDGE_SERVER_IP/api/scenario/execute
 ```
 
 流程：
@@ -878,6 +906,53 @@ python3 tests/sim_http_check.py
 已知边界：目标检测是真值、无轮胎/碰撞动力学、不编译固件 C 代码、Gazebo 未附带。
 完整说明见[仿真与无硬件调试](docs/SIMULATION.md)。
 
+### 5.12 YOLO 视觉识别（`/yolo`）
+
+浏览器打开 `http://<pi>/yolo`：左边是 MJPEG 实时画面 + 检测框，右边是阈值/帧率、
+检测列表和模型信息。推理在 Edge Server 进程内完成（onnxruntime CPU），
+浏览器只负责拉结果和画框，与手机/PC 性能无关。
+
+| 项 | 说明 |
+|---|---|
+| 模型 | `model/yolov8n.onnx`（YOLOv8n COCO，320×320，见 `model/README.md`） |
+| 依赖 | `onnxruntime`（Python，aarch64 wheel）；**不需要** torch/ultralytics |
+| 配置 | `edge.web.yolo.*`（`model`/`conf`/`iou`/`fps`/`max_det`/`threads`/`idle_timeout_ms`） |
+| 性能 | Pi 4B / 2 线程 / 320 输入：约 300–350 ms/帧；默认 1 fps（约多占半个核），2 fps 约 0.9 个核 |
+| 自动停止 | 页面每 250 ms 拉一次结果并续租；关页/切后台 15 s 后自动停推理 |
+
+```bash
+# 打开识别（网页会做这一步；curl 便于联调）
+curl -s -X POST http://<pi>/api/yolo -H 'Content-Type: application/json' \
+  -d '{"enabled":true,"conf":0.3,"fps":2}' | python3 -m json.tool
+# 拉检测结果（每次调用续租 15 s）
+curl -s http://<pi>/api/yolo/detections | python3 -m json.tool
+# 关掉识别
+curl -s -X POST http://<pi>/api/yolo -H 'Content-Type: application/json' -d '{"enabled":false}'
+```
+
+`/api/yolo/detections` 的检测框同时给出像素 `box=[x,y,w,h]`（原始相机分辨率，
+640×480）和归一化 `norm=[x,y,w,h]`（0~1）；网页用 `norm` 叠在 480×360 的图传上，
+因此图传送不送缩略图都不影响对齐。`state` 为 `idle/loading/ready/error`，
+`error`/`hint` 给出缺模型、缺 onnxruntime 等可操作的提示。
+
+安装 onnxruntime（树莓派通常无外网，先在开发机下 wheel）：
+
+```bash
+pip download onnxruntime==1.19.2 --only-binary=:all: \
+  --platform manylinux_2_28_aarch64 --python-version 310 --abi cp310 \
+  --implementation cp --no-deps -d ./wheels
+scp wheels/onnxruntime-*.whl ubuntu@<pi>:/tmp/
+ssh ubuntu@<pi> 'sudo python3 -m pip install --no-deps /tmp/onnxruntime-*.whl'
+```
+
+换模型：把 `.onnx` 放进 `model/`，按需改 `edge.web.yolo.model`；类别名优先读 ONNX
+metadata `names`，其次 `model/labels.txt`。模型许可证（COCO 权重 AGPL-3.0）与导出
+命令见 [`model/README.md`](model/README.md)。
+
+> 手柄页（`/`）右下角 🦞 是快捷开关：开启后在小画面上叠框；点 YOLO 状态徽标可
+> 打开 `/yolo` 完整页面。旧版依赖 `/sdcard/tf.min.js` + COCO-SSD 的浏览器推理
+> 已移除（ESP32 时代遗留），现在统一走服务端 ONNX。
+
 ---
 
 ## 6. 配置
@@ -905,6 +980,11 @@ python3 tests/sim_http_check.py
 - `navigation.backend`（auto/nav2/direct） / `stuck_timeout_sec`
 - `search.standoff_distance` / `confirm_hits` / `explore_coverage`
 - `velocity_mux.priorities`
+- `action_generator.arm_trajectory_sec`：Center `arm_cmd` → `/arm/trajectory` 的到位时间
+- Center `action.mode=hybrid` 时，`arm_cmd` 经 `ActionIntent.arm_*` 下发；
+  升级后必须重建 `custom_msgs`（消息新增了 `arm_joint_names`/`arm_positions`）
+- `/arm/trajectory` 由 `action_generator_node` 发布；真正的舵机执行/IK 仍取决于
+  `arm_node` 与 STM32 固件接入（当前固件的 arm executor 仍是桩）
 - `task_manager.execution_hold_sec`
 - `health.publish_rate` / `startup_grace_sec` / `strict_unknown`
 - `health.http.host` / `port` / `api_key`
@@ -940,7 +1020,7 @@ python3 tests/sim_http_check.py
 ```bash
 cd software/edge_server
 PYTHONPATH=.:$PYTHONPATH python3 -m pytest tests -q
-# 215 passed
+# 247 passed（另 1 个用例在无 custom_msgs 的环境自动 skip）
 ```
 
 单独跑健康检查（不依赖 ROS 图）：

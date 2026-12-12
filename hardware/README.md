@@ -118,7 +118,7 @@
 | 悬崖/防跌落 | TCRT5000 + LM393 ×2，接 STM32 PB3/PB4 | 已选型 | 20 |
 | 底盘/电机 | 金属底盘 + **JGB37-520 ×4**（霍尔编码器）+ 125mm 麦克纳姆轮 | 已有 | 350 |
 | 电机驱动 | **L298N 四驱板**（当前；目标升级四路独立驱动） | 已有 | 28 |
-| 电源及转换 | 12V 3600mAh + 12V→5V 3A / 3.3V 1A（当前；目标 5V/5A） | 已有 | 50 |
+| 电源及转换 | 12V 3600mAh + 12V→5V 3A / 3.3V 1A + LM2596 | 已有 | 50 |
 | 音箱/麦克风 | **NewMine**（默认）或 **HONOR AM510**，二选一，蓝牙连接 | 可选 | 50–99 |
 | 机械臂 | PCA9685 + 多关节机械臂 | 已有/扩展 | — |
 
@@ -213,7 +213,7 @@ ros2 launch edge_server robot_bringup.launch.py start_imu:=true
 
 ### 3.1 树莓派 4B
 
-<img src="modules/raspberry.jpg" width="360" alt="Raspberry Pi 4B">
+<img src="modules/raspberry.jpg" width="500" alt="Raspberry Pi 4B">
 
 树莓派 4B 是机载 ROS 2 / Edge Server 计算平台：
 
@@ -221,12 +221,12 @@ ros2 launch edge_server robot_bringup.launch.py start_imu:=true
 - 通过 UART3 与 STM32 通信；
 - 跑 Edge 网页/API/MJPEG、EKF、slam_toolbox、Nav2、目标搜索和健康监控。
 
-> 计算平台说明：ESP32 与树莓派模块已合并；Wi-Fi/网页/底盘串口与
-> ROS2/slam_toolbox/Nav2 全部由树莓派 Edge Server 承担，旧 ESP32 固件已移除。
+> 计算平台说明：Wi-Fi/网页/底盘串口与
+> ROS2/slam_toolbox/Nav2 全部由树莓派 Edge Server 承担。
 
 ### 3.2 STM32 控制板
 
-<img src="modules/stm32f103c8t6.jpg" width="360" alt="STM32F103C8T6">
+<img src="modules/stm32f103c8t6.jpg" width="500" alt="STM32F103C8T6">
 
 STM32F103C8T6 作为实时控制单元：
 
@@ -299,7 +299,7 @@ ros2 run tf2_ros tf2_echo base_link laser_link
 
 ### 3.4 Astra Pro 深度相机
 
-<img src="modules/camera.png" width="260" alt="Astra Pro">
+<img src="modules/camera.png" width="500" alt="Astra Pro">
 
 - **2D SLAM 建图不需要深度相机**：激光 + 编码器 + IMU 足够；
 - 深度相机用于目标接近/抓取（`target_detector_node` 的 depth 分支）和低矮障碍补盲；
@@ -313,7 +313,7 @@ ros2 run tf2_ros tf2_echo base_link laser_link
 
 ### 3.5 ICM-45686 六轴 IMU
 
-<img src="modules/icm45686.png" width="300" alt="ICM-45686">
+<img src="modules/icm45686.png" width="500" alt="ICM-45686">
 
 | 项 | 值 |
 |---|---|
@@ -346,7 +346,7 @@ imu:
 - ICM-45686 无磁力计，不需要硬铁/软铁校准；航向由陀螺积分 + EKF/AMCL 提供；
 - 如未来外接磁力计，再启用 `imu.has_magnetometer` 并单独校准。
 
-> ICM-45686 是 6 轴 IMU，寄存器与 ICM-20948 不兼容；本仓库驱动为
+> ICM-45686 是 6 轴 IMU
 > `drivers/icm45686.py`，WHO_AM_I=0xE9（寄存器 0x72），加速度在 0x00、陀螺在 0x06、温度在 0x0C。
 
 ### 3.6 悬崖/防跌落传感器
@@ -368,9 +368,11 @@ DO 数字量输出：
 
 ### 3.7 底盘、电机与编码器
 
-<img src="modules/board.jpg" width="300" alt="底盘">
-<img src="modules/motor.jpg" width="240" alt="JGB37-520">
-<img src="modules/wheel.jpg" width="220" alt="万向轮">
+<img src="modules/board.jpg" width="500" alt="底盘">
+
+<img src="modules/motor.jpg" width="500" alt="JGB37-520">
+
+<img src="modules/wheel.jpg" width="500" alt="万向轮">
 
 - 底盘：金属底盘 + JGB37-520 带霍尔编码器电机 ×4 + 125mm 麦克纳姆轮；
 - 编码器：VCC/GND/A/B 四线，接 STM32 PA0~PA7；
@@ -401,7 +403,7 @@ $B,<seq>,<uptime>,<fl>,<fr>,<rl>,<rr>,<dist>,<cliff_mask>\n
 
 ### 3.8 电机驱动模块
 
-<img src="modules/l298n.jpg" width="320" alt="L298N">
+<img src="modules/l298n.jpg" width="500" alt="L298N">
 
 当前使用 L298N 四驱板，控制四个电机：
 
@@ -413,8 +415,9 @@ $B,<seq>,<uptime>,<fl>,<fr>,<rl>,<rr>,<dist>,<cliff_mask>\n
 全向运动学和更平滑的 `/odom`。
 
 ### 3.9 电源及电压转换板
+(1)开关及STM32供电
 
-<img src="modules/power_module.jpg" width="300" alt="电源模块">
+<img src="modules/power_module.jpg" width="500" alt="电源模块">
 
 小车需要 12V、5V、3.3V 三种电压：
 
@@ -422,6 +425,11 @@ $B,<seq>,<uptime>,<fl>,<fr>,<rl>,<rr>,<dist>,<cliff_mask>\n
 - 12V→5V 3A（当前；目标 5V/5A）；
 - 12V→3.3V 1A；
 - 详细电源树、功耗和安全件见 §4。
+
+(2)树莓派供电
+树莓派供电使用LM2596单独一路供电。（需要配加散热模块）
+
+<img src="modules/LM2596.jpg" width="500" alt="电源模块">
 
 ### 3.10 蓝牙音箱/麦克风一体
 
@@ -441,7 +449,7 @@ $B,<seq>,<uptime>,<fl>,<fr>,<rl>,<rr>,<dist>,<cliff_mask>\n
 - 2.4G Wi-Fi 与蓝牙可能互扰，长距离/高码率时优先 5GHz AP；
 - 配置和排障见 [`software/edge_server/README.md`](../software/edge_server/README.md) §5.6/§5.7。
 
-<img src="modules/speaker.jpg" width="260" alt="蓝牙音箱">
+<img src="modules/speaker.jpg" width="500" alt="蓝牙音箱">
 
 ### 3.11 机械臂
 

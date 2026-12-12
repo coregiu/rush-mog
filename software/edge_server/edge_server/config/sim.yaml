@@ -73,15 +73,26 @@ edge_server:
     devices:
       camera:
         expected_rate_hz: 10.0
+      depth_camera:
+        expected_rate_hz: 10.0
       lidar:
         expected_rate_hz: 10.0
       imu:
         expected_rate_hz: 100.0
+      # 仿真不接蓝牙/Pi 电源监控：显式标成 disabled，dashboard 显示「禁用」
+      # 而不是「未知」，避免看起来像设备故障。
+      microphone:
+        enabled: false
+      speaker:
+        enabled: false
+      power:
+        enabled: false
 
   # sim_sensors_node 参数
   sim:
     publish_scan: true
     publish_camera: true
+    publish_depth: true
     publish_imu: true
     publish_targets: true
     publish_battery: true
