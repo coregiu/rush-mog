@@ -450,9 +450,13 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 | `GET /api/yolo` | YOLO 状态：开关、模型、参数、最近一次统计 |
 | `GET /api/yolo/detections` | 最新检测框 + 帧尺寸/推理耗时；网页轮询即续租（停止轮询自动停推理） |
 | `POST /api/yolo` | 识别开关/参数：`enabled`、`conf`、`iou`、`fps`、`max_det`、`reset` |
-| `POST /api/voice` | 语音输入适配器（raw/form/JSON）→ 通用场景执行接口 |
+| `POST /api/command` | **统一命令入口**：`{command,args}` / `{commands:[...]}` / `{text}`（两层命令，见 §5.13） |
+| `GET /api/command` | 最近命令（`?limit=`，含回执状态） |
+| `GET /api/command/{id}` | 单条命令状态（本地结果 / 场景节点回执） |
+| `GET /api/command/catalog` | 两层命令目录（参数 schema、可用性） |
+| `POST /api/voice` | 语音/自然语言适配器：文本先解析成 command，再走统一路由 |
 | `GET /api/voice` | 场景状态快照 + `/center/scenario_status` 最近一帧 |
-| `POST /api/scenario/execute` | 文本场景指令（JSON/form/raw）→ `/edge/scenario_command` |
+| `POST /api/scenario/execute` | 文本适配器（兼容旧入口）：文本 → command → 统一路由 |
 | `GET /api/scenario` | 通用场景状态（含 `last_source`/`last_dispatch`） |
 | `GET /api/modules` | Edge + 同机 ROS 子系统 + 外部模块（CENTER） |
 | `GET/POST /api/modules/edge/params` | Edge 参数（运动保活、图传帧率） |
@@ -763,28 +767,30 @@ L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排只负责
 > 想用页面内麦克风实时识别，必须 HTTPS（自签证书需被手机信任）或 localhost；
 > 另一条路是给树莓派接离线 ASR、用机器人自己的蓝牙麦克风收音（需额外模型）。
 
-**三条等价入口：**
+**入口都归一化成 command（见 §5.13）：**
 
 ```bash
 # 1) 手机网页语音按钮：说“帮我找一下拖鞋”（Web Speech API -> POST /api/voice）
-# 2) 任意 HTTP 客户端：
+# 2) 任意 HTTP 客户端（自然语言 -> command）：
 curl -X POST -H 'Content-Type: text/plain; charset=utf-8' \
   --data '帮我找一下拖鞋' http://$EDGE_SERVER_IP/api/voice
 
-# 3) 任意 ASR 节点/脚本（离线 ASR 也可）：
+# 3) 统一命令入口（推荐；text 会解析成 command）：
+curl -X POST -H 'Content-Type: application/json' \
+  -d '{"text":"帮我找一下拖鞋","source":"text"}' \
+  http://$EDGE_SERVER_IP/api/command
+
+# 4) 任意 ASR 节点/脚本（离线 ASR 也可）：
 ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
   "{data: '帮我找一下拖鞋'}"
-
-# 4) 文本场景指令（dashboard「实时监控信息」输入框同一接口）：
-curl -X POST -H 'Content-Type: application/json' \
-  -d '{"text":"找拖鞋","source":"text"}' \
-  http://$EDGE_SERVER_IP/api/scenario/execute
 ```
 
 流程：
 
 ```text
-/api/voice、/api/scenario/execute 或 /edge/scenario_command
+/api/command（或 /api/voice、/api/scenario/execute、/cmd 适配器）
+  -> core/command.py：文本/JSON -> CommandRequest（两层命令）
+  -> 本地 atomic（move/vision/camera/speech/system）或 /edge/command
   -> scenario_node（IntentRouter + ScenarioRuntime）
      ├─ 找物/取消 -> FindObjectScenario -> /center/search_object
      ├─ 跟随     -> FollowPersonScenario -> search.object + navigate_to
@@ -952,6 +958,38 @@ metadata `names`，其次 `model/labels.txt`。模型许可证（COCO 权重 AGP
 > 手柄页（`/`）右下角 🦞 是快捷开关：开启后在小画面上叠框；点 YOLO 状态徽标可
 > 打开 `/yolo` 完整页面。旧版依赖 `/sdcard/tf.min.js` + COCO-SSD 的浏览器推理
 > 已移除（ESP32 时代遗留），现在统一走服务端 ONNX。
+
+### 5.13 统一命令层（两层：atomic / scenario）
+
+所有控制入口（手柄 `/cmd`、`/api/command`、`/api/voice`、dashboard 文本、
+ROS `/edge/command`）都先变成 `CommandRequest`，再交给 `CommandRouter`：
+
+- **一层 atomic**：`move.*`（底盘）、`vision.*`（物体识别）、`camera.*`（图像监控）、
+  `nav.*`、`map.control`、`arm.*`（未接入）、`speech.say`、`system.status`；
+- **二层 scenario**：`scenario.find/fetch/follow/mission/cancel/status/text`；
+- 语音/自然语言只是输入适配器：`core/command.py::CommandParser` 把文本解析成
+  command，解析不出具体命令时退化为 `scenario.text`。
+
+```bash
+# 目录（参数 schema / 可用性）
+curl -s http://$EDGE_SERVER_IP/api/command/catalog | python3 -m json.tool | head -40
+# 单条 / 批量 / 自然语言
+curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application/json' \
+  -d '{"command":"move.stop","source":"api"}'
+curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application/json' \
+  -d '{"commands":[{"command":"move.stop"},{"command":"scenario.cancel"}]}'
+curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application/json' \
+  -d '{"text":"帮我找一下拖鞋","source":"voice"}'
+# 最近 / 单条状态
+curl -s "http://$EDGE_SERVER_IP/api/command?limit=10" | python3 -m json.tool
+curl -s http://$EDGE_SERVER_IP/api/command/<request_id> | python3 -m json.tool
+```
+
+本地命令同步返回；`nav.*`/`map.*`/`arm.*`/`scenario.*` 转发给场景节点，
+`scenario_online=false` 时明确失败（`scenario.cancel`/`nav.cancel` 幂等跳过）。
+`camera.snapshot` 的 base64 只在当次响应返回，命令历史里会省略大字段。
+完整设计（命令信封、分层、路由、语音规则、兼容矩阵、限制）见
+[`docs/DESIGN.md`](docs/DESIGN.md) §2.11。
 
 ---
 

@@ -1479,6 +1479,115 @@ paths:
               schema:
                 $ref: '#/components/schemas/CenterErrorResponse'
 
+  /api/command:
+    post:
+      tags: [Edge Server]
+      summary: 统一命令入口（两层：atomic / scenario）
+      description: |
+        所有控制入口统一成 command：手柄 `/cmd`、`/api/voice`、dashboard 文本、
+        ROS `/edge/command` 都是它的适配器。请求支持单条、批量、自然语言三种：
+
+        - `{command, args, source}`：结构化命令；
+        - `{commands: [{command, args}, ...]}`：批量（如 停+取消 场景）；
+        - `{text, source}`：自然语言，由 `CommandParser` 解析成 command。
+
+        一层 atomic（`move.*`/`vision.*`/`camera.*`/`nav.*`/`map.*`/`arm.*`/
+        `speech.*`/`system.*`）由 Edge 本地执行或转发；二层 scenario
+        （`scenario.*`）由 scenario_node 的 L3 状态机执行。参数在
+        `core/command.py::CATALOG` 声明并强校验，未知参数/越界返回 400。
+      operationId: edgeCommand
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EdgeCommandRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                command: {type: string}
+                text: {type: string}
+                args: {type: string, description: 'JSON 字符串'}
+          text/plain:
+            schema:
+              type: string
+              example: 帮我找一下拖鞋
+      responses:
+        '200':
+          description: 命令结果（批量时 results 有多条）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EdgeCommandResponse'
+        '400':
+          description: 命令/参数非法
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+        '503':
+          description: 统一命令接口未启用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+    get:
+      tags: [Edge Server]
+      summary: 最近命令
+      operationId: edgeCommandRecent
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      responses:
+        '200':
+          description: 最近命令（含场景节点回执）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EdgeCommandHistory'
+
+  /api/command/catalog:
+    get:
+      tags: [Edge Server]
+      summary: 两层命令目录
+      description: |
+        返回 atomic / scenario 两层的命令、参数 schema、默认值与当前可用性。
+        可用性由 Edge 运行时决定（YOLO 是否启用、场景节点是否在线、机械臂是否接入）。
+      operationId: edgeCommandCatalog
+      responses:
+        '200':
+          description: 命令目录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EdgeCommandCatalog'
+
+  /api/command/{request_id}:
+    get:
+      tags: [Edge Server]
+      summary: 单条命令状态
+      operationId: edgeCommandResult
+      parameters:
+        - name: request_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 命令结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EdgeCommandResultResponse'
+        '404':
+          description: 命令不存在（历史只保留最近 N 条）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+
   /api/voice:
     get:
       tags: [Edge Server]
@@ -2811,6 +2920,119 @@ components:
         error: {type: string}
         checked_ms: {type: integer, format: int64}
         age_ms: {type: integer}
+
+    EdgeCommandRequest:
+      type: object
+      description: 至少提供 command / commands / text 之一
+      properties:
+        command: {type: string, example: move.forward}
+        args:
+          type: object
+          additionalProperties: true
+          example: {level: 3, duration_ms: 1500}
+        commands:
+          type: array
+          items:
+            type: object
+            required: [command]
+            properties:
+              command: {type: string}
+              args: {type: object, additionalProperties: true}
+        text: {type: string, example: 帮我找一下拖鞋}
+        source: {type: string, enum: [web, voice, text, api, ros, system], default: api}
+        request_id: {type: string, description: 可选；用于幂等/查询}
+
+    EdgeCommandItem:
+      type: object
+      properties:
+        request_id: {type: string}
+        command: {type: string}
+        layer: {type: string, enum: [atomic, scenario]}
+        ok: {type: boolean}
+        status:
+          type: string
+          enum: [ok, forwarded, skipped, unavailable, rejected, failed]
+        message: {type: string}
+        data: {type: object, additionalProperties: true}
+        error:
+          type: object
+          nullable: true
+          properties:
+            code: {type: string}
+            message: {type: string}
+
+    EdgeCommandResponse:
+      type: object
+      properties:
+        ok: {type: boolean}
+        accepted: {type: boolean}
+        status: {type: string, enum: [ok, partial, failed]}
+        request_id: {type: string}
+        source: {type: string}
+        text: {type: string}
+        parsed: {type: string, description: 文本解析出的命令/意图}
+        commands:
+          type: array
+          items: {type: object, additionalProperties: true}
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/EdgeCommandItem'
+        scenario_online: {type: boolean}
+        subscribers: {type: integer}
+
+    EdgeCommandCatalog:
+      type: object
+      properties:
+        ok: {type: boolean, enum: [true]}
+        count: {type: integer}
+        scenario_online: {type: boolean}
+        layers:
+          type: array
+          items:
+            type: object
+            properties:
+              layer: {type: string, enum: [atomic, scenario]}
+              title: {type: string}
+              commands:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    command: {type: string}
+                    layer: {type: string}
+                    target: {type: string, enum: [local, remote]}
+                    summary: {type: string}
+                    requires:
+                      type: array
+                      items: {type: string}
+                    examples:
+                      type: array
+                      items: {type: string}
+                    available: {type: boolean}
+                    note: {type: string}
+                    args: {type: object, additionalProperties: true}
+
+    EdgeCommandHistory:
+      type: object
+      properties:
+        ok: {type: boolean}
+        count: {type: integer}
+        scenario_online: {type: boolean}
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/EdgeCommandItem'
+
+    EdgeCommandResultResponse:
+      type: object
+      properties:
+        ok: {type: boolean}
+        scenario_online: {type: boolean}
+        result:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/EdgeCommandItem'
 
     EdgeYoloUpdate:
       type: object

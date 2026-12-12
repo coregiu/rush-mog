@@ -399,9 +399,17 @@ edge_server:
   # 分层：web/ASR -> /edge/scenario_command -> scenario_node(L3)
   #       -> /center/{search_object,navigate_to,explore}(L2) -> /body/say
   # 场景只做编排；能力是否可用由 skills 段声明，缺失时诚实降级。
+  # 统一命令层（两层：atomic 原子能力 / scenario 场景编排）
+  # 历史结果供 GET /api/command、/api/command/{id} 查询
+  command:
+    history_size: 100
+
   scenario:
     voice_topic: "/edge/voice_command"          # 兼容：外部 ASR/旧接口
-    command_topic: "/edge/scenario_command"  # 通用场景指令（JSON: text/source/request_id）
+    command_topic: "/edge/scenario_command"  # 旧版场景文本 topic（兼容）
+    # 统一命令层：所有入口都变成 command，Edge -> scenario_node 走这两个 topic
+    unified_command_topic: "/edge/command"
+    command_result_topic: "/edge/command_result"
     mission_request_topic: "/center/mission_request"
     search_action: "/center/search_object"
     explore_action: "/center/explore"

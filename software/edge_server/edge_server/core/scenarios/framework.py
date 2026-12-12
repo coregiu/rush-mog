@@ -360,10 +360,29 @@ class ScenarioRuntime:
         raw = str(text or "").strip()
         if not raw:
             return []
-        self._last_command = raw
+        intent = self.router.resolve(raw)
+        return self.handle_intent(
+            intent, raw_text=raw, source=source, request_id=request_id, now=now
+        )
+
+    def handle_intent(
+        self,
+        intent: Intent,
+        *,
+        raw_text: str = "",
+        source: str = "text",
+        request_id: str = "",
+        now: float = 0.0,
+    ) -> List[ScenarioEffect]:
+        """执行一个已归一化的意图（文本入口和结构化 command 入口共用）。
+
+        ``command -> Intent`` 的翻译在 ``core/command.py``，本方法不解析文本；
+        这样 L3 的取消/切换/急停语义只有一份。
+        """
+        raw = str(raw_text or getattr(intent, "raw_text", "") or "").strip()
+        self._last_command = raw or str(getattr(intent, "kind", "") or "")
         self._last_source = str(source or "text")
         self._last_request_id = str(request_id or "")
-        intent = self.router.resolve(raw)
 
         if self._emergency:
             self._last_dispatch = "emergency"
@@ -393,7 +412,7 @@ class ScenarioRuntime:
                     )
                 )
                 self._refresh_active()
-            effects.append(forward_mission(intent.spec, raw, source))
+            effects.append(forward_mission(intent.spec, raw or intent.kind, source))
             self._last_dispatch = "mission"
             return effects
 

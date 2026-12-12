@@ -32,6 +32,13 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 
+from edge_server.core.command import (
+    DEFAULT_COMMAND_TOPIC,
+    DEFAULT_RESULT_TOPIC,
+    CommandRequest,
+    intent_from_command,
+    new_request_id,
+)
 from edge_server.core.instruction_parser import InstructionParser
 from edge_server.core.pose_utils import Pose2D, pose_from_msg
 from edge_server.core.scenarios import (
@@ -45,6 +52,7 @@ from edge_server.core.scenarios import (
     ScenarioEvent,
     ScenarioRuntime,
     VoiceIntentResolver,
+    call_skill,
 )
 from edge_server.core.skills import SkillCatalog
 from edge_server.utils.config import load_config
@@ -80,8 +88,16 @@ class ScenarioNode(Node):
         self.tick_rate = max(
             self.status_rate, float(scenario_cfg.get("tick_rate_hz", 5.0))
         )
+        # 统一命令层（L4 -> L3）：Edge 把 atomic/scenario 命令都发到这里。
+        self.unified_command_topic = str(
+            scenario_cfg.get("unified_command_topic", DEFAULT_COMMAND_TOPIC)
+        )
+        self.command_result_topic = str(
+            scenario_cfg.get("command_result_topic", DEFAULT_RESULT_TOPIC)
+        )
 
         parser = InstructionParser(self.cfg.get("instruction") or {})
+        self.parser = parser
         resolver = VoiceIntentResolver(parser)
         router = IntentRouter(parser, resolver)
         self.catalog = SkillCatalog(config=self.cfg.get("skills") or {})
@@ -183,6 +199,9 @@ class ScenarioNode(Node):
         self.pub_status = self.create_publisher(
             String, self.status_topic, status_qos
         )
+        self.pub_command_result = self.create_publisher(
+            String, self.command_result_topic, 10
+        )
         executor_cfg = dict(scenario_cfg)
         for skill, key, fallback in (
             ("speech.say", "say_topic", "/body/say"),
@@ -206,6 +225,9 @@ class ScenarioNode(Node):
         )
         self.create_subscription(
             String, self.command_topic, self.on_scenario_command, 10
+        )
+        self.create_subscription(
+            String, self.unified_command_topic, self.on_unified_command, 10
         )
         self.create_subscription(
             PoseWithCovarianceStamped,
@@ -272,6 +294,175 @@ class ScenarioNode(Node):
             )
         self.skill_executor.execute(effects)
         self._publish_status(force=True)
+
+    # ------------------------------------------------- unified command (L4 -> L3)
+    def on_unified_command(self, msg: String) -> None:
+        """统一命令入口：``/edge/command`` JSON ``{requests:[{command,args,...}]}``。"""
+        raw = str(msg.data or "").strip()
+        if not raw.startswith("{"):
+            return
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        requests = payload.get("requests") if isinstance(payload, dict) else None
+        if not isinstance(requests, list):
+            self.get_logger().warn("unified command: 缺少 requests 数组")
+            return
+        for item in requests:
+            if not isinstance(item, Mapping):
+                continue
+            command = str(item.get("command") or "").strip()
+            request_id = str(item.get("request_id") or new_request_id("scn"))
+            source = str(item.get("source") or "api")
+            text = str(item.get("text") or "")
+            args = item.get("args")
+            args = dict(args) if isinstance(args, Mapping) else {}
+            try:
+                result = self._run_unified_command(
+                    command, args, source, request_id, text
+                )
+            except Exception as exc:  # noqa: BLE001 - 单条失败不影响后续命令
+                self.get_logger().warn(f"unified command {command!r} failed: {exc}")
+                result = self._command_result(
+                    request_id, command, False, "failed", f"执行失败: {exc}"
+                )
+            self.pub_command_result.publish(
+                String(data=json.dumps(result, ensure_ascii=False))
+            )
+
+    def _run_unified_command(
+        self,
+        command: str,
+        args: Mapping[str, Any],
+        source: str,
+        request_id: str,
+        text: str,
+    ) -> Dict[str, Any]:
+        if command == "scenario.status":
+            with self._lock:
+                status = self.runtime.status(time.monotonic())
+            return self._command_result(
+                request_id, command, True, "ok", "场景状态", status
+            )
+        if command == "scenario.text":
+            utterance = str(args.get("text") or text or "").strip()
+            if not utterance:
+                return self._command_result(
+                    request_id, command, False, "rejected", "文本为空"
+                )
+            self._handle_text(utterance, source, request_id)
+            with self._lock:
+                status = self.runtime.status(time.monotonic())
+            return self._command_result(
+                request_id, command, True, "accepted", "已交给场景运行时", {"scenario": status}
+            )
+        if command == "nav.goto":
+            params: Dict[str, Any] = {
+                "x": float(args.get("x") or 0.0),
+                "y": float(args.get("y") or 0.0),
+                "yaw": float(args.get("yaw") or 0.0),
+            }
+            if float(args.get("timeout_sec") or 0.0) > 0:
+                params["timeout_sec"] = float(args["timeout_sec"])
+            self.skill_executor.execute(
+                [call_skill("navigation.navigate_to", **params)]
+            )
+            self._publish_status(force=True)
+            return self._command_result(
+                request_id, command, True, "accepted", "导航指令已下发", params
+            )
+        if command == "nav.cancel":
+            self.skill_executor.cancel_skill("navigation.navigate_to", "command cancel")
+            return self._command_result(
+                request_id, command, True, "ok", "已取消导航"
+            )
+        if command == "map.control":
+            action = str(args.get("action") or "start")
+            params = {
+                "command": action,
+                "map_name": str(args.get("map_name") or ""),
+            }
+            self.skill_executor.execute([call_skill("mapping.control", **params)])
+            self._publish_status(force=True)
+            return self._command_result(
+                request_id, command, True, "accepted", f"建图指令已下发: {action}", params
+            )
+        if command.startswith("arm."):
+            missing = self.catalog.missing([command])
+            if missing:
+                return self._command_result(
+                    request_id,
+                    command,
+                    False,
+                    "unavailable",
+                    f"机械臂能力不可用: {command}（未接入）",
+                    {"missing": missing},
+                )
+            self.skill_executor.execute(
+                [call_skill(command, target_label=str(args.get("target_label") or ""))]
+            )
+            return self._command_result(
+                request_id, command, True, "accepted", "机械臂指令已下发"
+            )
+
+        request = CommandRequest(
+            command=command,
+            args=dict(args),
+            source=source,
+            request_id=request_id,
+            text=text,
+        )
+        intent = intent_from_command(request, self.parser)
+        if intent is None:
+            return self._command_result(
+                request_id,
+                command,
+                False,
+                "unsupported",
+                f"场景节点不支持命令: {command}",
+            )
+        with self._lock:
+            effects = self.runtime.handle_intent(
+                intent,
+                raw_text=text,
+                source=source,
+                request_id=request_id,
+                now=time.monotonic(),
+            )
+            status = self.runtime.status(time.monotonic())
+        self.skill_executor.execute(effects)
+        self._publish_status(force=True)
+        dispatch = str(status.get("last_dispatch") or "")
+        ok = dispatch not in {"ignored", "unavailable", "disabled", "unknown_scenario"}
+        message = f"场景指令: {dispatch or 'accepted'}"
+        return self._command_result(
+            request_id,
+            command,
+            ok,
+            "accepted" if ok else "rejected",
+            message,
+            {"dispatch": dispatch, "scenario": status},
+        )
+
+    @staticmethod
+    def _command_result(
+        request_id: str,
+        command: str,
+        ok: bool,
+        status: str,
+        message: str,
+        data: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        return {
+            "request_id": str(request_id),
+            "command": str(command),
+            "ok": bool(ok),
+            "status": str(status),
+            "message": str(message),
+            "data": dict(data or {}),
+            "ts_ms": int(time.time() * 1000),
+        }
 
     def on_pose(self, msg: PoseWithCovarianceStamped) -> None:
         try:

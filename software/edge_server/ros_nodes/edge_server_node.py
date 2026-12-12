@@ -28,7 +28,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import rclpy
 from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped, Twist
@@ -47,6 +47,21 @@ from std_msgs.msg import String
 from tf2_ros import TransformBroadcaster
 
 from edge_server.core.body_drive import BodyDriveConfig, twist_to_body_command
+from edge_server.core.command import (
+    CATALOG,
+    DEFAULT_COMMAND_TOPIC,
+    DEFAULT_HISTORY_SIZE,
+    DEFAULT_RESULT_TOPIC,
+    SOURCE_API,
+    CommandBatch,
+    CommandError,
+    CommandParser,
+    CommandRequest,
+    CommandRouter,
+    catalog_payload,
+    legacy_request,
+    parse_payload,
+)
 from edge_server.core.microphone import MicrophoneManager
 from edge_server.core.odometry import MecanumGeometry, WheelOdometry, wheel_names
 from edge_server.core.power import PowerMonitor
@@ -54,8 +69,9 @@ from edge_server.core.speaker import SpeakerError, SpeakerManager
 from edge_server.edge_control import (
     BodyTelemetry,
     MotionState,
-    dispatch_control_message,
+    button_command,
     parse_body_line,
+    stick_command,
 )
 from edge_server.edge_web import EdgeHttpApp, EdgeHttpServer, MjpegServer
 from edge_server.utils.clock import create_steady_clock
@@ -66,7 +82,7 @@ from edge_server.utils.network_env import (
     edge_params_url,
 )
 from edge_server.yolo_service import YoloService
-from custom_msgs.msg import AudioData, SafetyState
+from custom_msgs.msg import AudioData, NavStatus, SafetyState
 
 try:  # 相机/图传是可降级能力，缺失时网页仍可用
     import cv2  # type: ignore
@@ -233,6 +249,8 @@ class EdgeServerNode(Node):
         edge_cfg = dict(self.cfg.get("edge") or {})
         web_cfg = dict(edge_cfg.get("web") or {})
         camera_cfg = dict(edge_cfg.get("camera") or {})
+        # 命令层在 HTTP 启动后随时可能被调用；这些开关提前初始化，避免启动窗口竞态。
+        self.camera_enabled = bool(camera_cfg.get("enabled", True))
         motion_cfg = dict(edge_cfg.get("motion") or {})
         speaker_cfg = dict(edge_cfg.get("speaker") or {})
         mic_cfg = dict(speaker_cfg.get("microphone") or {})
@@ -292,6 +310,19 @@ class EdgeServerNode(Node):
         self.scenario_status_topic = str(
             scenario_cfg.get("status_topic", "/center/scenario_status")
         )
+        # 统一命令层：/edge/command <- Edge；/edge/command_result -> Edge。
+        self.unified_command_topic = str(
+            scenario_cfg.get("unified_command_topic", DEFAULT_COMMAND_TOPIC)
+        )
+        self.command_result_topic = str(
+            scenario_cfg.get("command_result_topic", DEFAULT_RESULT_TOPIC)
+        )
+        nav_cfg = dict(self.cfg.get("navigation") or {})
+        self.nav_status_topic = str(
+            nav_cfg.get("status_topic", "/center/nav_status")
+        )
+        self._nav_status: Optional[dict] = None
+        self._nav_status_at = 0.0
         self._voice_lock = threading.Lock()
         self._voice_status: Optional[dict] = None
         self._voice_status_mono = 0.0
@@ -386,6 +417,23 @@ class EdgeServerNode(Node):
         self.pub_scenario_command = self.create_publisher(
             String,
             self.scenario_command_topic,
+            10,
+        )
+        self.pub_unified_command = self.create_publisher(
+            String,
+            self.unified_command_topic,
+            10,
+        )
+        self.create_subscription(
+            String,
+            self.command_result_topic,
+            self.on_command_result,
+            10,
+        )
+        self.create_subscription(
+            NavStatus,
+            self.nav_status_topic,
+            self.on_nav_status,
             10,
         )
         voice_status_qos = QoSProfile(
@@ -492,6 +540,20 @@ class EdgeServerNode(Node):
         self._sdcard_root = os.path.expanduser(
             str(web_cfg.get("sdcard_dir", "") or "")
         )
+        # 统一命令层：所有入口（/cmd、/api/command、/api/voice、ROS）都变成命令。
+        command_cfg = dict(self.cfg.get("command") or {})
+        self.command_parser = CommandParser(dict(self.cfg.get("instruction") or {}))
+        self.command_router = CommandRouter(
+            self._command_handlers(),
+            forward=self._forward_commands,
+            history_size=int(
+                command_cfg.get("history_size", DEFAULT_HISTORY_SIZE)
+            ),
+        )
+        self._move_timer: Optional[threading.Timer] = None
+        self._move_token = 0
+        # 真正的 YoloService 在相机/MJPEG 之后创建；先占位，命令处理函数据此判空。
+        self.yolo = None
         self.app = EdgeHttpApp(
             self,
             static_root=self._web_root,
@@ -842,78 +904,12 @@ class EdgeServerNode(Node):
             )
 
     def handle_voice(self, text: str) -> dict:
-        """``POST /api/voice``：语音输入适配器 -> 通用场景执行接口。"""
-        return self._execute_scenario_command(text, "voice")
+        """``POST /api/voice``：语音/自然语言适配器 -> 统一 command。"""
+        return self._dispatch_text_commands(text, "voice")
 
     def handle_scenario_command(self, text: str, source: str = "text") -> dict:
-        """``POST /api/scenario/execute``：文本输入适配器 -> 通用场景执行接口。"""
-        return self._execute_scenario_command(text, source)
-
-    def _execute_scenario_command(self, text: str, source: str) -> dict:
-        """发布通用场景指令；``source`` 只用于区分 voice/text 入口。"""
-        cleaned = str(text or "").strip()
-        if not cleaned:
-            raise ValueError("场景指令为空")
-        if len(cleaned) > 200:
-            raise ValueError("场景指令过长（>200）")
-        normalized_source = (
-            "voice" if str(source or "").strip().lower() == "voice" else "text"
-        )
-        request_id = f"scenario_{normalized_source}_{int(time.time() * 1000)}"
-        payload = {
-            "text": cleaned,
-            "source": normalized_source,
-            "request_id": request_id,
-        }
-        generic_subs = int(self.pub_scenario_command.get_subscription_count())
-        legacy_subs = int(self.pub_voice_command.get_subscription_count())
-        try:
-            # 新场景节点订阅通用 topic；老版本只订阅 voice topic 时自动降级。
-            if generic_subs <= 0 and legacy_subs > 0:
-                self.pub_voice_command.publish(String(data=cleaned))
-                channel = self.scenario_voice_topic
-            else:
-                self.pub_scenario_command.publish(
-                    String(data=json.dumps(payload, ensure_ascii=False))
-                )
-                channel = self.scenario_command_topic
-        except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(f"发布场景指令失败: {exc}") from exc
-        with self._voice_lock:
-            self._voice_last_text = cleaned
-            status_payload = dict(self._voice_status) if self._voice_status else None
-            status_age = (
-                time.monotonic() - self._voice_status_mono
-                if self._voice_status is not None
-                else None
-            )
-        subscribers = max(generic_subs, legacy_subs)
-        scenario_online = subscribers > 0 or (
-            status_age is not None and status_age <= 5.0
-        )
-        label = "语音指令" if normalized_source == "voice" else "场景指令"
-        message = f"{label}已发送"
-        if not scenario_online:
-            message = f"{label}已发送，但场景节点未在线（指令可能未处理）"
-        self._record_event(
-            "voice" if normalized_source == "voice" else "scenario",
-            f"{label}: {cleaned[:60]}",
-            source="api",
-            status="ok" if scenario_online else "warn",
-        )
-        return {
-            "ok": True,
-            "accepted": True,
-            "text": cleaned,
-            "source": normalized_source,
-            "request_id": request_id,
-            "interface": "scenario",
-            "channel": channel,
-            "message": message,
-            "scenario_online": scenario_online,
-            "subscribers": subscribers,
-            "scenario": status_payload,
-        }
+        """``POST /api/scenario/execute``：文本适配器 -> 统一 command。"""
+        return self._dispatch_text_commands(text, source)
 
     def voice_status(self) -> dict:
         """``GET /api/voice``：最近一次场景状态 + 指令文本。"""
@@ -993,6 +989,537 @@ class EdgeServerNode(Node):
 
     def power_status(self) -> dict:
         return self.power.status()
+
+    # ------------------------------------------------------------- command
+    def _command_handlers(
+        self,
+    ) -> Dict[str, Callable[[CommandRequest], Mapping[str, Any]]]:
+        handlers: Dict[str, Callable[[CommandRequest], Mapping[str, Any]]] = {}
+        for name in (
+            "move.forward",
+            "move.backward",
+            "move.strafe_left",
+            "move.strafe_right",
+            "move.turn_left",
+            "move.turn_right",
+            "move.diagonal",
+            "move.speed",
+            "move.velocity",
+            "move.raw",
+            "move.button",
+            "move.stick",
+            "move.stop",
+        ):
+            handlers[name] = self._command_move
+        for name in (
+            "vision.detect.start",
+            "vision.detect.stop",
+            "vision.detect.status",
+            "vision.objects",
+        ):
+            handlers[name] = self._command_vision
+        for name in ("camera.stream.status", "camera.snapshot"):
+            handlers[name] = self._command_camera
+        handlers["speech.say"] = self._command_speech
+        handlers["system.status"] = self._command_system
+        handlers["nav.status"] = self._command_nav_status
+        handlers["scenario.status"] = self._command_scenario_status
+        return handlers
+
+    # ----------------------------------------------------------- move handler
+    _MOVE_BUTTONS = {
+        "move.forward": "up",
+        "move.backward": "down",
+        "move.strafe_left": "left",
+        "move.strafe_right": "right",
+        "move.turn_left": "l1",
+        "move.turn_right": "r1",
+    }
+    _DIAGONAL_PREFIX = {
+        "forward_left": "5",
+        "forward_right": "6",
+        "backward_left": "7",
+        "backward_right": "8",
+    }
+
+    def _command_move(self, request: CommandRequest) -> Mapping[str, Any]:
+        if self._estop:
+            raise CommandError("estop", "急停中，不能执行运动命令")
+        now = time.monotonic()
+        command = request.command
+        args = request.args
+        duration = int(args.get("duration_ms") or 0)
+        source = request.source if request.source in {"web", "voice", "api"} else "api"
+
+        if command == "move.stop":
+            self._cancel_auto_stop()
+            cmd = button_command("stop", "down")
+            self.motion.apply_manual(cmd, now, source=source)
+            return self._send_and_report(cmd, request, message="已停车")
+
+        if command == "move.speed":
+            cmd = "E" if args.get("delta") == "faster" else "F"
+            self.motion.apply_manual(cmd, now, source=source)
+            return self._send_and_report(cmd, request, message="速度档位已调整")
+
+        if command == "move.raw":
+            value = str(args.get("value") or "").strip()
+            cmd = self.motion.apply_raw(
+                value, now, respect_manual=False, source=source
+            )
+            if not cmd:
+                raise CommandError("invalid_args", f"非法 raw 运动命令: {value}")
+            return self._send_and_report(cmd, request, duration_ms=duration)
+
+        if command == "move.velocity":
+            cmd = twist_to_body_command(
+                float(args.get("linear_x") or 0.0),
+                float(args.get("linear_y") or 0.0),
+                float(args.get("angular_z") or 0.0),
+                self.drive_cfg,
+                now=now,
+            )
+            if not cmd:
+                return {
+                    "message": "速度在死区内，未下发",
+                    "data": {"body_command": ""},
+                }
+            self.motion.apply_raw(cmd, now, respect_manual=False, source=source)
+            return self._send_and_report(
+                cmd,
+                request,
+                duration_ms=duration or 500,
+                message="速度指令已下发",
+            )
+
+        if command == "move.button":
+            key = str(args.get("key") or "")
+            event = str(args.get("event") or "press")
+            cmd = button_command(key, "down" if event == "press" else event)
+            if not cmd:
+                return {
+                    "message": f"按键 {key} 无对应动作",
+                    "data": {"body_command": ""},
+                }
+            self.motion.apply_manual(cmd, now, source=source)
+            delivered = self._send_command(cmd, force=True)
+            self._record_command_event(cmd, source, delivered=delivered)
+            if event == "press":
+                self._schedule_body_command(button_command(key, "up"), 0.2)
+                return {
+                    "message": f"按键 {key} 已触发",
+                    "data": {"body_command": cmd, "serial": delivered},
+                }
+            return {
+                "message": f"按键 {key} {event}",
+                "data": {"body_command": cmd, "serial": delivered},
+            }
+
+        if command == "move.stick":
+            # step=0 是合法值（停车），不能用 ``or`` 兜底吞掉。
+            step = args.get("step")
+            cmd = stick_command(
+                str(args.get("stick") or ""),
+                str(args.get("direct") or ""),
+                str(step if step is not None else ""),
+            )
+            if not cmd:
+                raise CommandError("invalid_args", "非法摇杆命令")
+            self.motion.apply_manual(cmd, now, source=source)
+            return self._send_and_report(cmd, request)
+
+        if command == "move.diagonal":
+            cmd = self._DIAGONAL_PREFIX[str(args.get("direction") or "forward_left")]
+        else:
+            key = self._MOVE_BUTTONS.get(command)
+            if key is None:
+                raise CommandError("unknown_command", f"不支持的运动命令: {command}")
+            cmd = button_command(key, "down")
+        if not cmd:
+            raise CommandError("failed", f"无法生成 STM32 命令: {command}")
+        level = int(args.get("level") or 0)
+        if level and cmd[0] != "0":
+            cmd = cmd[0] + str(level)
+        self.motion.apply_manual(cmd, now, source=source)
+        return self._send_and_report(
+            cmd, request, duration_ms=duration, message=f"已下发 {command}"
+        )
+
+    def _send_and_report(
+        self,
+        cmd: str,
+        request: CommandRequest,
+        *,
+        duration_ms: int = 0,
+        message: str = "",
+    ) -> Mapping[str, Any]:
+        if not cmd:
+            return {"message": message or "无动作", "data": {"body_command": ""}}
+        delivered = self._send_command(cmd, force=True)
+        self._record_command_event(cmd, request.source, delivered=delivered)
+        if duration_ms > 0:
+            self._schedule_auto_stop(int(duration_ms))
+        note = message or f"已下发 {cmd}"
+        if not delivered:
+            note += "（串口未连接）"
+        return {
+            "message": note,
+            "data": {
+                "body_command": cmd,
+                "serial": delivered,
+                "motion": self.motion_snapshot(),
+            },
+        }
+
+    def _schedule_body_command(self, command: str, delay_sec: float) -> None:
+        command = str(command or "")
+        if not command:
+            return
+        timer = threading.Timer(
+            max(0.0, float(delay_sec)),
+            lambda: self._send_command(command, force=True),
+        )
+        timer.daemon = True
+        timer.start()
+
+    def _schedule_auto_stop(self, duration_ms: int) -> None:
+        self._cancel_auto_stop()
+        self._move_token += 1
+        token = self._move_token
+        timer = threading.Timer(
+            max(0.01, int(duration_ms) / 1000.0),
+            self._auto_stop,
+            args=(token,),
+        )
+        timer.daemon = True
+        self._move_timer = timer
+        timer.start()
+
+    def _cancel_auto_stop(self) -> None:
+        timer = self._move_timer
+        self._move_timer = None
+        self._move_token += 1
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _auto_stop(self, token: int) -> None:
+        if token != self._move_token:
+            return
+        self._move_timer = None
+        delivered = self._send_command("0", force=True)
+        try:
+            self.motion.clear(time.monotonic())
+        except Exception:  # noqa: BLE001
+            pass
+        self._record_command_event("0", "system", delivered=delivered)
+
+    # -------------------------------------------------------- other handlers
+    def _command_vision(self, request: CommandRequest) -> Mapping[str, Any]:
+        if self.yolo is None:
+            raise CommandError("unavailable", "YOLO 识别未启用")
+        command = request.command
+        args = request.args
+        if command == "vision.detect.start":
+            params = {
+                key: args[key]
+                for key in ("conf", "iou", "fps", "max_det")
+                if key in args
+            }
+            payload = self.yolo.update(dict(params, enabled=True))
+            return {"message": "识别已开启", "data": payload}
+        if command == "vision.detect.stop":
+            payload = self.yolo.update({"enabled": False})
+            return {"message": "识别已关闭", "data": payload}
+        if command == "vision.detect.status":
+            return {"message": "识别状态", "data": self.yolo.status()}
+        payload = self.yolo.detections()
+        limit = int(args.get("limit") or 20)
+        detections = list(payload.get("detections") or [])
+        payload["detections"] = detections[:limit]
+        payload["returned"] = len(payload["detections"])
+        return {"message": f"共 {len(detections)} 个目标", "data": payload}
+
+    def _command_camera(self, request: CommandRequest) -> Mapping[str, Any]:
+        if not self.camera_enabled:
+            raise CommandError("unavailable", "相机未启用")
+        seq, frame = self.camera_snapshot()
+        if request.command == "camera.stream.status":
+            mjpeg = getattr(self, "mjpeg", None)
+            age_ms = (
+                int(max(0.0, time.monotonic() - self._jpeg_at) * 1000.0)
+                if self._jpeg_at > 0.0
+                else -1
+            )
+            return {
+                "message": "图传状态",
+                "data": {
+                    "available": self.camera_available(),
+                    "camera_topic": self.camera_topic,
+                    "stream_fps": self.stream_fps,
+                    "jpeg_quality": self.jpeg_quality,
+                    "stream_width": self._stream_width,
+                    "frame_seq": seq,
+                    "frame_bytes": len(frame or b""),
+                    "frame_age_ms": age_ms,
+                    "mjpeg": mjpeg.info() if mjpeg is not None else {},
+                },
+            }
+        if not frame:
+            raise CommandError("unavailable", "还没有收到相机帧")
+        return {
+            "message": "已抓取一帧",
+            "data": {
+                "seq": seq,
+                "mime": "image/jpeg",
+                "bytes": len(frame),
+                "image_base64": base64.b64encode(frame).decode("ascii"),
+            },
+        }
+
+    def _command_speech(self, request: CommandRequest) -> Mapping[str, Any]:
+        text = str(request.args.get("text") or "").strip()
+        if not text:
+            raise CommandError("invalid_args", "播报文本为空")
+        voice = str(request.args.get("voice") or "")
+        try:
+            payload = self.speaker.say(text, voice=voice)
+        except SpeakerError as exc:
+            raise CommandError("unavailable", str(exc)) from exc
+        except ValueError as exc:
+            raise CommandError("invalid_args", str(exc)) from exc
+        return {"message": "已加入播报队列", "data": payload}
+
+    def _command_system(self, request: CommandRequest) -> Mapping[str, Any]:
+        payload = self.status()
+        payload["nav"] = self._nav_payload()
+        return {"message": "系统状态", "data": payload}
+
+    def _command_nav_status(self, request: CommandRequest) -> Mapping[str, Any]:
+        payload = self._nav_payload()
+        if not payload.get("available"):
+            return {"message": "暂无导航状态", "data": payload}
+        return {"message": "导航状态", "data": payload}
+
+    def _nav_payload(self) -> dict:
+        status = self._nav_status
+        if not status:
+            return {"available": False}
+        age_ms = int(max(0.0, time.monotonic() - self._nav_status_at) * 1000.0)
+        return dict(status, available=True, age_ms=age_ms)
+
+    def _command_scenario_status(self, request: CommandRequest) -> Mapping[str, Any]:
+        return {"message": "场景状态", "data": self.scenario_status()}
+
+    # ------------------------------------------------------- command plumbing
+    def _command_subscribers(self) -> int:
+        return int(self.pub_unified_command.get_subscription_count()) + int(
+            self.pub_scenario_command.get_subscription_count()
+        )
+
+    def _command_online(self) -> bool:
+        if self._command_subscribers() > 0:
+            return True
+        with self._voice_lock:
+            if self._voice_status is None:
+                return False
+            age = time.monotonic() - self._voice_status_mono
+        return age <= 5.0
+
+    def _scenario_active(self) -> bool:
+        with self._voice_lock:
+            payload = dict(self._voice_status) if self._voice_status else {}
+        if bool(payload.get("active")):
+            return True
+        state = str(payload.get("state") or "")
+        return state not in {"", "idle", "succeeded", "failed", "canceled"}
+
+    def _forward_commands(self, requests: List[CommandRequest]) -> bool:
+        """把 remote 命令发给场景节点；旧场景节点只认 text 时走兼容 topic。"""
+        payload = {
+            "requests": [item.as_dict() for item in requests],
+            "ts_ms": int(time.time() * 1000),
+        }
+        try:
+            if int(self.pub_unified_command.get_subscription_count()) > 0:
+                self.pub_unified_command.publish(
+                    String(data=json.dumps(payload, ensure_ascii=False))
+                )
+                return True
+            if int(self.pub_scenario_command.get_subscription_count()) > 0 and all(
+                item.command == "scenario.text" for item in requests
+            ):
+                for item in requests:
+                    self.pub_scenario_command.publish(
+                        String(data=str(item.args.get("text") or ""))
+                    )
+                return True
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().warn(f"forward command failed: {exc}")
+        return False
+
+    def on_command_result(self, msg: String) -> None:
+        """``/edge/command_result``：场景节点回执，更新命令历史。"""
+        try:
+            payload = json.loads(str(msg.data or "{}"))
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+        router = getattr(self, "command_router", None)
+        if router is None:
+            return
+        if router.note_result(payload):
+            self._record_event(
+                "command",
+                f"命令回执 {payload.get('command', '')}: {payload.get('status', '')}",
+                source="scenario",
+                status="ok" if payload.get("ok") else "warn",
+            )
+
+    def on_nav_status(self, msg: NavStatus) -> None:
+        try:
+            goal = msg.goal.pose.position
+            payload = {
+                "state": str(msg.state),
+                "goal_id": str(msg.goal_id),
+                "backend": str(msg.backend),
+                "distance_remaining": float(msg.distance_remaining),
+                "eta_sec": float(msg.eta_sec),
+                "detail": str(msg.detail),
+                "frame_id": str(msg.goal.header.frame_id),
+                "goal": {"x": float(goal.x), "y": float(goal.y), "z": float(goal.z)},
+            }
+        except Exception:  # noqa: BLE001 - 不因单帧字段异常影响缓存
+            return
+        self._nav_status = payload
+        self._nav_status_at = time.monotonic()
+
+    # -------------------------------------------------------- command runtime
+    def command_dispatch(self, payload: Any) -> dict:
+        """``POST /api/command``：结构化命令或自然语言文本。"""
+        batch = parse_payload(
+            payload, parser=self.command_parser, default_source=SOURCE_API
+        )
+        result = self.command_router.dispatch(batch)
+        result["scenario_online"] = self._command_online()
+        result["subscribers"] = self._command_subscribers()
+        result["interface"] = "command"
+        if batch.text:
+            with self._voice_lock:
+                self._voice_last_text = batch.text
+        primary = batch.parsed or (batch.requests[0].command if batch.requests else "")
+        self._record_event(
+            "command",
+            f"命令: {primary}",
+            source="api",
+            status="ok" if result.get("accepted") else "warn",
+        )
+        return result
+
+    def command_catalog(self) -> dict:
+        yolo_ok = self.yolo is not None
+        speaker_ok = bool(getattr(self.speaker, "enabled", False))
+        camera_ok = bool(self.camera_enabled)
+        online = self._command_online()
+        overrides: Dict[str, bool] = {}
+        for name in (
+            "vision.detect.start",
+            "vision.detect.stop",
+            "vision.detect.status",
+            "vision.objects",
+        ):
+            overrides[name] = yolo_ok
+        overrides["speech.say"] = speaker_ok
+        for name in ("camera.stream.status", "camera.snapshot"):
+            overrides[name] = camera_ok
+        overrides["nav.status"] = self._nav_status is not None
+        overrides["scenario.status"] = True
+        for spec in CATALOG.values():
+            if spec.target == "remote":
+                overrides[spec.command] = bool(spec.available and online)
+        payload = catalog_payload(overrides)
+        payload["scenario_online"] = online
+        payload["subscribers"] = self._command_subscribers()
+        return payload
+
+    def command_result(self, request_id: str) -> dict:
+        item = self.command_router.get(request_id)
+        return {
+            "ok": True,
+            "result": item,
+            "scenario_online": self._command_online(),
+        }
+
+    def command_recent(self, limit: int = 20) -> dict:
+        items = self.command_router.recent(limit)
+        return {
+            "ok": True,
+            "count": len(items),
+            "results": items,
+            "scenario_online": self._command_online(),
+        }
+
+    def _dispatch_text_commands(self, text: str, source: str) -> dict:
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            raise ValueError("场景指令为空")
+        if len(cleaned) > 200:
+            raise ValueError("场景指令过长（>200）")
+        normalized_source = (
+            "voice" if str(source or "").strip().lower() == "voice" else "text"
+        )
+        batch = self.command_parser.parse_text(
+            cleaned,
+            source=normalized_source,
+            has_active_scenario=self._scenario_active(),
+        )
+        result = self.command_router.dispatch(batch)
+        online = self._command_online()
+        with self._voice_lock:
+            self._voice_last_text = cleaned
+            status_payload = dict(self._voice_status) if self._voice_status else None
+        label = "语音指令" if normalized_source == "voice" else "场景指令"
+        accepted = bool(result.get("accepted"))
+        if not accepted:
+            message = (
+                f"{label}未执行：场景节点未在线"
+                if any(
+                    item.get("status") == "unavailable"
+                    for item in result.get("results") or []
+                )
+                else f"{label}未执行"
+            )
+        elif any(
+            item.get("status") == "forwarded"
+            for item in result.get("results") or []
+        ):
+            message = f"{label}已转交场景节点"
+        else:
+            message = f"{label}已执行"
+        self._record_event(
+            "voice" if normalized_source == "voice" else "scenario",
+            f"{label}: {cleaned[:60]}",
+            source="api",
+            status="ok" if accepted else "warn",
+        )
+        return {
+            "ok": True,
+            "accepted": accepted,
+            "text": cleaned,
+            "source": normalized_source,
+            "request_id": batch.request_id,
+            "interface": "voice" if normalized_source == "voice" else "scenario",
+            "message": message,
+            "scenario_online": online,
+            "subscribers": self._command_subscribers(),
+            "scenario": status_payload,
+            "parsed": result.get("parsed", ""),
+            "commands": result.get("commands", []),
+            "results": result.get("results", []),
+        }
 
     # ---------------------------------------------------------------- yolo
     def yolo_status(self) -> dict:
@@ -2015,20 +2542,41 @@ class EdgeServerNode(Node):
         }
 
     def handle_command(self, message: str) -> str:
-        now = time.monotonic()
+        """旧 ``/cmd`` 协议（button:/stick:/raw:）-> 统一 command。
+
+        保留原返回契约：返回要下发的 STM32 命令（空字符串=忽略），HTTP 层
+        仍回 ``ok``；真正的下发/记录/自动停车由 :meth:`_command_move` 完成。
+        """
         with self._state_lock:
-            estop = self._estop
-        if estop:
+            if self._estop:
+                return ""
+        request = legacy_request(message)
+        if request is None:
             return ""
-        command = dispatch_control_message(message, self.motion, now)
-        if command:
-            delivered = self._send_command(command, force=True)
-            source = "api" if message.startswith("raw:") else "web"
-            self._record_command_event(command, source, delivered=delivered)
-        return command
+        batch = CommandBatch(
+            requests=[request],
+            request_id=request.request_id,
+            source=request.source,
+            text=str(message or ""),
+            parsed=request.command,
+        )
+        try:
+            result = self.command_router.dispatch(batch)
+        except Exception as exc:  # noqa: BLE001 - 旧接口失败保持静默
+            self.get_logger().warn(f"legacy command failed: {exc}")
+            return ""
+        results = result.get("results") or []
+        data = results[0].get("data") if results else {}
+        if not isinstance(data, Mapping):
+            return ""
+        return str(data.get("body_command") or "")
 
     # ------------------------------------------------------------- lifecycle
     def destroy_node(self) -> None:
+        try:
+            self._cancel_auto_stop()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self._send_command("0", force=True)
         except Exception:  # noqa: BLE001
