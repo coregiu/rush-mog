@@ -1,6 +1,6 @@
 """Edge Server HTTP/API 与 MJPEG 服务（stdlib，不直接依赖 ROS）。
 
-迁移自 ESP32 `edge_server/src/web.cpp`，保留原网页/API 契约：
+迁移自早期网页/API 实现，保留原接口契约：
 
 - 静态页面、``/cmd``、``/cmd-button``、``/cmd-stick``、``/stop``、``/status``；
 - ``/api/body``、``/api/modules``、``/api/modules/report``、

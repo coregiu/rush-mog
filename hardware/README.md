@@ -221,8 +221,8 @@ ros2 launch edge_server robot_bringup.launch.py start_imu:=true
 - 通过 UART3 与 STM32 通信；
 - 跑 Edge 网页/API/MJPEG、EKF、slam_toolbox、Nav2、目标搜索和健康监控。
 
-> 计算平台说明：ESP32 与树莓派模块已合并；Wi-Fi/网页/底盘串口与
-> ROS2/slam_toolbox/Nav2 全部由树莓派 Edge Server 承担，旧 ESP32 固件已移除。
+> 计算平台说明：Wi-Fi/网页/底盘串口与
+> ROS2/slam_toolbox/Nav2 全部由树莓派 Edge Server 承担。
 
 ### 3.2 STM32 控制板
 

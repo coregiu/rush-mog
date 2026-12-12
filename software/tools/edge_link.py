@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """RUSH-MOG 外部模块上报 agent（CENTER 等）。
 
-ESP32 与树莓派合并后，ROS 2 与 Edge Server 同机运行，ROS 健康由
+ROS 2 与 Edge Server 同机运行，ROS 健康由
 ``edge_server_node`` 直接读取，不再需要本 agent 上报。本脚本保留给
 CENTER SERVER 等外部模块：
 
@@ -10,7 +10,7 @@ CENTER SERVER 等外部模块：
 3. 通过 ``POST /api/modules/report`` 向 Pi Edge Server 上报模块、状态和精简参数。
 
 服务端只向 Edge Server 上报，不暴露额外端口；dashboard 通过 Edge Server 读取。
-配置文件示例见 ``center_link.yaml.example``；``ros_link.yaml.example`` 仅作历史参考。
+配置文件示例见 ``center_link.yaml.example``。
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 """edge_server_node：树莓派上的 Edge Server（网页 + 底盘串口 + ROS 桥）。
 
-合并原 ESP32 Edge Server 与树莓派 ROS 模块后，本节点同时承担：
+本节点合并了网页/手柄服务与底盘串口桥，承担：
 
 - HTTP 80：手柄页、数字孪生 dashboard、``/cmd``、``/status``、``/api/*``；
 - HTTP 8080：ROS 相机 ``/camera/image_raw`` 的 MJPEG 图传；
@@ -8,7 +8,7 @@
 - ROS：``/cmd_vel`` -> STM32，STM32 遥测 -> ``/odom``、``/joint_states``、
   ``/base/status``。
 
-和原 ESP32 固件保持一致：
+行为约定：
 - 网页按钮/摇杆按下时下发一次，松开/停止时再下发一次；默认不周期性重发
   （``edge.motion.resend_manual=true`` 可恢复旧行为）；
 - ROS/API ``raw:`` 命令保留 PWM 第二字节，按 ``keepalive_ms`` 刷新并带 1s 租约；

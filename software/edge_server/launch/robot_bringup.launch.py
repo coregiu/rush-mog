@@ -2,7 +2,6 @@
 
 默认由 `edge_server_node` 直连 STM32 USART3（115200 ASCII 协议），同时提供
 80 端口网页/API 和 8080 MJPEG；`/cmd_vel` 与网页手动控制共用同一个串口出口。
-旧版 ESP32 HTTP 桥仅在 `base_transport:=esp32_http` 时启用。
 
 启动前请确认：
 - 树莓派/Orin 已装 ROS2 Humble；
@@ -94,7 +93,7 @@ def generate_launch_description():
                 default_value="edge_serial",
                 description=(
                     "edge_serial = Pi Edge Server direct STM32 UART; "
-                    "serial_binary = legacy binary; esp32_http = legacy ESP32 bridge"
+                    "serial_binary = legacy binary"
                 ),
             ),
             lidar,

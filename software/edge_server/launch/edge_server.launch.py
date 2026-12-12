@@ -125,18 +125,6 @@ def generate_launch_description():
         ),
         Node(
             package="edge_server",
-            executable="esp32_bridge_node",
-            output="screen",
-            parameters=params,
-            condition=IfCondition(
-                PythonExpression([
-                    "'", start_base, "' == 'true' and '",
-                    base_transport, "' in ('esp32', 'esp32_http')"
-                ])
-            ),
-        ),
-        Node(
-            package="edge_server",
             executable="imu_node",
             output="screen",
             parameters=params,
@@ -199,7 +187,7 @@ def generate_launch_description():
                 default_value="edge_serial",
                 description=(
                     "edge_serial = Pi Edge Server direct STM32 UART (default); "
-                    "serial_binary = legacy binary protocol; esp32 = legacy ESP32 HTTP"
+                    "serial_binary = legacy binary protocol"
                 ),
             ),
             DeclareLaunchArgument(

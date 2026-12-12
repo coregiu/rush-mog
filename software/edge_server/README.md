@@ -29,7 +29,7 @@
   调用 `/v1/infer`，无 Center/超时/报错时回退规则桩（`vla_engine.backend` 可配
   `auto`/`remote`/`stub`）；
 - **Pi Edge Server**：80 端口网页/API、8080 MJPEG、树莓派直连 STM32 USART3（115200 ASCII）、
-  网页手动控制与 ROS `/cmd_vel` 共用串口出口；旧 ESP32 HTTP 桥仅保留历史兼容；
+  网页手动控制与 ROS `/cmd_vel` 共用串口出口；
 - **蓝牙音箱/麦克风（NewMine / HONOR AM510 可选）**：默认 `newmine`，可切 `am510`
   （BlueZ + PipeWire A2DP），TTS（espeak-ng 中文）与本地音频排队播放；
   录音时切 HFP、停止后恢复 A2DP，
@@ -234,8 +234,6 @@ sudo setcap cap_net_bind_service=+ep /usr/bin/python3
 ```bash
 # 旧二进制串口桥（需把 robot.yaml 的 base.baud 改回 921600）
 ros2 launch edge_server robot_bringup.launch.py base_transport:=serial_binary
-# 旧 ESP32 HTTP 桥（需有 ESP32 固件/网络）
-ros2 launch edge_server robot_bringup.launch.py base_transport:=esp32_http
 ```
 
 ### 3.3 外部 SLAM/Nav2 栈（可选）

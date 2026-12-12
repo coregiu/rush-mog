@@ -46,7 +46,6 @@ setup(
             "voice_scenario_node = ros_nodes.scenario_node:main",
             # v2：底盘/IMU 适配（实车启用）
             "base_bridge_node = ros_nodes.base_bridge_node:main",
-            "esp32_bridge_node = ros_nodes.esp32_bridge_node:main",
             "edge_server_node = ros_nodes.edge_server_node:main",
             "lidar_node = ros_nodes.lidar_node:main",
             "imu_node = ros_nodes.imu_node:main",
