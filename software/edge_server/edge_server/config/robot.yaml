@@ -20,7 +20,6 @@ edge_server:
   # 树莓派 Edge Server 直连 STM32 USART3（115200 8N1，ASCII 命令 + $B 遥测）：
   #   STM32 编码器 -> USART3 -> edge_server_node -> /odom、/base/status
   #   /cmd_vel -> edge_server_node -> UART -> STM32
-  # 旧版 ESP32 HTTP 桥（esp32_bridge_node）仅作为历史兼容保留，不再默认启动。
   # ---------------------------------------------------------------- 2D 激光雷达
   # D6/LD19（LD06 兼容）47 字节协议；UART4 GPIO8/9，5V 独立供电
   lidar:
@@ -78,7 +77,7 @@ edge_server:
       fallback_to_rules: true
   base:
     enabled: true
-    transport: "edge_serial"         # edge_serial | serial_binary | esp32_http(legacy)
+    transport: "edge_serial"         # edge_serial | serial_binary(legacy)
     port: "/dev/ttyUSB0"             # GPIO4/5(UART3) 时为 /dev/ttyAMA1，需 dtoverlay=uart3；USB 串口可 udev 固定为 /dev/rush_base
     baud: 115200                     # 与 body_control 的 BODY_UART_BAUD_RATE 保持一致
     odom_rate_hz: 20.0

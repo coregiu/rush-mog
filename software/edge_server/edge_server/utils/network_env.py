@@ -260,10 +260,6 @@ def apply_network_env(cfg: Dict[str, Any]) -> Dict[str, Any]:
     if "CENTER_SERVER_PORT" in os.environ:
         _set(cfg, ("vla_engine", "remote", "port"), center_port())
 
-    # ---- legacy ESP32 HTTP 桥 ----
-    if env_str("ESP32_HOST"):
-        _set(cfg, ("base", "esp32", "host"), env_str("ESP32_HOST"))
-
     # ---- 供节点/状态接口展示的拓扑快照 ----
     web = (cfg.get("edge") or {}).get("web") or {}
     health_http = (cfg.get("health") or {}).get("http") or {}

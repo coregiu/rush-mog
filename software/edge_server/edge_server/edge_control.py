@@ -1,7 +1,7 @@
 """Edge Server 控制面纯逻辑（不依赖 ROS/串口/HTTP）。
 
-原 ESP32 `edge_server` 的按钮/摇杆映射、运动保活、STM32 ASCII 遥测解析
-迁移到树莓派后，集中放在本模块，便于单元测试和 HTTP/ROS 两层复用。
+按钮/摇杆映射、运动保活、STM32 ASCII 遥测解析集中放在本模块，
+便于单元测试和 HTTP/ROS 两层复用。
 
 约定：
 - STM32 USART3 115200 8N1，ASCII 命令以 ``\\n`` 结尾；

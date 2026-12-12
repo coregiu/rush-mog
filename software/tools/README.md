@@ -11,8 +11,8 @@
 > [`rush-mog.env.example`](rush-mog.env.example)。本目录脚本从该文件读取
 > `EDGE_SERVER_IP` 等变量，不再写死 IP。
 
-ESP32 与树莓派合并后，**ROS 2 与 Edge Server 同机运行**，ROS 健康由
-`edge_server_node` 直接读取，不再需要 `ros_link` 上报。本目录保留
+ROS 2 与 Edge Server 同机运行，ROS 健康由
+`edge_server_node` 直接读取，不再需要单独上报。本目录保留
 `edge_link.py` 给 **CENTER SERVER（PC/GPU 主机）** 等外部模块使用：
 
 1. 系统启动后自动连接 **RUSH-MOG** Wi-Fi（Linux + NetworkManager `nmcli`，可关闭）；
@@ -84,9 +84,6 @@ sudo cp /opt/rush-mog/software/tools/systemd/rush-mog-center-link.service /etc/s
 sudo systemctl daemon-reload
 sudo systemctl enable --now rush-mog-center-link.service
 ```
-
-> `rush-mog-ros-link.service` 与 `ros_link.yaml.example` 是旧 ESP32 架构的兼容文件，
-> 新部署不要再启用。
 
 ## 3. 验证
 

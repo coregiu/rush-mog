@@ -752,7 +752,7 @@ Pi 可用 hostapd/dnsmasq 提供 `RUSH-MOG` AP（`${EDGE_SERVER_IP}`），也可
 
 ### 2.10 Edge Server 与 ROS 的边界
 
-ESP32 与树莓派两个模块已合并为**一台树莓派 Edge Server**：
+网页/手柄、底盘串口与 ROS 节点已合并到**一台树莓派 Edge Server**：
 
 - `edge_server_node` 在 Pi 上提供 80 端口网页/API、8080 MJPEG；
 - 直接通过 Pi UART 连接 STM32 USART3（115200 8N1），发送 ASCII 方向+PWM 命令，
@@ -761,8 +761,8 @@ ESP32 与树莓派两个模块已合并为**一台树莓派 Edge Server**：
   松开/停止后 ROS 导航恢复；ROS raw 命令保留第二字节并带 1s 租约；
 - ROS 侧仍由 `edge_server` 的 VLA/SLAM/导航/搜索/场景节点组成，与 Edge Server 同机运行；
   `health_monitor_node` 的 HTTP `:8090` 由 Edge Server 同机代理；
-- 旧的 `esp32_bridge_node`（Wi-Fi HTTP 桥）和 `base_bridge_node`（二进制串口）
-  仅作为历史兼容保留，`robot.yaml` 默认 `base.transport=edge_serial`。
+- 旧的 `base_bridge_node`（二进制串口）仅作为历史兼容保留，
+  `robot.yaml` 默认 `base.transport=edge_serial`。
 
 ### 2.11 交互/接入层（L4）
 
@@ -905,7 +905,6 @@ software/
 | 13 | `edge_server_node` | Pi Edge Server：80 网页/API、8080 MJPEG、STM32 ASCII 串口、运动仲裁、悬崖遥测 | ↔ `/cmd_vel`、`/odom`、`/joint_states`、`/base/status`、`/body/cliff_status`、`/center/safety_state`、`/api/voice` |
 | 13a | `lidar_node` | LD19/D6 UART 驱动，47 字节帧解析/分箱 | → `/scan`、`/lidar/status`、`base_link→laser_link` TF |
 | 13b | `base_bridge_node` | 旧版二进制串口桥（legacy） | ↔ `/odom`、`/imu/data`、`/battery_state` |
-| 13c | `esp32_bridge_node` | 旧 ESP32 Wi-Fi HTTP 桥（legacy） | ↔ 旧 ESP32 协议 |
 | 14 | `imu_node` | Pi I2C 直连 ICM-45686 | → `/imu/data` |
 | 15 | `health_monitor_node` | 节点/设备健康、HTTP 网关 | → `/center/health`、`/center/healthcheck`、`:8090` |
 | 16 | `sim_sensors_node`（仅仿真） | 2D 世界射线/相机/IMU/真值目标、静态 TF | → `/scan`、`/camera/*`、`/imu/data`、`/center/target_detections` |

@@ -34,8 +34,8 @@ RUSH-MOG 的软件分为五层，实时控制、机载自主、中心推理和�
   翻译成 ROS 调用；能力缺失显式降级，不伪造成功。分层与能力契约见
   [`edge_server/docs/DESIGN.md`](edge_server/docs/DESIGN.md) §2。
 
-> 计算平台说明：ESP32 与树莓派模块已合并；Wi-Fi/网页/底盘串口与
-> ROS 2 / slam_toolbox / Nav2 全部由机载树莓派 Edge Server 承担，旧 ESP32 固件已移除。
+> 计算平台说明：Wi-Fi/网页/底盘串口与 ROS 2 / slam_toolbox / Nav2
+> 全部由机载树莓派 Edge Server 承担。
 > SLAM/导航/目标搜索必须在树莓派 4B/5 或 Jetson Orin Nano 上运行。
 
 ---
