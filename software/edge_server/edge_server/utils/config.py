@@ -1,6 +1,6 @@
 """配置加载：支持 ``extends`` 继承，避免仿真/部署复制整份 YAML。
 
-运行前先加载系统级网络 env 文件（``/etc/rush-mog/rush-mog.env`` 等），
+运行前先加载系统级网络 env 文件（``/etc/rush-mog-center/rush-mog.env`` 等），
 再用 ``apply_network_env`` 把 ``EDGE_SERVER_IP`` / ``CENTER_SERVER_IP`` 等
 拓扑变量写入配置。现场 IP 不再出现在 YAML 里。
 """
@@ -68,7 +68,7 @@ def load_config(node) -> Dict[str, Any]:
         if not network.get("edge_ip"):
             node.get_logger().warn(
                 "EDGE_SERVER_IP 未配置：将回退主机名解析；"
-                "请在 /etc/rush-mog/rush-mog.env 中预先分配（模板 software/tools/rush-mog.env.example）"
+                "请在 /etc/rush-mog-center/rush-mog.env 中预先分配（模板 software/tools/rush-mog.env.example）"
             )
         remote = (cfg.get("vla_engine") or {}).get("remote") or {}
         if remote.get("enabled", True) and not (

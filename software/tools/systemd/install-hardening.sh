@@ -47,8 +47,8 @@ if [ "$ROLLBACK" -eq 1 ]; then
     exit 0
 fi
 
-# 安装前先确认拓扑环境变量已配置：IP 只在 /etc/rush-mog/rush-mog.env 里分配。
-ENV_FILE=/etc/rush-mog/rush-mog.env
+# 安装前先确认拓扑环境变量已配置：IP 只在 /etc/rush-mog-center/rush-mog.env 里分配。
+ENV_FILE=/etc/rush-mog-center/rush-mog.env
 if [ ! -f "$ENV_FILE" ]; then
     cat >&2 <<EOF
 == 缺少环境变量文件: $ENV_FILE ==

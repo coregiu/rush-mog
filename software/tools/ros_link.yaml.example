@@ -2,7 +2,7 @@
 # 保留仅用于回退到旧 ESP32 架构；新部署请只使用 center_link.yaml.example。
 # 旧行为：ROS 侧 edge_link 上报 /ros/health 到 ESP32。
 #
-# 地址同样来自 /etc/rush-mog/rush-mog.env：
+# 地址同样来自 /etc/rush-mog-center/rush-mog.env：
 #   EDGE_SERVER_IP / EDGE_SERVER_HTTP_PORT   -> edge_url
 #   EDGE_SERVER_HEALTH_PORT                  -> 本机 ROS 健康网关端口
 

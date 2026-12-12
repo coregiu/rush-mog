@@ -35,7 +35,7 @@ services:
     environment:
       CENTER_SERVER_CONFIG: /app/config.yaml
       # 现场拓扑：容器内不能用 127.0.0.1 指向 Pi。
-      # IP 由 deploy/.env 或 --env-file /etc/rush-mog/rush-mog.env 提供，
+      # IP 由 deploy/.env 或 --env-file /etc/rush-mog-center/rush-mog.env 提供，
       # center_server 会拼成 http://$EDGE_SERVER_IP:$EDGE_SERVER_HTTP_PORT。
       EDGE_SERVER_IP: ${EDGE_SERVER_IP:?请在 deploy/.env 或 --env-file 中设置 EDGE_SERVER_IP}
       EDGE_SERVER_HTTP_PORT: ${EDGE_SERVER_HTTP_PORT:-80}

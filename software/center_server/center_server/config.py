@@ -6,8 +6,8 @@
 3. 内置默认值。
 
 网络地址不写在 YAML 里：部署前把 Edge/Center 的固定 IP 写入系统级 env 文件
-（Linux ``/etc/rush-mog/rush-mog.env``，Windows
-``C:\\ProgramData\\rush-mog\\rush-mog.env``），启动时由
+（Linux ``/etc/rush-mog-center/rush-mog.env``，Windows
+``C:\\ProgramData\\rush-mog-center\\rush-mog.env``），启动时由
 ``center_server.network_env`` 自动加载并按下面的优先级应用：
 
 - ``handshake.edge_url``：``CENTER_SERVER_EDGE_URL`` > ``EDGE_SERVER_URL`` >

@@ -12,7 +12,7 @@ After=edge_server.service
 
 [Service]
 Type=oneshot
-EnvironmentFile=-/etc/rush-mog/rush-mog.env
+EnvironmentFile=-/etc/rush-mog-center/rush-mog.env
 ExecStart=/opt/edge_server/tools/edge_server_watchdog.sh
 Nice=10
 TimeoutStartSec=30

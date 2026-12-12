@@ -25,7 +25,7 @@ from .config import ConfigError, default_config_path, load_config, validate_conf
 from .errors import ApiError
 from .handshake import HandshakeAnnouncer
 from .http_api import HttpApi
-from .network_env import load_env_file
+from .network_env import center_ip, default_env_path, edge_ip, load_env_file
 from .service import InferenceService
 
 LOGGER = logging.getLogger("center_server.server")
@@ -389,6 +389,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     _configure_logging(cfg["logging"]["level"])
+    env_file = default_env_path()
+    LOGGER.info(
+        "network env: file=%s (exists=%s), EDGE_SERVER_IP=%s, CENTER_SERVER_IP=%s",
+        env_file,
+        env_file.is_file(),
+        edge_ip() or "<unset>",
+        center_ip() or "<unset>",
+    )
     LOGGER.info(
         "%s %s starting (backend=%s, config=%s)",
         SERVICE_NAME,

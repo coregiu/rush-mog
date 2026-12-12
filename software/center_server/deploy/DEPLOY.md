@@ -3,8 +3,8 @@
 > 适用版本：0.2.0+（SmolVLA HTTP 推理 + Edge 启动握手）
 >
 > **网络拓扑**：`EDGE_SERVER_IP` / `CENTER_SERVER_IP` 及端口在**安装前**写入系统级
-> env 文件（Linux `/etc/rush-mog/rush-mog.env`，Windows
-> `C:\ProgramData\rush-mog\rush-mog.env`；模板
+> env 文件（Linux `/etc/rush-mog-center/rush-mog.env`，Windows
+> `C:\ProgramData\rush-mog-center\rush-mog.env`；模板
 > [`../../tools/rush-mog.env.example`](../../tools/rush-mog.env.example)）。
 > 本文中的现场 IP 均以 env 文件为准；`${EDGE_SERVER_IP}` / `${CENTER_SERVER_IP}`
 > 是占位符，部署前替换为实际分配值即可。
@@ -25,9 +25,78 @@
 
 ---
 
+## 快速开始（TL;DR）
+
+> 新机首次安装，或改过 IP/环境变量后 `dashboard.html` 看不到 CENTER，按本节做。
+> 命令均在**管理员 PowerShell**、仓库根目录执行。
+
+### A. 配拓扑并安装（首次一条命令）
+
+```powershell
+cd F:\CODE\rush-mog\software\center_server
+
+# 首次安装：生成 env 文件 + 装基础依赖 + 防火墙 + 注册开机任务 + 立即启动
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install_windows.ps1 `
+  -EdgeIp 192.168.3.26 -CenterIp 192.168.3.25
+```
+
+`-EdgeIp` 是树莓派 Edge 的固定 IP，`-CenterIp` 是本机（GPU/PC）固定 IP。
+脚本会生成 `C:\ProgramData\rush-mog-center\rush-mog.env`，内容等价于：
+
+```ini
+EDGE_SERVER_IP=192.168.3.26
+EDGE_SERVER_HTTP_PORT=80
+CENTER_SERVER_IP=192.168.3.25
+CENTER_SERVER_PORT=8000
+RUSH_MOG_SUBNET=192.168.3.0/24
+```
+
+> 只有 `EDGE_SERVER_IP` / `CENTER_SERVER_IP` 必填；`EDGE_SERVER_HTTP_PORT`
+> 默认 80，`CENTER_SERVER_PORT` 默认 8000，`RUSH_MOG_SUBNET` 默认由 Edge IP 推导。
+> 以后改 IP 直接编辑该文件，再重启任务：
+> `Stop-ScheduledTask rush-mog-center; Start-ScheduledTask rush-mog-center`
+
+### B. 装真实推理栈 + 模型（已有可跳过）
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install_vla.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\download_model.ps1
+```
+
+### C. 验收（3 条）
+
+```powershell
+Get-ScheduledTask -TaskName rush-mog-center | Select-Object State
+Invoke-RestMethod http://127.0.0.1:8000/v1/handshake |
+    Select-Object -ExpandProperty handshake | Select-Object connected, target
+Invoke-RestMethod http://192.168.3.26/api/center | Select-Object ip, port, infer_url
+```
+
+期望：`Running`；`connected=True`，`target=http://192.168.3.26:80/api/center/handshake`；
+Edge 返回 `ip=192.168.3.25`。然后刷新 `http://192.168.3.26/dashboard.html`。
+
+### D. 看不到 CENTER 的最短排查
+
+| 检查 | 命令/位置 | 结论 |
+|---|---|---|
+| 任务是否在跑 | `Get-ScheduledTask -TaskName rush-mog-center` | `Ready`=没启动；`Running` 才正常 |
+| 8000 是否监听 | `Get-NetTCPConnection -State Listen -LocalPort 8000` | 无输出=Python 没起来 |
+| 包装日志 | `C:\ProgramData\rush-mog-center\center_server.log` | `ERROR 启动失败: ...` 多为 env 缺失/未填 |
+| 应用日志 | `C:\ProgramData\rush-mog-center\stderr.log` | 看 `network env:`、`Edge 握手已启动/失败` |
+| Edge 注册表 | `http://<edge-ip>/api/center` | 404 `center_not_reported`=尚未握手成功 |
+
+最常见两种原因：
+
+1. **env 文件不存在或为空**：`start_center.ps1` 直接退出，8000 不监听。重跑 A 步生成。
+2. **计划任务被“空闲停止”**：旧任务 `StopOnIdleEnd=true`，空闲 10 分钟就被结束。
+   重新运行新版 `install_windows.ps1`（已装依赖可加 `-SkipVenv`）会改成
+   `-DontStopOnIdleEnd`，不会再被空闲结束。
+
+---
+
 ## 0. 先看结论：这台机器到底用的哪种方式
 
-截至 **2026-11-29**，本现场的实际状态：
+截至 **2026-12-12**，本现场的实际状态：
 
 | 项目 | 实际状态 |
 |---|---|
@@ -92,22 +161,62 @@
 
 **拓扑配置（安装前必须完成）**
 
+Linux：
+
 ```bash
-# Linux
-sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog/rush-mog.env
-sudoedit /etc/rush-mog/rush-mog.env
+sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog-center/rush-mog.env
+sudoedit /etc/rush-mog-center/rush-mog.env
 ```
+
+Windows：优先用安装脚本自动生成（见快速开始 A），
+或手工复制模板：
 
 ```powershell
-# Windows
-New-Item -ItemType Directory -Force "C:\ProgramData\rush-mog" | Out-Null
-Copy-Item software\tools\rush-mog.env.example "C:\ProgramData\rush-mog\rush-mog.env"
-notepad "C:\ProgramData\rush-mog\rush-mog.env"
+New-Item -ItemType Directory -Force "C:\ProgramData\rush-mog-center" | Out-Null
+Copy-Item software\tools\rush-mog.env.example "C:\ProgramData\rush-mog-center\rush-mog.env"
+notepad "C:\ProgramData\rush-mog-center\rush-mog.env"
 ```
 
-至少填写 `EDGE_SERVER_IP`（提前分配给树莓派）和 `CENTER_SERVER_IP`；
+最小可用内容（把示例 IP 换成现场分配值）：
+
+```ini
+EDGE_SERVER_IP=192.168.3.26
+EDGE_SERVER_HTTP_PORT=80
+CENTER_SERVER_IP=192.168.3.25
+CENTER_SERVER_PORT=8000
+```
+
+| 变量 | 必填 | 默认 | 作用 |
+|---|---|---|---|
+| `EDGE_SERVER_IP` | **是** | — | 树莓派 Edge 固定 IP；握手目标主机 |
+| `EDGE_SERVER_HTTP_PORT` | 否 | `80` | Edge 网页/API 端口（握手用） |
+| `CENTER_SERVER_IP` | **是** | — | 本机固定 IP；上报给 Edge，dashboard 用它连 Center |
+| `CENTER_SERVER_PORT` | 否 | `8000` | Center 监听端口，也是上报端口 |
+| `RUSH_MOG_SUBNET` | 否 | 由 Edge IP 推导 `/24` | Windows 防火墙放行网段 |
+| `RUSH_MOG_ENV_FILE` | 否 | 平台默认路径 | 自定义 env 文件路径（进程级） |
+| `EDGE_SERVER_URL` | 否 | — | 完整 Edge 基地址，覆盖 `IP:端口` 拼装 |
+| `CENTER_SERVER_EDGE_URL` | 否 | — | 只覆盖握手目标，优先级最高 |
+| `CENTER_SERVER_PUBLIC_HOST` | 否 | `CENTER_SERVER_IP` | 兼容旧变量，覆盖上报给 Edge 的 IP |
+
+对上述变量，优先级为：**进程环境变量 > env 文件 > `config.yaml` > 内置默认值**。
 `center_server` 启动时用 `EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT` 拼握手目标，
-用 `CENTER_SERVER_IP` 作为上报给 Edge 的本机地址，不需要改 `config.yaml`。
+用 `CENTER_SERVER_IP` 作为上报给 Edge 的本机地址，**不需要改 `config.yaml`**
+（`handshake.edge_url` / `public_host` 保持空串即可）。
+
+> 升级提示：旧版本把共享 env 放在 `C:\ProgramData\rush-mog\rush-mog.env`（Windows）
+> 或 `/etc/rush-mog/rush-mog.env`（Linux）；现在统一到
+> `C:\ProgramData\rush-mog-center\rush-mog.env` 或 `/etc/rush-mog-center/rush-mog.env`。
+> 把旧文件移动过去（或重新生成）后，旧的 `rush-mog` 目录即可删除。
+> 其余的 `center.env`、`edge-link.env`、`center-link.yaml` 等仍放在 `/etc/rush-mog/`，
+> 只有共享的 `rush-mog.env` 改了目录。
+>
+> env 文件只在进程启动时读取。改完 IP 必须重启计划任务/容器才生效，并用
+> `C:\ProgramData\rush-mog-center\stderr.log` 里的 `network env:` 一行确认读到的值。
+>
+> 本机推理参数也可写进同一个 env 文件：`CENTER_SERVER_MODEL_PATH`、
+> `CENTER_SERVER_DEVICE`、`CENTER_SERVER_DTYPE`、`HF_HOME`、`HF_HUB_OFFLINE`。
+> `start_center.ps1` 只在变量未设置时填默认值（`cuda` / `float16` / 仓库 `models/smolvla_base`），
+> 不会覆盖 env 文件里的值。
 
 ### 1.2 代码、配置与模型
 
@@ -125,7 +234,7 @@ Windows 与 Linux 的路径对应关系：
 |---|---|---|
 | 仓库 | `F:\CODE\rush-mog` | `/mnt/f/CODE/rush-mog` 或 `/opt/rush-mog-center` |
 | 配置 | `...\software\center_server\config.yaml` | `.../software/center_server/config.yaml` |
-| 拓扑 env | `C:\ProgramData\rush-mog\rush-mog.env` | `/etc/rush-mog/rush-mog.env` |
+| 拓扑 env | `C:\ProgramData\rush-mog-center\rush-mog.env` | `/etc/rush-mog-center/rush-mog.env` |
 | 模型 | `F:\CODE\rush-mog\models\smolvla_base` | `.../models/smolvla_base` |
 | 运行日志 | `C:\ProgramData\rush-mog-center\` | `journalctl` / `docker logs` |
 
@@ -146,8 +255,8 @@ cd software/center_server
 ```yaml
 handshake:
   enabled: true
-  edge_url: "http://${EDGE_SERVER_IP}"   # Edge 地址；容器/跨机不能用 127.0.0.1
-  public_host: "${CENTER_SERVER_IP}"       # 本机对外 IP，便于排障
+  edge_url: ""       # 留空：由 EDGE_SERVER_IP + EDGE_SERVER_HTTP_PORT 拼装
+  public_host: ""    # 留空：使用 CENTER_SERVER_IP
 
 model:
   path: "F:/CODE/rush-mog/models/smolvla_base"  # Windows 示例
@@ -157,6 +266,9 @@ model:
   preload: false
   warmup_on_start: true             # 启动后后台预热；约 1–3 分钟 ready
 ```
+
+> 现场 IP 只在 env 文件里改，不要把 IP 写回 `config.yaml`。YAML 里显式写了
+> `edge_url` / `public_host` 时，仅在没有对应环境变量时才会生效。
 
 > `lerobot/smolvla_base` 是通用 checkpoint，动作空间取决于训练机器人。
 > 控制本车必须使用本车数据微调的权重，并把 `action.mode` / `max_*` 调到匹配；
@@ -172,7 +284,8 @@ model:
 
 ### 1.4 交付前必备检查
 
-- [ ] `config.yaml` 的 `handshake.edge_url` 指向现场 Edge；
+- [ ] env 文件存在，`EDGE_SERVER_IP` / `CENTER_SERVER_IP` 已填；
+- [ ] `config.yaml` 的 `handshake.edge_url` / `public_host` 为空（让 env 生效）；
 - [ ] 模型目录存在且包含 `model.safetensors`；
 - [ ] GPU 机器已装 NVIDIA 驱动，`nvidia-smi` 可见显卡；
 - [ ] 8000 端口没有被其他进程占用；
@@ -223,9 +336,11 @@ Test-Path F:\CODE\rush-mog\models\smolvla_base\model.safetensors
 ```powershell
 cd F:\CODE\rush-mog\software\center_server
 
-# 1) venv + 基础依赖 + 防火墙 + 开机任务
+# 1) 生成 env + venv + 基础依赖 + 防火墙 + 开机任务
 #    -NoStart：先不启动，等依赖和模型就绪后再启动
-powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install_windows.ps1 -NoStart
+#    env 文件已存在时可省略 -EdgeIp/-CenterIp，脚本直接读该文件
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install_windows.ps1 `
+  -EdgeIp 192.168.3.26 -CenterIp 192.168.3.25 -NoStart
 
 # 2) 真实推理栈：torch 2.6.0+cu124 / torchvision / lerobot[smolvla]
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install_vla.ps1
@@ -243,10 +358,10 @@ Start-ScheduledTask -TaskName rush-mog-center
 
 | 脚本 | 作用 |
 |---|---|
-| `install_windows.ps1` | 创建/复用 `.venv`，安装 `requirements.txt`，按 env 的 `CENTER_SERVER_PORT`/子网创建防火墙规则，注册 `SYSTEM` 开机任务 `rush-mog-center` |
+| `install_windows.ps1` | 首次可用 `-EdgeIp/-CenterIp` 生成 env；创建/复用 `.venv`，安装 `requirements.txt`，按 env 的 `CENTER_SERVER_PORT`/子网创建防火墙规则，注册 `SYSTEM` 开机任务 `rush-mog-center`（`-DontStopOnIdleEnd`，不会因空闲被结束） |
 | `install_vla.ps1` | 断点续传并安装 CUDA 版 torch/torchvision，再安装 `requirements-vla.txt`（lerobot[smolvla]） |
 | `download_model.ps1` | 通过 `hf-mirror.com` 下载 `lerobot/smolvla_base` 到 `F:\CODE\rush-mog\models\smolvla_base` |
-| `start_center.ps1` | 计划任务实际执行的启动脚本：设置环境变量、启动 Python、写 PID/日志 |
+| `start_center.ps1` | 计划任务实际执行的启动脚本：读取 env、校验拓扑、启动 Python、写 PID/日志（启动失败会写 `center_server.log`） |
 | `stop_center.ps1` | 按 PID 停止，并按命令行兜底清理残留 Python 进程 |
 
 **启动不是瞬时完成**：进程起来后模型开始加载。本机实测：
@@ -278,7 +393,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install_vla.p
 .\.venv\Scripts\python.exe -m center_server --config config.yaml --check
 
 # 前台运行（拓扑来自安装前配置的 env 文件，与 start_center.ps1 一致）
-$env:RUSH_MOG_ENV_FILE         = "C:\ProgramData\rush-mog\rush-mog.env"
+$env:RUSH_MOG_ENV_FILE         = "C:\ProgramData\rush-mog-center\rush-mog.env"
 $env:CENTER_SERVER_CONFIG      = "F:\CODE\rush-mog\software\center_server\config.yaml"
 # 不要写死 IP：center_server 从 env 文件的 EDGE_SERVER_IP/CENTER_SERVER_IP 拼装
 $env:CENTER_SERVER_MODEL_PATH  = "F:\CODE\rush-mog\models\smolvla_base"
@@ -326,6 +441,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\stop_center.p
 | 项目 | 路径 |
 |---|---|
 | 代码/venv | `F:\CODE\rush-mog\software\center_server` / `.venv` |
+| 拓扑 env | `C:\ProgramData\rush-mog-center\rush-mog.env` |
 | 配置 | `F:\CODE\rush-mog\software\center_server\config.yaml` |
 | 模型 | `F:\CODE\rush-mog\models\smolvla_base` |
 | 应用日志 | `C:\ProgramData\rush-mog-center\stderr.log` |
@@ -490,11 +606,14 @@ Remove-NetFirewallRule -DisplayName "Rush-MOG Center Server (<port>)"
 
 | 现象 | 排查/处理 |
 |---|---|
+| 任务状态 `Ready`（不是 `Running`），8000 不监听 | 启动即失败。看 `center_server.log`：`ERROR 启动失败: 未找到环境变量文件`→按快速开始 A 生成 env；`EDGE_SERVER_IP 未配置`→编辑 env 后 `Start-ScheduledTask rush-mog-center` |
+| 运行约 10 分钟后自己停了 | 旧任务带“空闲停止”（`StopOnIdleEnd=true`）。重跑新版 `install_windows.ps1` 刷新任务；用 `(Get-ScheduledTask rush-mog-center).Settings.IdleSettings.StopOnIdleEnd` 确认已是 `False` |
 | 计划任务 `Running`，但 8000 不监听 | 看 `stderr.log`；Python 启动即退出/端口占用/配置错误；先 `stop_center.ps1` 再启动 |
 | `/v1/ready` 一直 503 | 模型还在加载（等 2–3 分钟）；看 `model.error`、`stderr.log`；确认模型路径和 torch/lerobot 已装 |
 | `CUDA out of memory` | 确认 `CENTER_SERVER_DTYPE=float16`；关闭其他 GPU 程序；仍 OOM 改 `CENTER_SERVER_DEVICE=cpu`（仅联调） |
 | `/v1/health` 显示 `degraded` | 通常是模型未加载/加载失败；看 `model.error`，不是进程挂了 |
-| Edge `/api/center` 404 | Center 未启动或握手失败；查 `/v1/handshake` 的 `last_error`，确认 Edge 80 端口可达 |
+| Edge `/api/center` 404 `center_not_reported` | 依次确认：8000 在监听 → `/v1/handshake` 的 `connected=true` 且 `target` 是当前 Edge → Edge 80 端口可达；都没有再看防火墙 |
+| `stderr.log` 的 `network env:` 显示 `<unset>` | env 文件没读到：检查 `C:\ProgramData\rush-mog-center\rush-mog.env` 是否存在、`RUSH_MOG_ENV_FILE` 是否指错、文件是否为 `KEY=VALUE` 且没有多余空格/引号 |
 | 握手日志 `WinError 10051` | 网络短暂不可达/切换网段；偶发可忽略，持续出现检查 IP、路由、防火墙 |
 | WSL 访问 `${CENTER_SERVER_IP}:8000` 失败 | WSL NAT 源地址可能不在防火墙放行的 `${RUSH_MOG_SUBNET}`；用 Edge 或 Windows 本机验证，不要只凭 WSL 判断服务异常 |
 | `pip install` 报 GBK 编码错误 | 设置 `$env:PYTHONUTF8="1"` 后重试（脚本已内置） |
@@ -655,7 +774,7 @@ docker build -f deploy/Dockerfile \
 | named volume `center-hf-cache` | `/home/app/.cache/huggingface` | HF 缓存 |
 
 > 容器 bridge 网络出站会 SNAT 成宿主机 IP，Edge 以握手来源 IP 注册；
-> `handshake.public_host` 主要用于展示/日志，跨网段时改成宿主机 LAN IP。
+> `CENTER_SERVER_IP` 主要用于上报/展示，跨网段时确保它是宿主机 LAN IP。
 
 ### 3.5 日常运维
 
@@ -896,10 +1015,12 @@ curl -s http://${EDGE_SERVER_IP}/api/center | python3 -m json.tool
 
 | 现象 | 原因/处理 |
 |---|---|
+| 任务 `Ready`，8000 不监听 | `center_server.log` 的 `ERROR 启动失败`；多为 env 文件缺失/未填，见快速开始 D |
+| 任务跑约 10 分钟后被结束 | 旧任务 `StopOnIdleEnd=true`；重跑 `install_windows.ps1` 刷新任务设置 |
 | 计划任务 `Running`，8000 不监听 | `stderr.log`；Python 启动即退出/端口占用/配置错误；`stop_center.ps1` 后重启 |
 | 启动后一直 503 | 模型加载需要 2–3 分钟；看 `stderr.log` 的 `SmolVLA loaded`/`auto warmup done` |
 | `CUDA out of memory` | `float16`；关闭其他 GPU 程序；必要时 `CENTER_SERVER_DEVICE=cpu` 仅联调 |
-| Edge `/api/center` 404 | 检查 `/v1/handshake` 的 `connected`/`last_error`、Edge 80 端口、防火墙 |
+| Edge `/api/center` 404 | 检查 `/v1/handshake` 的 `connected`/`last_error`/`target`、Edge 80 端口、防火墙 |
 | 握手 `WinError 10051` | 网络瞬时不可达；偶发忽略，持续检查 IP/路由/网段 |
 | `pip install` 编码错误 | `$env:PYTHONUTF8="1"` |
 | 下载模型超时 | `HF_ENDPOINT=https://hf-mirror.com`；或手动拷贝权重 |
@@ -940,7 +1061,15 @@ cd F:\CODE\rush-mog\software\center_server
 
 # 状态
 Get-ScheduledTask -TaskName rush-mog-center | Select TaskName, State
+(Get-ScheduledTask -TaskName rush-mog-center).Settings.IdleSettings.StopOnIdleEnd  # 应为 False
 Get-NetTCPConnection -State Listen -LocalPort 8000
+
+# 拓扑 env
+Get-Content C:\ProgramData\rush-mog-center\rush-mog.env
+Select-String -Path C:\ProgramData\rush-mog-center\stderr.log -Pattern 'network env:'
+
+# Edge 是否已收到 CENTER 握手
+Invoke-RestMethod http://192.168.3.26/api/center | ConvertTo-Json -Depth 4
 
 # 启动/停止/重启
 Start-ScheduledTask -TaskName rush-mog-center
@@ -1029,8 +1158,8 @@ curl -s -o /dev/null -w '%{http_code}\n' http://${CENTER_SERVER_IP}:8000/v1/heal
 
 ```bash
 # 0) 安装前配置拓扑（EDGE_SERVER_IP/CENTER_SERVER_IP，必填）
-sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog/rush-mog.env
-sudoedit /etc/rush-mog/rush-mog.env
+sudo install -D -m 600 software/tools/rush-mog.env.example /etc/rush-mog-center/rush-mog.env
+sudoedit /etc/rush-mog-center/rush-mog.env
 
 # 1) 安装到固定目录
 sudo mkdir -p /opt/rush-mog-center /var/lib/rush-mog-center
