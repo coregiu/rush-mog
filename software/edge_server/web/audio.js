@@ -34,6 +34,151 @@ function setVoiceScenarioStatus(text) {
     }
 }
 
+// ==================== 语音输入（HTTP 降级） ====================
+// 浏览器只在“安全上下文”（HTTPS 或 localhost）里开放 Web Speech / getUserMedia。
+// 用 http://<局域网IP> 打开页面时，网页拿不到麦克风；这里自动降级成文字面板：
+// 点输入框后用手机键盘自带的 🎤 系统听写，同样不需要 HTTPS。
+let voicePanel = null;
+
+const VOICE_PANEL_NOTES = {
+    insecure: '当前页面是 HTTP，浏览器规定网页直接调用麦克风必须使用 HTTPS，' +
+        '所以页面按钮收不到音。\n\n' +
+        '用语音的办法：点下面的输入框，再按手机键盘上的 🎤（系统语音输入）说话；' +
+        '也可以直接打字。',
+    unsupported: '这个浏览器不支持网页语音识别（Web Speech API）。\n\n' +
+        '可以点下面的输入框，用键盘/系统的 🎤 听写，或直接输入文字。',
+    denied: '麦克风权限被拒绝。\n\n' +
+        '请在浏览器/系统设置里允许麦克风后重试；也可以点下面输入框，' +
+        '用键盘 🎤 听写或直接输入文字。',
+};
+
+// 语音文本 -> 动作/场景：浏览器识别与文字面板共用同一条链路。
+function handleVoiceText(plainText, confidence) {
+    const text = String(plainText || '').trim();
+    if (!text) return false;
+    if (typeof confidence === 'number' && confidence <= 0.6) return false;
+
+    const isStopWord = /^(停|停下|停止|stop)$/i.test(text);
+    if (isScenarioCancel(text) || (isStopWord && voiceScenarioPollTimer)) {
+        stopVoiceMotion();
+        sendButtonCommand('stop', 'down');
+        sendVoiceScenario(text);
+        setVoiceScenarioStatus(`🎙️ ${text}`);
+        return true;
+    }
+    if (isFindUtterance(text)) {
+        stopVoiceMotion();
+        sendButtonCommand('stop', 'down');
+        sendVoiceScenario(text);
+        return true;
+    }
+    if (MISSION_UTTERANCE_RE.test(text)) {
+        stopVoiceMotion();
+        sendButtonCommand('stop', 'down');
+        sendVoiceScenario(text);
+        return true;
+    }
+    if (executeVoiceCommand(text)) {
+        setVoiceScenarioStatus(`"${text}"`);
+        return true;
+    }
+    setVoiceScenarioStatus(`未识别: "${text}"`);
+    return false;
+}
+
+function openVoiceInputPanel(reason) {
+    if (!voicePanel) {
+        voicePanel = buildVoicePanel();
+    }
+    voicePanel.note.textContent = VOICE_PANEL_NOTES[reason] || VOICE_PANEL_NOTES.unsupported;
+    voicePanel.overlay.classList.add('open');
+    window.setTimeout(() => {
+        voicePanel.input.focus();
+    }, 30);
+}
+
+function closeVoiceInputPanel() {
+    if (voicePanel) {
+        voicePanel.overlay.classList.remove('open');
+    }
+}
+
+function buildVoicePanel() {
+    const style = document.createElement('style');
+    style.textContent = [
+        '.rm-voice-overlay{position:fixed;inset:0;z-index:9999;display:none;align-items:center;',
+        'justify-content:center;padding:16px;background:rgba(0,0,0,.62);backdrop-filter:blur(2px);}',
+        '.rm-voice-overlay.open{display:flex;}',
+        '.rm-voice-panel{width:min(440px,100%);background:#1c1c1e;color:#fff;border:1px solid #3a3a3c;',
+        'border-radius:16px;box-shadow:0 24px 64px rgba(0,0,0,.6);padding:16px;box-sizing:border-box;',
+        'font-family:inherit;}',
+        '.rm-voice-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;}',
+        '.rm-voice-head h3{flex:1;margin:0;font-size:16px;font-weight:700;color:#fff;}',
+        '.rm-voice-close{appearance:none;border:0;background:transparent;color:#8e8e93;font-size:22px;',
+        'line-height:1;padding:2px 6px;cursor:pointer;border-radius:8px;}',
+        '.rm-voice-close:hover{color:#fff;background:#2c2c2e;}',
+        '.rm-voice-note{margin:0 0 12px;font-size:13px;line-height:1.65;color:#c7c7cc;white-space:pre-line;}',
+        '.rm-voice-form{display:flex;gap:8px;}',
+        '.rm-voice-input{flex:1;min-width:0;font:inherit;font-size:16px;padding:11px 12px;',
+        'user-select:text;-webkit-user-select:text;',
+        'border-radius:10px;border:1px solid #3a3a3c;background:#0f0f10;color:#fff;outline:none;}',
+        '.rm-voice-input:focus{border-color:#32CD32;}',
+        '.rm-voice-send{flex:none;padding:0 18px;border:0;border-radius:10px;background:#32CD32;',
+        'color:#06210a;font:inherit;font-weight:700;font-size:14px;cursor:pointer;}',
+        '.rm-voice-send:active{transform:translateY(1px);}',
+        '.rm-voice-foot{margin-top:10px;font-size:11px;line-height:1.5;color:#8e8e93;}',
+    ].join('');
+    document.head.appendChild(style);
+
+    const overlay = document.createElement('div');
+    overlay.className = 'rm-voice-overlay';
+    overlay.innerHTML = [
+        '<div class="rm-voice-panel" role="dialog" aria-modal="true" aria-label="语音指令">',
+        '  <div class="rm-voice-head">',
+        '    <span aria-hidden="true">🎙️</span><h3>语音指令</h3>',
+        '    <button class="rm-voice-close" type="button" aria-label="关闭">×</button>',
+        '  </div>',
+        '  <p class="rm-voice-note"></p>',
+        '  <form class="rm-voice-form">',
+        '    <input class="rm-voice-input" type="text" maxlength="200" autocomplete="off"',
+        '      enterkeyhint="send" placeholder="例如：前进 / 停止 / 帮我找一下拖鞋">',
+        '    <button class="rm-voice-send" type="submit">发送</button>',
+        '  </form>',
+        '  <div class="rm-voice-foot">支持：前进 / 后退 / 左转 / 右转 / 停止，以及“帮我找…/去…”场景指令。</div>',
+        '</div>',
+    ].join('');
+    document.body.appendChild(overlay);
+
+    const note = overlay.querySelector('.rm-voice-note');
+    const input = overlay.querySelector('.rm-voice-input');
+    const form = overlay.querySelector('.rm-voice-form');
+
+    overlay.addEventListener('click', (event) => {
+        if (event.target === overlay) {
+            closeVoiceInputPanel();
+        }
+    });
+    overlay.querySelector('.rm-voice-close').addEventListener('click', closeVoiceInputPanel);
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+            closeVoiceInputPanel();
+        }
+    });
+    form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const text = String(input.value || '').trim();
+        if (!text) {
+            return;
+        }
+        input.value = '';
+        closeVoiceInputPanel();
+        handleVoiceText(text);
+    });
+
+    return { overlay, note, input };
+}
+
+
 async function sendVoiceScenario(text) {
     try {
         const response = await fetch('/api/voice', {
@@ -223,9 +368,15 @@ function sendCommand(cmd) {
 function initVoiceRecognition() {
     // 检查浏览器支持
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    
+
+    // HTTP 页面（非安全上下文）里浏览器不会给网页麦克风权限，直接降级到文字/键盘语音面板。
+    if (!window.isSecureContext) {
+        openVoiceInputPanel('insecure');
+        return false;
+    }
+
     if (!SpeechRecognition) {
-        alert('您的浏览器不支持语音识别功能。\n\n请使用 Chrome、Edge 或 Firefox 浏览器。');
+        openVoiceInputPanel('unsupported');
         return false;
     }
     
@@ -241,40 +392,18 @@ function initVoiceRecognition() {
         const confidence = lastResult[0].confidence;
         
         console.log(`语音识别: "${transcript}" (置信度: ${Math.round(confidence * 100)}%)`);
-        
-        // 只显示高置信度的结果
-        if (confidence > 0.6) {
-            const plainText = String(transcript || '').trim();
-            const isStopWord = /^(停|停下|停止|stop)$/i.test(plainText);
-            // “找东西 / 停止寻找”交给场景编排层；先停车避免手动运动抢占导航。
-            if (isScenarioCancel(plainText) || (isStopWord && voiceScenarioPollTimer)) {
-                stopVoiceMotion();
-                sendButtonCommand('stop', 'down');
-                sendVoiceScenario(plainText);
-                setVoiceScenarioStatus(`🎙️ ${plainText}`);
-            } else if (isFindUtterance(plainText)) {
-                stopVoiceMotion();
-                sendButtonCommand('stop', 'down');
-                sendVoiceScenario(plainText);
-            } else if (MISSION_UTTERANCE_RE.test(plainText)) {
-                stopVoiceMotion();
-                sendButtonCommand('stop', 'down');
-                sendVoiceScenario(plainText);
-            } else if (executeVoiceCommand(plainText)) {
-                setVoiceScenarioStatus(`"${plainText}"`);
-            } else {
-                setVoiceScenarioStatus(`未识别: "${plainText}"`);
-            }
-        }
+        // 置信度过滤 + 动作/场景路由都在 handleVoiceText 里，与 HTTP 文字面板共用。
+        handleVoiceText(transcript, confidence);
     };
     
     recognition.onerror = (event) => {
         console.error('语音识别错误:', event.error);
-        if (event.error === 'not-allowed') {
-            alert('麦克风权限被拒绝。请在浏览器设置中允许麦克风访问。');
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            // 权限/安全上下文问题：关掉识别，改用文字/键盘语音面板。
             voiceEnabled = false;
             voiceBtn.classList.remove('is-active');
             voiceBtn.classList.remove('animate-pulse');
+            openVoiceInputPanel('denied');
         } else if (event.error === 'no-speech') {
             // 没有检测到语音，忽略
         } else {
