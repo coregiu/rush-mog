@@ -1,0 +1,29 @@
+[Unit]
+# Rush-MoG 自主栈：SLAM + 场景编排 + 目标搜索 + 感知 + 导航。
+# 与 edge_server.service 分工：
+#   edge_server：80/8080 网页与图传、STM32 串口、/odom、/cmd_vel 出口；
+#   本服务：/edge/command -> scenario/search -> nav -> /nav/cmd_vel -> mux。
+# 相机/雷达由 rush-mog-camera / rush-mog-lidar 单独提供。
+Description=Rush-MoG Autonomy Stack (SLAM + scenario/search + perception + navigation)
+After=edge_server.service rush-mog-camera.service rush-mog-lidar.service
+Wants=rush-mog-camera.service rush-mog-lidar.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/edge_server
+EnvironmentFile=-/etc/rush-mog-center/rush-mog.env
+Environment=EDGE_SERVER_CONFIG=/opt/edge_server/config/deploy.yaml
+Environment=ROS_HOME=/var/lib/edge_server/ros
+Environment=ROS_LOG_DIR=/var/log/edge_server/ros
+# SIGINT 让 ros2 launch 正常收尾；节点多，给 20s
+KillSignal=SIGINT
+TimeoutStopSec=20
+# 任一节点崩溃由 launch 收尾后本服务整体拉起（可用性优先）
+Restart=always
+RestartSec=5
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /opt/edge_server/install/setup.bash && exec ros2 launch edge_server autonomy.launch.py config_file:=/opt/edge_server/config/deploy.yaml'
+
+[Install]
+WantedBy=multi-user.target

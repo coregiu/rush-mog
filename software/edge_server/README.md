@@ -991,6 +991,82 @@ curl -s http://$EDGE_SERVER_IP/api/command/<request_id> | python3 -m json.tool
 完整设计（命令信封、分层、路由、语音规则、兼容矩阵、限制）见
 [`docs/DESIGN.md`](docs/DESIGN.md) §2.11。
 
+### 5.14 自主找人/找物链路（`rush-mog-autonomy.service`）
+
+`edge_server.service` 只跑网页/图传/串口；找人/找物还需要一套自主节点。
+新增 [`launch/autonomy.launch.py`](launch/autonomy.launch.py) 和
+[`software/tools/systemd/rush-mog-autonomy.service`](../tools/systemd/rush-mog-autonomy.service)：
+
+```bash
+# 安装（仓库源码更新后）
+scp software/tools/systemd/rush-mog-autonomy.service ubuntu@<pi>:/tmp/
+ssh ubuntu@<pi> 'sudo cp /tmp/rush-mog-autonomy.service /etc/systemd/system/ && \
+  sudo systemctl daemon-reload && sudo systemctl enable --now rush-mog-autonomy'
+# 手动等价命令（调试用）
+ros2 launch edge_server autonomy.launch.py config_file:=/opt/edge_server/config/deploy.yaml
+```
+
+启动节点：SLAM、velocity_mux、localization、map_manager、navigation、
+target_detector（YOLO ONNX）、object_search、scenario、safety、task_manager。
+链路：
+
+```text
+/api/command {"text":"帮我找下人在哪里"}
+  -> CommandParser: scenario.find {target: person}
+  -> scenario_node -> /center/search_object (object_search_node)
+  -> SLAM 建图 / frontier 探索 -> /center/navigate_to -> /nav/cmd_vel
+  -> velocity_mux -> /cmd_vel -> edge_server_node -> STM32
+  -> 找到人：/body/say（机器人 TTS）+ 网页 speechSynthesis（兜底）
+```
+
+**前提（硬性）**：
+
+1. `/scan` 必须有数据。`ros2 topic hz /scan` 要稳定 ~8–10 Hz；没有雷达数据时
+   SLAM 不发布 `/map`，搜索会停在 `waiting_map`，40 s 后失败。诊断：
+   ```bash
+   ros2 topic echo /lidar/status --once   # state 必须是 ok
+   sudo systemctl stop rush-mog-lidar
+   sudo python3 /opt/edge_server/tools/lidar_probe.py --ports /dev/rush_lidar --bauds 921600
+   sudo systemctl start rush-mog-lidar
+   ```
+   `bytes=0` = 雷达没供电/没接线/电机不转：检查 5V、共地、雷达 TX→GPIO9(pin21)。
+2. `edge_server` 要发布 `/odom` 和 TF `odom→base_link`；相机 `/camera/color/image_raw`
+   与深度 `/camera/depth/image_raw` 正常。
+3. 机器人蓝牙音箱在线时，`/body/say` 会走机器人 TTS；离线时页面用浏览器
+   `speechSynthesis` 播报“找到了/没找到”。
+
+**无雷达应急（降级模式）**：雷达故障时可用深度相机生成前向 ~60° 的 `/scan`，
+让建图/定位/导航链路先跑起来（仅限开阔场地、低速）：
+
+```bash
+sudo systemctl stop rush-mog-lidar          # 必须停：两个 /scan 发布者会冲突
+ros2 launch edge_server autonomy.launch.py \
+  config_file:=/opt/edge_server/config/deploy.yaml \
+  start_depth_scan:=true start_task_manager:=false
+```
+
+对应节点 `depth_scan_node` 与配置 `edge_server.depth_scan`（横带高度、量程、
+角度裁剪）。**局限**：只有前向视场，侧后方无数据；窄小/玻璃/反光/强光环境会
+出现 `no reachable frontier` 或误停，不能替代真实 360° 雷达。实测在桌边/玻璃
+隔断旁会因视场不足无法探索——这种场景请先修复雷达。
+
+验证顺序：
+
+```bash
+ros2 node list | grep -E 'scenario|object_search|navigation|target_detector|slam_toolbox'
+ros2 topic hz /map                       # SLAM 有图
+ros2 topic echo /center/localization_status --once   # quality>=0.35, tf_ok=true
+ros2 topic echo /center/target_detections --once     # detections 里有 person
+curl -s -X POST http://<pi>/api/command -H 'Content-Type: application/json' \
+  -d '{"text":"帮我找下人在哪里","source":"voice"}'
+curl -s http://<pi>/api/scenario | python3 -m json.tool   # state=searching/found
+```
+
+> 部署配置 `deploy.yaml` 通过 `extends` 继承安装目录的 `robot.yaml`，现场只覆盖
+> 硬件与阈值（`perception.detector: yolo`、`model_path: yolov8n.onnx`、
+> `min_confidence`、`navigation.backend: direct` 等）；改阈值后重启
+> `rush-mog-autonomy`，不用重启网页服务。
+
 ---
 
 ## 6. 配置
