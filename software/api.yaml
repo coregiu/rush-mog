@@ -538,7 +538,7 @@ paths:
       summary: PS2 手柄网页入口
       description: |
         `GET /` 由 `handleWebRequest()` 映射到 LittleFS 的 `/index.html`。
-        页面包含虚拟 PS2 手柄、摄像头画面、语音控制和 YOLO 开关。
+        页面包含虚拟 PS2 手柄、摄像头画面、文字指令输入和 YOLO 开关。
         `index.html` 使用 `Cache-Control: no-cache`。
       operationId: edgeIndex
       responses:
@@ -587,7 +587,7 @@ paths:
               - dashboard.js
               - ps2.css
               - ps2.js
-              - audio.js
+              - command.js
               - yolo.js
               - unimog.jpeg
               - favicon.ico

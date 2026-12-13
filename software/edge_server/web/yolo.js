@@ -1,7 +1,8 @@
 // 手柄页的 YOLO 快捷开关：推理在树莓派 Edge Server 上（/api/yolo），
 // 页面只负责轮询检测框 + 在预览画面上叠框。详细参数/大画面见 /yolo。
 //
-// audio.js 会复用这个状态文本显示语音场景状态，所以 yoloStatusText 保持全局。
+// 相机画面左下角的 YOLO 状态文本（command.js 的文字指令状态显示在输入框下方，
+// 不再复用这个元素）。
 const yoloStatusText = document.getElementById('yolo-status-text');
 
 (function () {
