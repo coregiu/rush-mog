@@ -147,7 +147,7 @@ The Center Server is a standalone SmolVLA HTTP inference service:
 - Online module parameter editing, with some parameters applied immediately.
 
 <p align="center">
-  <img src="software/edge_server/twin.png" alt="数据孪生页面" width="620">
+  <img src="software/edge_server/twin.png" alt="数据孪生页面" width="860">
 </p>
 
 ### 🦾 Scenario: bring the owner a bottle of water
