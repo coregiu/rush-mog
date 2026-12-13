@@ -24,6 +24,11 @@ Type=simple
 User=ubuntu
 Group=ubuntu
 WorkingDirectory=/opt/edge_server
+# Pi 4B 上自主栈（YOLO/健康检查/降级扫描）经常把 4 核占满，而相机驱动是单核
+# 流水线：按普通 CFS 权重只能分到 ~0.9 核，彩色流会从 ~8Hz 掉到 3–4Hz，健康
+# 检查（期望 10Hz、min_rate_ratio=0.5，即 ≥5Hz）就判 degraded。相机是 required
+# 传感器，给它更高调度权重，保证彩色 ≥5Hz；导航等节点是 best-effort，可让路。
+Nice=-10
 EnvironmentFile=-/etc/rush-mog-center/rush-mog.env
 Environment=ROS_HOME=/var/lib/edge_server/ros
 Environment=ROS_LOG_DIR=/var/log/edge_server/ros

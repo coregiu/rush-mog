@@ -319,7 +319,7 @@ endpoint 解析优先级：`scenario.*` 显式配置 > `skills.<id>.endpoint` > 
 
 | 能力 | 纯逻辑 | ROS/进程适配 | 对外契约 |
 |---|---|---|---|
-| 语音输入 | 浏览器 Web Speech / 外部 ASR | `audio.js` → `POST /api/voice`；或外部节点发布 | `/edge/voice_command`、`/edge/scenario_command` |
+| 文字/语音输入 | 浏览器文字指令输入框（原 Web Speech 已移除）/ 外部 ASR | `command.js` → `POST /api/voice`；或外部节点发布 | `/edge/voice_command`、`/edge/scenario_command` |
 | 意图解析 | `instruction_parser.py`、`scenarios/framework.py` | `scenario_node` 内调用 | `Intent` / `MissionSpec` |
 | 语音播报/音箱 | `speaker.py` | `edge_server_node` | `/body/say`、`/api/speaker/*`、`/body/audio_status` |
 | 麦克风录音 | `microphone.py` | `edge_server_node` | `/api/microphone/*`、`/edge/audio`、`/body/mic_status` |
@@ -883,8 +883,8 @@ task_manager 发取消请求）。`/cmd` 的 `button:select:down` / `button:sele
 | ROS `/edge/voice_command`、`/edge/scenario_command` | scenario_node 继续订阅（外部 ASR/旧脚本兼容） |
 | ROS `/edge/command` | 新规范入口（JSON 批量命令） |
 
-> 手机 Web Speech 在 HTTP 页面不可用（安全上下文限制），网页已降级为
-> “键盘语音/文字”面板；无论走哪种输入，最终都还是 command（见 README §5.10）。
+> 手柄页已改为常驻“文字指令”输入框（不再依赖 Web Speech / HTTPS）；
+> 需要语音时用手机键盘自带听写或外部 ASR 把文本发到 `/api/voice`，最终都归一化成 command（见 README §5.10）。
 
 #### 2.11.5 为什么这样分层
 
@@ -1443,7 +1443,7 @@ health_monitor_node
 
 - `POST /api/voice` / `POST /api/scenario/execute` 行为不变；
 - `GET /api/voice` / `GET /api/scenario` 返回 `/center/scenario_status` 最近一帧；
-- `web/audio.js`、`web/dashboard.js` 已识别 `following/lost/at_object/picking/
+- `web/command.js`、`web/dashboard.js` 已识别 `following/lost/at_object/picking/
   returning/placing` 等新状态；只改显示，不改接口。
 
 **配置：** `scenario.*`（topic、时长、standoff、播报开关、`follow.*`、`fetch.*`、
@@ -1555,14 +1555,11 @@ safety_manager_node → /safety/cmd_vel_override → velocity_mux_node → /cmd_
 
 场景层不能绕过它；急停时场景节点也会收到 `/center/safety_state` 并取消搜索。
 
-### 6.7 语音找东西端到端
+### 6.7 找东西端到端（文字/语音入口）
 
 ```text
-手机麦克风
-  │ Web Speech API
-  ▼
-POST /api/voice  "帮我找一下拖鞋"
-  │
+手柄页文字输入（手机键盘 🎤 听写可选）
+  │ POST /api/voice  "帮我找一下拖鞋"
   ▼
 edge_server_node ──publish──► /edge/voice_command
   │
@@ -1756,10 +1753,10 @@ scenario_node（兼容名 voice_scenario_node）
 
 | 文件 | 作用 |
 |---|---|
-| `web/index.html` | 手柄页；按钮/摇杆事件、`/cmd` 发送、stop beacon |
+| `web/index.html` | 手柄页；按钮/摇杆事件、`/cmd` 发送、stop beacon、文字指令输入框 |
 | `web/ps2.js` / `ps2.css` | 手柄视觉与交互 |
 | `web/dashboard.html` / `dashboard.js` | 数字孪生：EDGE + ROS 2 合并节点、BOM 硬件矩阵、蓝牙音箱/语音播报/麦克风录音面板 |
-| `web/audio.js` | 音频控制（与运动链路独立） |
+| `web/command.js` | 文字指令输入（`/cmd` 动作 + `/api/voice` 场景） |
 | `web/yolo.html` / `yolo-page.js` / `yolo.css` | `/yolo` 识别页：图传 + 叠框 + 阈值/帧率/模型信息 |
 | `web/yolo-common.js` | 页面共用的 `/api/yolo` 客户端与画框（手柄页 🦞 也复用） |
 | `web/yolo.js` | 手柄页 🦞 快捷开关：调用服务端 ONNX 推理并叠框（不再依赖 tfjs/COCO-SSD） |
@@ -2022,7 +2019,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | 场景节点未启动 | `GET /api/scenario` 返回 `scenario_online=false`，指令只入队不执行 |
 | TTS/音箱不可用 | 仍发布状态；网页显示结果，日志记录失败 |
 | 急停（任意场景） | 立即取消当前场景并播报该场景的 `emergency_speech`（找物为“已急停，停止寻找”） |
-| 浏览器不支持 Web Speech | 用 `/api/voice` 文本入口或外部 ASR 发布 topic |
+| 需要语音输入 | 手柄页文字框 + 手机键盘听写，或外部 ASR 把文本 POST 到 `/api/voice` |
 | 浏览器语音需要联网 | 可改用外部离线 ASR（Vosk/Whisper）发布 `/edge/voice_command`，场景层无需改动 |
 | 找不到 label | 使用支持该 label 的检测器（YOLO 自定义模型/YOLO-World），并保持 `instruction.object_labels` 的 canonical label 与检测输出一致 |
 
@@ -2269,7 +2266,7 @@ python3 tests/scenario_chain_check.py
 | `setup.py` | 新增 `scenario_node`，`voice_scenario_node` 指向同一 main |
 | `launch/edge_server.launch.py` | executable 改 `scenario_node`，参数名不变 |
 | `config/robot.yaml` / `config/config.yaml` | 增加 scenario.follow/fetch/skills，更新 expected_nodes |
-| `web/dashboard.js` / `web/audio.js` | 识别 following/lost/picking/returning 等新状态；只改显示，不改接口 |
+| `web/dashboard.js` / `web/command.js` | 识别 following/lost/picking/returning 等新状态；只改显示，不改接口 |
 
 ### 15.3 兼容性
 
@@ -2430,7 +2427,7 @@ ros2 launch edge_server sim_stack.launch.py
 
 ```text
 L4 接入
-  web/dashboard.html / web/audio.js
+  web/dashboard.html / web/command.js
   edge_server/edge_web.py（HTTP 路由）
   ros_nodes/edge_server_node.py（/api/voice、/api/scenario/execute）
         │ /edge/scenario_command

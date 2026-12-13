@@ -34,7 +34,7 @@ from rclpy.qos import (
     ReliabilityPolicy,
     qos_profile_sensor_data,
 )
-from sensor_msgs.msg import BatteryState, Image, Imu, JointState, LaserScan
+from sensor_msgs.msg import BatteryState, CameraInfo, Image, Imu, JointState, LaserScan
 from std_msgs.msg import String
 
 from edge_server.core.health_monitor import (
@@ -58,6 +58,7 @@ except Exception:  # noqa: BLE001
 
 _KNOWN_MSG_TYPES = {
     "sensor_msgs/msg/Image": Image,
+    "sensor_msgs/msg/CameraInfo": CameraInfo,
     "sensor_msgs/msg/LaserScan": LaserScan,
     "sensor_msgs/msg/Imu": Imu,
     "sensor_msgs/msg/JointState": JointState,
@@ -205,12 +206,17 @@ class HealthMonitorNode(Node):
                     )
                 continue
             qos = self._qos_for(entries[0][1].qos)
+            # Image 只用来算频率/新鲜度，不需要 width/encoding 等字段。用 raw 订阅
+            # 跳过 1MB 图像的 Python 反序列化（Pi 4B 上每帧 ~3ms）；否则主线程被
+            # 反序列化占满时会丢消息，把 5–8Hz 的相机误报成 1–2Hz degraded。
+            raw = message_type == "sensor_msgs/msg/Image"
             try:
                 subscription = self.create_subscription(
                     message_class,
                     topic,
-                    self._make_callback(entries),
+                    self._make_callback(entries, raw=raw),
                     qos,
+                    raw=raw,
                 )
             except Exception as exc:  # noqa: BLE001
                 for device_id, _ in entries:
@@ -221,7 +227,8 @@ class HealthMonitorNode(Node):
             self._subscriptions.append(subscription)
             self.get_logger().info(
                 f"monitoring {topic} ({message_type}, ids="
-                f"{','.join(device_id for device_id, _ in entries)})"
+                f"{','.join(device_id for device_id, _ in entries)}"
+                f"{', raw' if raw else ''})"
             )
 
     @staticmethod
@@ -250,10 +257,31 @@ class HealthMonitorNode(Node):
         return qos_profile_sensor_data
 
     def _make_callback(
-        self, entries: Sequence[Tuple[str, DeviceSpec]]
+        self,
+        entries: Sequence[Tuple[str, DeviceSpec]],
+        *,
+        raw: bool = False,
     ) -> Callable[[Any], None]:
         def callback(msg: Any) -> None:
             now = time.monotonic()
+            if raw:
+                # raw 订阅收到的是序列化字节：只按大小判断空帧，不做反序列化。
+                try:
+                    size = len(msg)
+                except TypeError:
+                    size = 0
+                metrics = {"bytes": size}
+                invalid = size == 0
+                error = "" if size else "empty image"
+                for device_id, _ in entries:
+                    self.monitor.on_message(
+                        device_id,
+                        now,
+                        metrics=metrics,
+                        invalid=invalid,
+                        error=error,
+                    )
+                return
             for device_id, spec in entries:
                 try:
                     metrics, invalid, error = self._extract_metrics(spec, msg)
@@ -293,6 +321,17 @@ class HealthMonitorNode(Node):
             if msg.width <= 0 or msg.height <= 0 or not msg.data:
                 invalid = True
                 error = "empty image"
+        elif isinstance(msg, CameraInfo):
+            # 相机每出一帧图像都会同步发一条 CameraInfo（体积只有几百字节）。
+            # Pi 4B 上直接订阅 640x480 图像时，大消息会被 best-effort DDS 丢掉，
+            # 5–15Hz 的相机常被误报成 1–2Hz degraded；用 CameraInfo 测真实出帧率。
+            metrics.update(
+                width=int(msg.width),
+                height=int(msg.height),
+            )
+            if msg.width <= 0 or msg.height <= 0:
+                invalid = True
+                error = "empty camera info"
         elif isinstance(msg, LaserScan):
             metrics.update(
                 ranges=len(msg.ranges),

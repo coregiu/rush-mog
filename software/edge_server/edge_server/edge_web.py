@@ -22,6 +22,7 @@ import mimetypes
 import os
 import posixpath
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -49,10 +50,71 @@ _STATIC_ALIASES = {
     "/yolo/": "/yolo.html",
 }
 
-# dashboard 底盘面板走 SSE 推送：STM32 每 50ms 一帧，服务端按同样节奏转发。
-_BODY_STREAM_INTERVAL_SEC = 0.05
+# dashboard 底盘面板走 SSE 推送：STM32 每 50ms 一帧，10Hz 足够面板刷新，
+# 也避免 Wi-Fi 丢包时 20Hz 小包重传把 edge_server 线程拖满。
+_BODY_STREAM_INTERVAL_SEC = 0.1
 _BODY_STREAM_RETRY_MS = 1000
 _BODY_STREAM_WRITE_TIMEOUT_SEC = 10.0
+
+# 浏览器/手机掉线后，死连接会一直占着 ThreadingHTTPServer 的 handler 线程
+# （实测一次 dashboard 反复刷新能留下 40+ 条 ESTAB，SSE 线程还在 20Hz 空转，
+# edge_server 因此吃掉 0.7 个核，相机也随 CPU 竞争掉到 3Hz）。
+# 统一设 TCP keepalive + user timeout：20s 内没被 ACK 的连接由内核直接 reset。
+_TCP_KEEPALIVE_IDLE_SEC = 30
+_TCP_KEEPALIVE_INTVL_SEC = 10
+_TCP_KEEPALIVE_CNT = 3
+_TCP_USER_TIMEOUT_MS = 20000
+
+
+def _harden_connection(conn: Any, *, timeout: float) -> None:
+    """限制单条 HTTP 连接的读超时与 TCP 重传寿命，避免死连接长期占线程。"""
+    try:
+        conn.settimeout(float(timeout))
+    except OSError:
+        pass
+    try:
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        if hasattr(socket, "TCP_KEEPIDLE"):
+            conn.setsockopt(
+                socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, _TCP_KEEPALIVE_IDLE_SEC
+            )
+            conn.setsockopt(
+                socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, _TCP_KEEPALIVE_INTVL_SEC
+            )
+            conn.setsockopt(
+                socket.IPPROTO_TCP, socket.TCP_KEEPCNT, _TCP_KEEPALIVE_CNT
+            )
+        if hasattr(socket, "TCP_USER_TIMEOUT"):
+            conn.setsockopt(
+                socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, _TCP_USER_TIMEOUT_MS
+            )
+    except OSError:
+        pass
+
+
+_body_payload_lock = threading.Lock()
+_body_payload_cache: Dict[str, Any] = {"app_id": 0, "at": 0.0, "data": b""}
+
+
+def _cached_body_payload(app: Any) -> bytes:
+    """多个 dashboard 连接共享同一帧遥测 JSON，避免每个 SSE 线程各序列化一次。"""
+    now = time.monotonic()
+    app_id = id(app)
+    with _body_payload_lock:
+        if (
+            _body_payload_cache["app_id"] == app_id
+            and _body_payload_cache["data"]
+            and (now - float(_body_payload_cache["at"]))
+            < _BODY_STREAM_INTERVAL_SEC * 0.8
+        ):
+            return _body_payload_cache["data"]
+    data = _json_bytes(app.body_payload())
+    with _body_payload_lock:
+        _body_payload_cache["app_id"] = app_id
+        _body_payload_cache["at"] = now
+        _body_payload_cache["data"] = data
+    return data
+
 
 _CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -776,6 +838,11 @@ class _EdgeHTTPServer(ThreadingHTTPServer):
 class _EdgeRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "RushMogEdge/1.0"
+
+    def setup(self) -> None:
+        super().setup()
+        # keep-alive 空闲连接 30s 后自动关闭，别让浏览器残留连接堆在 Pi 上。
+        _harden_connection(self.connection, timeout=30.0)
 
     # ------------------------------------------------------------- verbs
     def do_OPTIONS(self) -> None:  # noqa: N802
@@ -1672,7 +1739,7 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self.wfile.flush()
             stop_event = getattr(self.server, "stop_event", None)
             while stop_event is None or not stop_event.is_set():
-                self.wfile.write(b"data: " + _json_bytes(app.body_payload()) + b"\n\n")
+                self.wfile.write(b"data: " + _cached_body_payload(app) + b"\n\n")
                 self.wfile.flush()
                 time.sleep(_BODY_STREAM_INTERVAL_SEC)
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
@@ -1770,6 +1837,10 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
                 pass
 
     def log_message(self, fmt: str, *args: Any) -> None:
+        LOGGER.debug("%s - %s", self.address_string(), fmt % args)
+
+    def log_error(self, fmt: str, *args: Any) -> None:
+        # keep-alive 空闲超时是预期行为，不要刷错误日志。
         LOGGER.debug("%s - %s", self.address_string(), fmt % args)
 
 
@@ -1883,6 +1954,10 @@ class _MjpegRequestHandler(BaseHTTPRequestHandler):
     # 关掉 Nagle：MJPEG 每帧是"头+JPEG+CRLF"的小包序列，等着 ACK 会白白
     # 增加 40–200 ms 延迟；图传对延迟敏感。
     disable_nagle_algorithm = True
+
+    def setup(self) -> None:
+        super().setup()
+        _harden_connection(self.connection, timeout=10.0)
 
     def do_GET(self) -> None:  # noqa: N802
         app = self.server.mjpeg_app  # type: ignore[attr-defined]

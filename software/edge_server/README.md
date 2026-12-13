@@ -759,18 +759,16 @@ L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排只负责
 “听懂 → 调能力 → 播报结果”。场景输出 `ScenarioEffect`，由
 `skill_executor.py` 统一翻译成 Action/Service/Topic；新增场景只写纯逻辑状态机。
 
-> **HTTP 页面的语音输入**：浏览器只在**安全上下文**（HTTPS 或 localhost）开放
-> Web Speech API / `getUserMedia`，所以用 `http://<pi>` 打开手柄页时，网页本身
-> 收不到麦克风——这是浏览器策略，改代码绕不过去。此时 🎙️ 会自动降级成
-> “语音指令”面板：点输入框后用手机键盘自带的 🎤 系统听写（或直接打字），
-> 再走同一条 `/api/voice` 场景链路，**不需要 HTTPS**。
-> 想用页面内麦克风实时识别，必须 HTTPS（自签证书需被手机信任）或 localhost；
-> 另一条路是给树莓派接离线 ASR、用机器人自己的蓝牙麦克风收音（需额外模型）。
-
-**入口都归一化成 command（见 §5.13）：**
+> **HTTP 页面的文字指令输入**：手柄页（`index.html`）不再调用浏览器麦克风，
+> 而是在手柄下方常驻一个文字输入框。直接打字（或点输入框后用手机键盘自带的 🎤
+> 系统听写）再发送即可：方向/停止/按键走 `/cmd`，找物/导航文本走
+> `/api/voice`，**不需要 HTTPS**。想做页面内的语音识别，可以给树莓派接离线 ASR、
+> 用机器人自己的蓝牙麦克风收音（需额外模型），再向 `/api/voice` 发文本。
+>
+> **入口都归一化成 command（见 §5.13）：**
 
 ```bash
-# 1) 手机网页语音按钮：说“帮我找一下拖鞋”（Web Speech API -> POST /api/voice）
+# 1) 手柄页文字指令框：输入“帮我找一下拖鞋”（POST /api/voice）
 # 2) 任意 HTTP 客户端（自然语言 -> command）：
 curl -X POST -H 'Content-Type: text/plain; charset=utf-8' \
   --data '帮我找一下拖鞋' http://$EDGE_SERVER_IP/api/voice
@@ -1271,8 +1269,8 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
 9. **健康反馈缺口**：机械臂 `/arm/joint_states` 尚未发布，健康接口显示 `unknown`；
    音箱/麦克风已接入 `/body/audio_status`、`/body/mic_status`，蓝牙未连接时显示
    `degraded`，连接并支持 HFP 后恢复 `ok`。
-10. **浏览器语音识别依赖 Web Speech API**：部分浏览器/HTTP 页面可能要求安全上下文或联网；
-   离线场景可用任意 ASR（Vosk/Whisper）发布 `/edge/voice_command`，场景层无需改动。
+10. **手柄页是文字指令**：页面不再调用 Web Speech / `getUserMedia`，没有 HTTPS 也能用；
+    需要语音时可由任意 ASR（Vosk/Whisper/手机键盘听写）把文本发到 `/api/voice`。
 
 ---
 
