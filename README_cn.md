@@ -126,7 +126,7 @@ Center Server 是一个独立的 SmolVLA HTTP 推理服务：
 - 模块参数在线修改，部分参数即时生效。
 
 <p align="center">
-  <img src="software/edge_server/twin.png" alt="数据孪生页面" width="620">
+  <img src="software/edge_server/twin.png" alt="数据孪生页面" width="860">
 </p>
 
 ### 🦾 场景：把桌上的水拿给主人
