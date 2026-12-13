@@ -76,9 +76,8 @@ const VOICE_PANEL_NOTES = {
         '也可以直接打字。',
     unsupported: '这个浏览器不支持网页语音识别（Web Speech API）。\n\n' +
         '可以点下面的输入框，用键盘/系统的 🎤 听写，或直接输入文字。',
-    denied: '麦克风权限被拒绝。\n\n' +
-        '请在浏览器/系统设置里允许麦克风后重试；也可以点下面输入框，' +
-        '用键盘 🎤 听写或直接输入文字。',
+    denied: '请在下面输入框，' +
+        '用键盘直接输入文字。',
 };
 
 // 语音文本 -> 动作/场景：浏览器识别与文字面板共用同一条链路。
@@ -162,9 +161,9 @@ function buildVoicePanel() {
     const overlay = document.createElement('div');
     overlay.className = 'rm-voice-overlay';
     overlay.innerHTML = [
-        '<div class="rm-voice-panel" role="dialog" aria-modal="true" aria-label="语音指令">',
+        '<div class="rm-voice-panel" role="dialog" aria-modal="true" aria-label="执行指令">',
         '  <div class="rm-voice-head">',
-        '    <span aria-hidden="true">🎙️</span><h3>语音指令</h3>',
+        '    <span aria-hidden="true">🛻</span><h3>执行指令</h3>',
         '    <button class="rm-voice-close" type="button" aria-label="关闭">×</button>',
         '  </div>',
         '  <p class="rm-voice-note"></p>',
