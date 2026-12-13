@@ -273,6 +273,15 @@ class TaskManagerNode(Node):
             )
 
     def on_mission_request(self, msg: TaskRequest):
+        # 全局 stop：取消正在跑的长任务；即使忙/非 auto 也要先处理取消。
+        if str(msg.task_type or "").strip().lower() in ("cancel", "stop"):
+            self._cancel_requested = True
+            self._cancel_active_subgoal()
+            if self._mission_active or self.sm.state.is_mission:
+                self.detail = "mission canceled by stop"
+                self.get_logger().info(self.detail)
+            self.publish_status()
+            return
         if self.mode != "auto" or self.emergency_stop or self._busy():
             self.get_logger().warn("ignore mission request while busy/not auto")
             return

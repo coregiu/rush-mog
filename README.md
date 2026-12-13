@@ -115,9 +115,10 @@ Phone speech / HTTP text
   → TTS: “Found the slippers.”
 ```
 
-Say “stop looking” to cancel; if the target is not found, the robot keeps
-exploring or exits safely. Speech recognition runs in the phone browser
-(Web Speech API), so motor noise does not degrade it; the Pi only receives text.
+Type “stop looking” to cancel; if the target is not found, the robot keeps
+exploring or exits safely. Commands are entered as text on the handset page
+(or posted to `/api/voice` by any external ASR), so motor noise does not
+degrade recognition; the Pi only receives text.
 
 ### 🧠 VLA inference center
 
@@ -144,6 +145,10 @@ The Center Server is a standalone SmolVLA HTTP inference service:
 - 20 Hz chassis telemetry: wheel speed, vehicle speed, odometry, motor direction;
 - Radar map, MJPEG video, runtime events, and scenario commands;
 - Online module parameter editing, with some parameters applied immediately.
+
+<p align="center">
+  <img src="software/edge_server/twin.png" alt="数据孪生页面" width="860">
+</p>
 
 ### 🦾 Scenario: bring the owner a bottle of water
 

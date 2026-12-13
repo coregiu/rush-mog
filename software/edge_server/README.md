@@ -450,9 +450,13 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 | `GET /api/yolo` | YOLO 状态：开关、模型、参数、最近一次统计 |
 | `GET /api/yolo/detections` | 最新检测框 + 帧尺寸/推理耗时；网页轮询即续租（停止轮询自动停推理） |
 | `POST /api/yolo` | 识别开关/参数：`enabled`、`conf`、`iou`、`fps`、`max_det`、`reset` |
-| `POST /api/voice` | 语音输入适配器（raw/form/JSON）→ 通用场景执行接口 |
+| `POST /api/command` | **统一命令入口**：`{command,args}` / `{commands:[...]}` / `{text}`（两层命令，见 §5.13） |
+| `GET /api/command` | 最近命令（`?limit=`，含回执状态） |
+| `GET /api/command/{id}` | 单条命令状态（本地结果 / 场景节点回执） |
+| `GET /api/command/catalog` | 两层命令目录（参数 schema、可用性） |
+| `POST /api/voice` | 语音/自然语言适配器：文本先解析成 command，再走统一路由 |
 | `GET /api/voice` | 场景状态快照 + `/center/scenario_status` 最近一帧 |
-| `POST /api/scenario/execute` | 文本场景指令（JSON/form/raw）→ `/edge/scenario_command` |
+| `POST /api/scenario/execute` | 文本适配器（兼容旧入口）：文本 → command → 统一路由 |
 | `GET /api/scenario` | 通用场景状态（含 `last_source`/`last_dispatch`） |
 | `GET /api/modules` | Edge + 同机 ROS 子系统 + 外部模块（CENTER） |
 | `GET/POST /api/modules/edge/params` | Edge 参数（运动保活、图传帧率） |
@@ -755,36 +759,36 @@ L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排只负责
 “听懂 → 调能力 → 播报结果”。场景输出 `ScenarioEffect`，由
 `skill_executor.py` 统一翻译成 Action/Service/Topic；新增场景只写纯逻辑状态机。
 
-> **HTTP 页面的语音输入**：浏览器只在**安全上下文**（HTTPS 或 localhost）开放
-> Web Speech API / `getUserMedia`，所以用 `http://<pi>` 打开手柄页时，网页本身
-> 收不到麦克风——这是浏览器策略，改代码绕不过去。此时 🎙️ 会自动降级成
-> “语音指令”面板：点输入框后用手机键盘自带的 🎤 系统听写（或直接打字），
-> 再走同一条 `/api/voice` 场景链路，**不需要 HTTPS**。
-> 想用页面内麦克风实时识别，必须 HTTPS（自签证书需被手机信任）或 localhost；
-> 另一条路是给树莓派接离线 ASR、用机器人自己的蓝牙麦克风收音（需额外模型）。
-
-**三条等价入口：**
+> **HTTP 页面的文字指令输入**：手柄页（`index.html`）不再调用浏览器麦克风，
+> 而是在手柄下方常驻一个文字输入框。直接打字（或点输入框后用手机键盘自带的 🎤
+> 系统听写）再发送即可：方向/停止/按键走 `/cmd`，找物/导航文本走
+> `/api/voice`，**不需要 HTTPS**。想做页面内的语音识别，可以给树莓派接离线 ASR、
+> 用机器人自己的蓝牙麦克风收音（需额外模型），再向 `/api/voice` 发文本。
+>
+> **入口都归一化成 command（见 §5.13）：**
 
 ```bash
-# 1) 手机网页语音按钮：说“帮我找一下拖鞋”（Web Speech API -> POST /api/voice）
-# 2) 任意 HTTP 客户端：
+# 1) 手柄页文字指令框：输入“帮我找一下拖鞋”（POST /api/voice）
+# 2) 任意 HTTP 客户端（自然语言 -> command）：
 curl -X POST -H 'Content-Type: text/plain; charset=utf-8' \
   --data '帮我找一下拖鞋' http://$EDGE_SERVER_IP/api/voice
 
-# 3) 任意 ASR 节点/脚本（离线 ASR 也可）：
+# 3) 统一命令入口（推荐；text 会解析成 command）：
+curl -X POST -H 'Content-Type: application/json' \
+  -d '{"text":"帮我找一下拖鞋","source":"text"}' \
+  http://$EDGE_SERVER_IP/api/command
+
+# 4) 任意 ASR 节点/脚本（离线 ASR 也可）：
 ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
   "{data: '帮我找一下拖鞋'}"
-
-# 4) 文本场景指令（dashboard「实时监控信息」输入框同一接口）：
-curl -X POST -H 'Content-Type: application/json' \
-  -d '{"text":"找拖鞋","source":"text"}' \
-  http://$EDGE_SERVER_IP/api/scenario/execute
 ```
 
 流程：
 
 ```text
-/api/voice、/api/scenario/execute 或 /edge/scenario_command
+/api/command（或 /api/voice、/api/scenario/execute、/cmd 适配器）
+  -> core/command.py：文本/JSON -> CommandRequest（两层命令）
+  -> 本地 atomic（move/vision/camera/speech/system）或 /edge/command
   -> scenario_node（IntentRouter + ScenarioRuntime）
      ├─ 找物/取消 -> FindObjectScenario -> /center/search_object
      ├─ 跟随     -> FollowPersonScenario -> search.object + navigate_to
@@ -952,6 +956,133 @@ metadata `names`，其次 `model/labels.txt`。模型许可证（COCO 权重 AGP
 > 手柄页（`/`）右下角 🦞 是快捷开关：开启后在小画面上叠框；点 YOLO 状态徽标可
 > 打开 `/yolo` 完整页面。旧版依赖 `/sdcard/tf.min.js` + COCO-SSD 的浏览器推理
 > 已移除（ESP32 时代遗留），现在统一走服务端 ONNX。
+
+### 5.13 统一命令层（两层：atomic / scenario）
+
+所有控制入口（手柄 `/cmd`、`/api/command`、`/api/voice`、dashboard 文本、
+ROS `/edge/command`）都先变成 `CommandRequest`，再交给 `CommandRouter`：
+
+- **一层 atomic**：`move.*`（底盘）、`vision.*`（物体识别）、`camera.*`（图像监控）、
+  `nav.*`、`map.control`、`arm.*`（未接入）、`speech.say`、`system.status`；
+- **二层 scenario**：`scenario.find/fetch/follow/mission/cancel/status/text`；
+- 语音/自然语言只是输入适配器：`core/command.py::CommandParser` 把文本解析成
+  command，解析不出具体命令时退化为 `scenario.text`。
+
+```bash
+# 目录（参数 schema / 可用性）
+curl -s http://$EDGE_SERVER_IP/api/command/catalog | python3 -m json.tool | head -40
+# 单条 / 批量 / 自然语言
+curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application/json' \
+  -d '{"command":"move.stop","source":"api"}'
+curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application/json' \
+  -d '{"commands":[{"command":"move.stop"},{"command":"scenario.cancel"}]}'
+curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application/json' \
+  -d '{"text":"帮我找一下拖鞋","source":"voice"}'
+# 最近 / 单条状态
+curl -s "http://$EDGE_SERVER_IP/api/command?limit=10" | python3 -m json.tool
+curl -s http://$EDGE_SERVER_IP/api/command/<request_id> | python3 -m json.tool
+```
+
+本地命令同步返回；`nav.*`/`map.*`/`arm.*`/`scenario.*` 转发给场景节点，
+`scenario_online=false` 时明确失败（`scenario.cancel`/`nav.cancel` 幂等跳过）。
+
+**stop 是全局停止**：`停/停止/全部停止/stop`、实车 **select 键**（`/cmd` 的
+`button:select:down` / `button:select:press`）都下发
+`move.stop → nav.cancel → scenario.cancel`，取消底盘运动、独立导航、搜索/场景；
+场景节点会 `cancel_all` 所有在跑的技能调用，并通知 task_manager 取消长任务。
+`button:stop:down`（页面加载/隐藏兜底）仍只做普通停车，避免误取消场景。直接调
+`move.stop` 也只停车（内部自动停车/兼容旧 API）。
+`camera.snapshot` 的 base64 只在当次响应返回，命令历史里会省略大字段。
+完整设计（命令信封、分层、路由、语音规则、兼容矩阵、限制）见
+[`docs/DESIGN.md`](docs/DESIGN.md) §2.11。
+
+### 5.14 自主找人/找物链路（`rush-mog-autonomy.service`）
+
+`edge_server.service` 只跑网页/图传/串口；找人/找物还需要一套自主节点。
+新增 [`launch/autonomy.launch.py`](launch/autonomy.launch.py) 和
+[`software/tools/systemd/rush-mog-autonomy.service`](../tools/systemd/rush-mog-autonomy.service)：
+
+```bash
+# 安装（仓库源码更新后）
+scp software/tools/systemd/rush-mog-autonomy.service ubuntu@<pi>:/tmp/
+ssh ubuntu@<pi> 'sudo cp /tmp/rush-mog-autonomy.service /etc/systemd/system/ && \
+  sudo systemctl daemon-reload && sudo systemctl enable --now rush-mog-autonomy'
+# 手动等价命令（调试用）
+ros2 launch edge_server autonomy.launch.py config_file:=/opt/edge_server/config/deploy.yaml
+```
+
+启动节点：SLAM、velocity_mux、localization、map_manager、navigation、
+target_detector（YOLO ONNX）、object_search、scenario、safety、task_manager。
+链路：
+
+```text
+/api/command {"text":"帮我找下人在哪里"}
+  -> CommandParser: scenario.find {target: person}
+  -> scenario_node -> /center/search_object (object_search_node)
+  -> SLAM 建图 / frontier 探索 -> /center/navigate_to -> /nav/cmd_vel
+  -> velocity_mux -> /cmd_vel -> edge_server_node -> STM32
+  -> 找到人：/body/say（机器人 TTS）+ 网页 speechSynthesis（兜底）
+```
+
+**前提（硬性）**：
+
+1. `/scan` 必须有数据。`ros2 topic hz /scan` 要稳定 ~8–10 Hz；没有雷达数据时
+   SLAM 不发布 `/map`，搜索会停在 `waiting_map`，40 s 后失败。诊断：
+   ```bash
+   ros2 topic echo /lidar/status --once   # state 必须是 ok
+   sudo systemctl stop rush-mog-lidar
+   sudo python3 /opt/edge_server/tools/lidar_probe.py --ports /dev/rush_lidar --bauds 921600
+   sudo systemctl start rush-mog-lidar
+   ```
+   `bytes=0` = 雷达没供电/没接线/电机不转：检查 5V、共地、雷达 TX→GPIO9(pin21)。
+2. `edge_server` 要发布 `/odom` 和 TF `odom→base_link`；相机 `/camera/color/image_raw`
+   与深度 `/camera/depth/image_raw` 正常。
+3. 机器人蓝牙音箱在线时，`/body/say` 会走机器人 TTS；离线时页面用浏览器
+   `speechSynthesis` 播报“找到了/没找到”。
+
+**无雷达应急（降级模式）**：雷达故障时可用深度相机生成前向 ~60° 的 `/scan`，
+让建图/定位/导航链路先跑起来（仅限开阔场地、低速）：
+
+```bash
+sudo systemctl stop rush-mog-lidar          # 必须停：两个 /scan 发布者会冲突
+ros2 launch edge_server autonomy.launch.py \
+  config_file:=/opt/edge_server/config/deploy.yaml \
+  start_depth_scan:=true start_task_manager:=false
+```
+
+对应节点 `depth_scan_node` 与配置 `edge_server.depth_scan`（横带高度、量程、
+角度裁剪）。**局限**：只有前向视场，侧后方无数据；窄小/玻璃/反光/强光环境会
+出现 `no reachable frontier` 或误停，不能替代真实 360° 雷达。实测在桌边/玻璃
+隔断旁会因视场不足无法探索——这种场景请先修复雷达。
+
+常驻降级服务（本机当前使用）：`rush-mog-autonomy-depth.service` 会
+`Conflicts=rush-mog-lidar.service`，启动时自动停雷达；已 `enable`。雷达修好后切回：
+
+```bash
+sudo systemctl disable --now rush-mog-autonomy-depth
+sudo systemctl enable --now rush-mog-lidar
+sudo systemctl enable --now rush-mog-autonomy
+```
+
+> index 报“场景节点未在线”时，先看 `systemctl status rush-mog-autonomy-depth`
+> （或 `rush-mog-autonomy`）；场景节点就在这套自主栈里，栈没跑就一定是离线。
+
+验证顺序：
+
+```bash
+ros2 node list | grep -E 'scenario|object_search|navigation|target_detector|slam_toolbox'
+ros2 topic hz /map                       # SLAM 有图
+ros2 topic echo /center/localization_status --once   # quality>=0.35, tf_ok=true
+ros2 topic echo /center/target_detections --once     # detections 里有 person
+curl -s -X POST http://<pi>/api/command -H 'Content-Type: application/json' \
+  -d '{"text":"帮我找下人在哪里","source":"voice"}'
+curl -s http://<pi>/api/scenario | python3 -m json.tool   # state=searching/found
+```
+
+> 部署配置 `deploy.yaml` 通过 `extends` 继承安装目录的 `robot.yaml`，现场只覆盖
+> 硬件与阈值（`perception.detector: yolo`、`model_path: yolov8n.onnx`、
+> `min_confidence`、`navigation.backend: direct` 等）；改阈值后重启
+> `rush-mog-autonomy`，不用重启网页服务。
 
 ---
 
@@ -1138,8 +1269,8 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
 9. **健康反馈缺口**：机械臂 `/arm/joint_states` 尚未发布，健康接口显示 `unknown`；
    音箱/麦克风已接入 `/body/audio_status`、`/body/mic_status`，蓝牙未连接时显示
    `degraded`，连接并支持 HFP 后恢复 `ok`。
-10. **浏览器语音识别依赖 Web Speech API**：部分浏览器/HTTP 页面可能要求安全上下文或联网；
-   离线场景可用任意 ASR（Vosk/Whisper）发布 `/edge/voice_command`，场景层无需改动。
+10. **手柄页是文字指令**：页面不再调用 Web Speech / `getUserMedia`，没有 HTTPS 也能用；
+    需要语音时可由任意 ASR（Vosk/Whisper/手机键盘听写）把文本发到 `/api/voice`。
 
 ---
 

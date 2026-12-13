@@ -20,7 +20,8 @@ const API = {
   body: '/api/body',
   bodyStream: '/api/body/stream',
   radar: '/api/radar',
-  scenario: '/api/scenario/execute',
+  // 所有控制入口统一走 command（text 会被解析成 two-layer command）
+  scenario: '/api/command',
   scenarioStatus: '/api/scenario',
   speaker: '/api/speaker',
   speakerAction: (action) => `/api/speaker/${encodeURIComponent(action)}`,

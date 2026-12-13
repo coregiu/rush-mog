@@ -196,11 +196,11 @@ emergency_stop / updated_ms`。
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
-│ L4 接入/交互层                                                        │
-│  手机语音 Web Speech、POST /api/voice、POST /api/scenario/execute、   │
-│  dashboard 文本输入、VLA / 外部 ASR、未来调度器                       │
+│ L4 接入/交互层：统一命令层（Command）                                 │
+│  /cmd、/api/command、/api/voice、dashboard 文本、ROS /edge/command    │
+│  语音/自然语言先解析成 command，再路由；本地原子命令 or 转 L3          │
 └───────────────────────────────┬──────────────────────────────────────┘
-                                │ 文本 / JSON / 状态
+                                │ CommandRequest / 文本 / JSON / 状态
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │ L3 场景编排层（scenario_node + core/scenarios/*）                     │
 │  IntentRouter → ScenarioRuntime → Scenario（纯状态机）→ ScenarioEffect │
@@ -228,7 +228,7 @@ emergency_stop / updated_ms`。
 
 | 层 | 职责 | 主要位置 |
 |---|---|---|
-| L4 交互/接入 | 语音/HTTP/网页/dashboard，只收发文本与状态 | `web/`、`edge_server/edge_web.py` |
+| L4 交互/接入 | 统一命令层（两层命令、参数校验、路由）；网页/语音/文本只是输入适配 | `core/command.py`、`edge_server/edge_web.py`、`web/` |
 | L3 场景编排 | 解析意图、推进场景状态机、决定“说什么/下一步做什么” | `core/scenarios/`、`ros_nodes/scenario_node.py`、`skill_executor.py` |
 | L2b 组合能力 | 搜索、导航、探索等通用组合，可被任意场景复用 | `core/object_search.py`、`core/nav_supervisor.py` 等 + `ros_nodes/*_node.py` |
 | L2a 原子能力 | 底盘、定位、建图控制、检测、播报、安全、健康 | `core/*.py` + `ros_nodes/*_node.py` |
@@ -319,7 +319,7 @@ endpoint 解析优先级：`scenario.*` 显式配置 > `skills.<id>.endpoint` > 
 
 | 能力 | 纯逻辑 | ROS/进程适配 | 对外契约 |
 |---|---|---|---|
-| 语音输入 | 浏览器 Web Speech / 外部 ASR | `audio.js` → `POST /api/voice`；或外部节点发布 | `/edge/voice_command`、`/edge/scenario_command` |
+| 文字/语音输入 | 浏览器文字指令输入框（原 Web Speech 已移除）/ 外部 ASR | `command.js` → `POST /api/voice`；或外部节点发布 | `/edge/voice_command`、`/edge/scenario_command` |
 | 意图解析 | `instruction_parser.py`、`scenarios/framework.py` | `scenario_node` 内调用 | `Intent` / `MissionSpec` |
 | 语音播报/音箱 | `speaker.py` | `edge_server_node` | `/body/say`、`/api/speaker/*`、`/body/audio_status` |
 | 麦克风录音 | `microphone.py` | `edge_server_node` | `/api/microphone/*`、`/edge/audio`、`/body/mic_status` |
@@ -764,31 +764,143 @@ Pi 可用 hostapd/dnsmasq 提供 `RUSH-MOG` AP（`${EDGE_SERVER_IP}`），也可
 - 旧的 `base_bridge_node`（二进制串口）仅作为历史兼容保留，
   `robot.yaml` 默认 `base.transport=edge_serial`。
 
-### 2.11 交互/接入层（L4）
+### 2.11 交互/接入层（L4）：统一命令（Command）
 
-项目早期尝试过车载 ASR，但电机噪声导致识别率很差；当前把**语音识别**放在手机/终端
-（Web Speech API），树莓派只接收文本：
+#### 2.11.1 一条原则：所有控制入口都是 command
 
-- 识别算力在手机，不占树莓派；
-- 不受电机噪声影响；
-- 任何能发 HTTP 的终端都能当语音入口。
-
-三条等价入口最终都进入同一个场景节点：
+改造前有三条并行入口（手柄 `/cmd`、语音 `/api/voice`、场景
+`/api/scenario/execute`），各自解析、各自发布 topic，参数校验和错误码不统一。
+现在统一为一条链路：
 
 ```text
-A. 手机网页语音
-   Web Speech API → POST /api/voice {"text":"帮我找一下拖鞋"}
-   → edge_server_node 发布 /edge/voice_command
-
-B. 任意 HTTP 客户端
-   curl -X POST -d '帮我找一下拖鞋' http://<pi>/api/voice
-
-C. 任意 ASR 节点/脚本
-   ros2 topic pub /edge/voice_command std_msgs/String "{data: '帮我找一下拖鞋'}"
+网页手柄 /cmd ─────┐
+POST /api/command ─┤
+POST /api/voice ───┼─> CommandRequest(command, args, source, request_id)
+dashboard 文本 ────┤            │
+ROS /edge/command ─┘            ▼
+                        CommandRouter（本地 atomic / 转发 scenario）
+                                │
+              ┌─────────────────┴──────────────────┐
+         Edge 本地能力                        scenario_node（L3）
+   move / vision / camera / speech / system   scenario.* / nav.* / map.* / arm.*
 ```
 
-场景节点以 1 Hz（变化即发）发布 `/center/scenario_status`，Edge Server 缓存后由
-`GET /api/voice` / `GET /api/scenario` 返回；网页不需要轮询 ROS。
+- 语音/自然语言**不再是独立通道**：`CommandParser` 先把文本解析成 command
+  （例如“帮我找一下拖鞋” → `scenario.find {target:"slipper"}`），再走同一个
+  router；解析不出具体命令时退化为 `scenario.text`。
+- 解析结果带 `parsed` 字段，网页/日志能直接看到“这句话被理解成了哪条命令”。
+- 手柄按键（`button:up:down`）也先变成 `move.button` 再执行，旧协议只是适配器。
+
+#### 2.11.2 命令信封与响应
+
+`POST /api/command` 与 ROS `/edge/command` 支持单条、批量、文本三种形态：
+
+```json
+{"command": "move.forward", "args": {"level": 3, "duration_ms": 1500}, "source": "web"}
+{"commands": [{"command": "move.stop"}, {"command": "scenario.cancel"}]}
+{"text": "帮我找一下拖鞋", "source": "voice"}
+```
+
+响应（批量时 `results` 有多条）：
+
+```json
+{
+  "ok": true, "accepted": true, "status": "ok",
+  "request_id": "cmd-...", "source": "voice", "text": "...", "parsed": "scenario.find",
+  "commands": [{"command": "scenario.find", "args": {"target": "slipper"}}],
+  "results": [{
+    "request_id": "cmd-...-1", "command": "scenario.find", "layer": "scenario",
+    "ok": true, "status": "forwarded", "message": "已转交场景节点", "data": {}
+  }],
+  "scenario_online": true
+}
+```
+
+- `status`：`ok / forwarded / skipped / unavailable / rejected / failed`；
+  批量另有 `partial`；
+- `scenario_online=false` 时 remote 命令明确失败；但 `scenario.cancel` /
+  `nav.cancel` 视为**幂等跳过**（`skipped`，`ok=true`），避免场景节点没起时
+  “停”这一条反而报错；
+- 每条命令有独立 `request_id`：`GET /api/command/{id}` 查最近状态，
+  场景节点用 `/edge/command_result` 回执回填；`GET /api/command` 列最近 N 条。
+
+#### 2.11.3 两层命令
+
+| 层 | 命令域 | 执行位置 | 说明 |
+|---|---|---|---|
+| 一层 atomic | `move.*` | Edge 本地（STM32 串口） | 前进/后退/横移/转向/斜向/速度/raw/按键/摇杆/停车 |
+|  | `vision.*` | Edge 本地（YoloService） | 开关识别、状态、最近目标 |
+|  | `camera.*` | Edge 本地 | 图传状态、抓帧（base64） |
+|  | `nav.*` | Edge 缓存 + scenario_node | `nav.goto/nav.cancel` 转发；`nav.status` 读 `/center/nav_status` |
+|  | `map.control` | scenario_node | 建图 start/stop/save/load/reset |
+|  | `arm.*` | scenario_node（未接入） | 返回 `unavailable`，不伪造成功 |
+|  | `speech.say` / `system.status` | Edge 本地 | TTS / 状态快照 |
+| 二层 scenario | `scenario.find/fetch/follow/mission/cancel/status/text` | scenario_node（status 读 Edge 缓存） | 场景编排，沿用 L3 状态机与技能目录 |
+
+完整参数、枚举、默认值以 `edge_server/core/command.py::CATALOG` 为准；运行时用
+`GET /api/command/catalog` 取（含 `available` 与 `args` schema）。
+
+约定：
+
+- 命令 id 为 `<domain>.<verb>[.<qualifier>]`；
+- 参数在目录里声明类型/范围/枚举/默认值，**未知参数直接 400**；
+- 运动命令 `level` 0..9（0=固件默认速度）、`duration_ms` 到点自动停车；
+  语音说“前进”默认 2000 ms，避免一句话让车一直跑；
+- 一层/二层是**语义**划分：`nav.goto` 是一层原子能力，
+  `scenario.mission{navigate}` 是二层的长任务编排。
+
+#### 2.11.4 自然语言 → command（语音适配）
+
+`CommandParser.parse_text` 的优先级（先安全、后语义）：
+
+1. 裸停车词（停/停下/停止/全部停止/停止所有/急停/stop/stop all）→ **全局 stop 批**：
+   `move.stop` + `nav.cancel` + `scenario.cancel`；
+2. `选择` / `select`（实车 select 键）→ 同一个全局 stop 批，不再当普通 `move.button`；
+3. 取消短语（别找了/停止跟随/取消寻找/stop searching）→ 同一个全局 stop 批；
+3. 按键口令（三角/方块/开始/选择…）→ `move.button`；
+4. 方向词（前进/后退/左转/右转/左移/右移）→ `move.*`（2 s）；
+5. 加速/减速 → `move.speed`；
+6. `IntentRouter`：找物/取物/跟随 → `scenario.find/fetch/follow`；
+   建图/探索/去某地/回家 → `scenario.mission`；
+7. 兜底 → `scenario.text`（原样交给 L3 回答“不是场景任务”）。
+
+**全局 stop 语义**：停车词不再依赖“当前是否有活动场景”的状态回灌，固定下发
+`move.stop`（底盘立即停）→ `nav.cancel`（取消独立导航）→ `scenario.cancel`
+（场景节点取消活动场景，并 `cancel_all` 搜索/导航/建图等技能调用、向
+task_manager 发取消请求）。`/cmd` 的 `button:select:down` / `button:select:press`
+（实车习惯：**select 键就是 stop**）走同一条全局批；`button:stop:down`（页面
+加载/隐藏兜底）只做普通停车，不取消场景。直接调 `move.stop` 也只停车。
+
+入口兼容矩阵：
+
+| 入口 | 现在怎么处理 |
+|---|---|
+| `POST /cmd`（button/stick/raw） | `legacy_request()` → `move.button/stick/raw`，仍走同一 router |
+| `POST /api/command` | 新规范入口（JSON/表单/纯文本均可） |
+| `POST /api/voice` | 文本 → command；响应保留 `accepted/text/source/scenario_online/scenario`，新增 `parsed/commands/results` |
+| `POST /api/scenario/execute` | 同上（source=text） |
+| dashboard 文本输入 | 改调 `/api/command`，body `{text,source}` |
+| ROS `/edge/voice_command`、`/edge/scenario_command` | scenario_node 继续订阅（外部 ASR/旧脚本兼容） |
+| ROS `/edge/command` | 新规范入口（JSON 批量命令） |
+
+> 手柄页已改为常驻“文字指令”输入框（不再依赖 Web Speech / HTTPS）；
+> 需要语音时用手机键盘自带听写或外部 ASR 把文本发到 `/api/voice`，最终都归一化成 command（见 README §5.10）。
+
+#### 2.11.5 为什么这样分层
+
+- **入口统一**：新增终端（HTTP/ROS/语音/脚本）不用再写一套解析；
+- **校验集中**：参数范围/枚举/默认值只在 `CATALOG` 维护，错误码统一；
+- **语音可测**：文本 → command 是纯函数，不需要音频/ROS 就能单测；
+- **异步边界清晰**：本地能力同步返回；场景/导航/机械臂转发给 L3，用
+  `request_id` + `/edge/command_result` + `GET /api/command/{id}` 追踪；
+- **安全兜底**：停车/取消优先、语音运动 2 s、`duration_ms` 到期自动停车。
+
+当前限制：
+
+- `arm.*` 尚未接入机械臂，目录中 `available=false`，命令返回 `unavailable`；
+- `nav.goto` / `map.control` 的完成状态目前靠 `/center/nav_status` 与场景状态
+  观察，`GET /api/command/{id}` 只保证“已转发/已受理”；
+- `/cmd` 的高频按键/摇杆仍逐条变成 command，额外开销只有一次 dict 查表。
 
 ---
 
@@ -1331,7 +1443,7 @@ health_monitor_node
 
 - `POST /api/voice` / `POST /api/scenario/execute` 行为不变；
 - `GET /api/voice` / `GET /api/scenario` 返回 `/center/scenario_status` 最近一帧；
-- `web/audio.js`、`web/dashboard.js` 已识别 `following/lost/at_object/picking/
+- `web/command.js`、`web/dashboard.js` 已识别 `following/lost/at_object/picking/
   returning/placing` 等新状态；只改显示，不改接口。
 
 **配置：** `scenario.*`（topic、时长、standoff、播报开关、`follow.*`、`fetch.*`、
@@ -1443,14 +1555,11 @@ safety_manager_node → /safety/cmd_vel_override → velocity_mux_node → /cmd_
 
 场景层不能绕过它；急停时场景节点也会收到 `/center/safety_state` 并取消搜索。
 
-### 6.7 语音找东西端到端
+### 6.7 找东西端到端（文字/语音入口）
 
 ```text
-手机麦克风
-  │ Web Speech API
-  ▼
-POST /api/voice  "帮我找一下拖鞋"
-  │
+手柄页文字输入（手机键盘 🎤 听写可选）
+  │ POST /api/voice  "帮我找一下拖鞋"
   ▼
 edge_server_node ──publish──► /edge/voice_command
   │
@@ -1644,10 +1753,10 @@ scenario_node（兼容名 voice_scenario_node）
 
 | 文件 | 作用 |
 |---|---|
-| `web/index.html` | 手柄页；按钮/摇杆事件、`/cmd` 发送、stop beacon |
+| `web/index.html` | 手柄页；按钮/摇杆事件、`/cmd` 发送、stop beacon、文字指令输入框 |
 | `web/ps2.js` / `ps2.css` | 手柄视觉与交互 |
 | `web/dashboard.html` / `dashboard.js` | 数字孪生：EDGE + ROS 2 合并节点、BOM 硬件矩阵、蓝牙音箱/语音播报/麦克风录音面板 |
-| `web/audio.js` | 音频控制（与运动链路独立） |
+| `web/command.js` | 文字指令输入（`/cmd` 动作 + `/api/voice` 场景） |
 | `web/yolo.html` / `yolo-page.js` / `yolo.css` | `/yolo` 识别页：图传 + 叠框 + 阈值/帧率/模型信息 |
 | `web/yolo-common.js` | 页面共用的 `/api/yolo` 客户端与画框（手柄页 🦞 也复用） |
 | `web/yolo.js` | 手柄页 🦞 快捷开关：调用服务端 ONNX 推理并叠框（不再依赖 tfjs/COCO-SSD） |
@@ -1910,7 +2019,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | 场景节点未启动 | `GET /api/scenario` 返回 `scenario_online=false`，指令只入队不执行 |
 | TTS/音箱不可用 | 仍发布状态；网页显示结果，日志记录失败 |
 | 急停（任意场景） | 立即取消当前场景并播报该场景的 `emergency_speech`（找物为“已急停，停止寻找”） |
-| 浏览器不支持 Web Speech | 用 `/api/voice` 文本入口或外部 ASR 发布 topic |
+| 需要语音输入 | 手柄页文字框 + 手机键盘听写，或外部 ASR 把文本 POST 到 `/api/voice` |
 | 浏览器语音需要联网 | 可改用外部离线 ASR（Vosk/Whisper）发布 `/edge/voice_command`，场景层无需改动 |
 | 找不到 label | 使用支持该 label 的检测器（YOLO 自定义模型/YOLO-World），并保持 `instruction.object_labels` 的 canonical label 与检测输出一致 |
 
@@ -2157,7 +2266,7 @@ python3 tests/scenario_chain_check.py
 | `setup.py` | 新增 `scenario_node`，`voice_scenario_node` 指向同一 main |
 | `launch/edge_server.launch.py` | executable 改 `scenario_node`，参数名不变 |
 | `config/robot.yaml` / `config/config.yaml` | 增加 scenario.follow/fetch/skills，更新 expected_nodes |
-| `web/dashboard.js` / `web/audio.js` | 识别 following/lost/picking/returning 等新状态；只改显示，不改接口 |
+| `web/dashboard.js` / `web/command.js` | 识别 following/lost/picking/returning 等新状态；只改显示，不改接口 |
 
 ### 15.3 兼容性
 
@@ -2318,7 +2427,7 @@ ros2 launch edge_server sim_stack.launch.py
 
 ```text
 L4 接入
-  web/dashboard.html / web/audio.js
+  web/dashboard.html / web/command.js
   edge_server/edge_web.py（HTTP 路由）
   ros_nodes/edge_server_node.py（/api/voice、/api/scenario/execute）
         │ /edge/scenario_command

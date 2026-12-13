@@ -80,6 +80,61 @@ class ColorBlobDetector:
         return detections
 
 
+class OnnxYoloDetector:
+    """YOLOv8 ONNX 适配器（onnxruntime，无 torch/ultralytics）。
+
+    目标检测节点（``target_detector_node``）在树莓派上用这个；模型默认取
+    ``share/edge_server/model/yolov8n.onnx``。类别名来自模型 metadata，输出
+    统一成归一化 bbox，后续交给 TargetLocalizer 做测距/投影。
+    """
+
+    backend = "onnxruntime"
+
+    def __init__(
+        self,
+        model_path: str = "",
+        allowed_labels=None,
+        conf: float = 0.35,
+        threads: int = 2,
+        max_det: int = 50,
+    ):
+        from edge_server.core.yolo_onnx import YoloOnnxDetector, resolve_model_path
+
+        self.model_path = resolve_model_path(model_path or "")
+        self.allowed = {str(item).strip() for item in (allowed_labels or []) if str(item).strip()}
+        self.conf = float(conf)
+        self._detector = YoloOnnxDetector(
+            self.model_path,
+            conf=self.conf,
+            max_det=int(max_det),
+            threads=int(threads),
+        )
+        self._detector.load()
+        self.model = self._detector  # 兼容旧字段/日志
+
+    def detect(self, image_bgr) -> List[Detection]:
+        if image_bgr is None or getattr(image_bgr, "size", 0) == 0:
+            return []
+        items = self._detector.detect(image_bgr, conf=self.conf)
+        detections: List[Detection] = []
+        for item in items:
+            label = str(item.get("label") or "")
+            if self.allowed and label not in self.allowed:
+                continue
+            nx, ny, nw, nh = item.get("norm") or (0.0, 0.0, 0.0, 0.0)
+            if nw <= 0 or nh <= 0:
+                continue
+            detections.append(
+                Detection(
+                    label=label,
+                    confidence=float(item.get("score") or 0.0),
+                    bbox=(float(nx), float(ny), float(nx + nw), float(ny + nh)),
+                )
+            )
+        detections.sort(key=lambda d: d.confidence, reverse=True)
+        return detections
+
+
 class YoloDetector:
     """可选 YOLO 适配器。需要自行安装 ultralytics 并提供模型文件。"""
 
@@ -171,11 +226,33 @@ def make_detector(cfg: Optional[dict], logger=None):
     if kind == "none":
         return None
     if kind == "yolo":
+        model_path = str(cfg.get("model_path", "") or "")
+        allowed = [
+            str(item).strip()
+            for item in (cfg.get("allowed_labels") or [])
+            if str(item).strip()
+        ]
+        conf = float(cfg.get("min_confidence", 0.35))
+        threads = int(cfg.get("yolo_threads", 2))
+        # ONNX 优先：树莓派没有 torch/ultralytics，装 onnxruntime 即可。
+        if not model_path or model_path.lower().endswith(".onnx"):
+            try:
+                return OnnxYoloDetector(
+                    model_path or "yolov8n.onnx",
+                    allowed_labels=allowed,
+                    conf=conf,
+                    threads=threads,
+                )
+            except Exception as exc:  # noqa: BLE001
+                if logger is not None:
+                    logger.warning(
+                        f"ONNX YOLO unavailable ({exc}); trying ultralytics"
+                    )
         try:
             return YoloDetector(
-                str(cfg.get("model_path", "")),
-                allowed_labels=cfg.get("allowed_labels") or targets.keys(),
-                conf=float(cfg.get("min_confidence", 0.35)),
+                model_path,
+                allowed_labels=allowed or None,
+                conf=conf,
             )
         except Exception as exc:  # noqa: BLE001
             if logger is not None:

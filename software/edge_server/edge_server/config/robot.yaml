@@ -144,7 +144,9 @@ edge_server:
     camera:
       enabled: true
       topic: "/camera/color/image_raw"
-      fps: 10
+      # Pi 4B 满负荷时相机只有 4–7Hz；图传编码再按 10fps 跑会反过来抢相机 CPU。
+      # 5fps 足够看路/对位，且与相机实际帧率匹配。
+      fps: 5
       quality: 65
       stream_width: 480            # MJPEG 输出宽度（0=原始 640）；只影响图传，不影响感知
       stream_height: 0             # 0=按宽度等比缩放（480 -> 360）
@@ -290,6 +292,23 @@ edge_server:
       obstacle_stop_distance: 0.35
       obstacle_slow_distance: 0.8
 
+  # ---------------------------------------------------------------- 降级扫描
+  # 雷达故障/未接线时，用深度相机中间横带生成前向 ~60° 的 LaserScan。
+  # 启动前必须停掉 rush-mog-lidar（两者都发 /scan）；只能低速演示。
+  depth_scan:
+    depth_topic: "/camera/depth/image_raw"
+    camera_info_topic: "/camera/color/camera_info"
+    scan_topic: "/scan"
+    scan_frame: "base_link"       # 必须是水平帧；光学帧的 x-y 是竖直面
+    row_ratio: 0.5
+    row_band_px: 24
+    range_min_m: 0.15
+    range_max_m: 6.0
+    # 5Hz 足够 SLAM/避障（降级直航限速 0.18 m/s）；10Hz 时每帧都要
+    # cv_bridge 转换 640x480 深度，Pi 4B 上约多占 0.15 个核。
+    publish_rate: 5.0
+    angle_limit_deg: 32.0
+
   # ---------------------------------------------------------------- 目标检测
   perception:
     enabled: true
@@ -312,6 +331,10 @@ edge_server:
     open_vocab_labels: ["cup", "bottle", "slipper", "remote", "keys", "bag", "phone"]
     publish_rate: 10.0
     min_confidence: 0.5
+    # Pi 4B 上 YOLO 一帧 ~0.5s：只在找物 action 活跃（/center/search_status
+    # 或 /task/request）时推理，空闲时让出 CPU 给相机/导航；超时后自动停。
+    gate_on_search: true
+    search_idle_timeout_sec: 15.0
     lidar_window_deg: 6.0
     prefer_lidar: true
     position_frame: "map"
@@ -399,9 +422,17 @@ edge_server:
   # 分层：web/ASR -> /edge/scenario_command -> scenario_node(L3)
   #       -> /center/{search_object,navigate_to,explore}(L2) -> /body/say
   # 场景只做编排；能力是否可用由 skills 段声明，缺失时诚实降级。
+  # 统一命令层（两层：atomic 原子能力 / scenario 场景编排）
+  # 历史结果供 GET /api/command、/api/command/{id} 查询
+  command:
+    history_size: 100
+
   scenario:
     voice_topic: "/edge/voice_command"          # 兼容：外部 ASR/旧接口
-    command_topic: "/edge/scenario_command"  # 通用场景指令（JSON: text/source/request_id）
+    command_topic: "/edge/scenario_command"  # 旧版场景文本 topic（兼容）
+    # 统一命令层：所有入口都变成 command，Edge -> scenario_node 走这两个 topic
+    unified_command_topic: "/edge/command"
+    command_result_topic: "/edge/command_result"
     mission_request_topic: "/center/mission_request"
     search_action: "/center/search_object"
     explore_action: "/center/explore"
@@ -589,18 +620,20 @@ edge_server:
     devices:
       camera:
         type: camera
-        topic: "/camera/color/image_raw"
-        message_type: "sensor_msgs/msg/Image"
-        # Pi 4B 单线程 MJPEG 解码实测 7–10 Hz；x86_64 可达 15。min_rate_ratio=0.5，
-        # 设为 10 时 5 Hz 以上即 ok，不会因 Pi 的 10 Hz 上限误报 degraded。
-        expected_rate_hz: 10.0
+        # 用 CameraInfo 测出帧率：与图像 1:1 发布、只有几百字节，不会像 640x480
+        # 图像那样在 Pi 4B 的 best-effort DDS 上被丢弃（那会把 15Hz 误报成 1–2Hz）。
+        topic: "/camera/color/camera_info"
+        message_type: "sensor_msgs/msg/CameraInfo"
+        # 彩色流按 15fps 出帧；min_rate_ratio=0.5，7.5Hz 以上即 ok。
+        expected_rate_hz: 15.0
         timeout_sec: 2.0
         required: true
       depth_camera:
         type: camera
-        topic: "/camera/depth/image_raw"
-        message_type: "sensor_msgs/msg/Image"
-        expected_rate_hz: 10.0
+        topic: "/camera/depth/camera_info"
+        message_type: "sensor_msgs/msg/CameraInfo"
+        # Astra Pro 640x480 深度只有 30fps 一档（15fps 不支持 1mm 格式）。
+        expected_rate_hz: 20.0
         timeout_sec: 2.0
         required: false
         description: "Astra Pro depth stream"

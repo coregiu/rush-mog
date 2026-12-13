@@ -166,14 +166,24 @@
                     <div id="yolo-btn" class="h-full bg-ps2green rounded-md flex items-center justify-center text-white font-bold text-xl md:text-4xl transition-all duration-100 active:scale-95 cursor-pointer" title="Toggle YOLO Detection">&#x1F99E;</div>
                 </div>
 
-                <div class="flex flex-col h-[60px] md:h-[60px] w-14 md:w-16 shrink-0">
-                    <div id="voice-btn" class="h-full bg-ps2red rounded-md flex items-center justify-center text-white font-bold text-xl md:text-4xl transition-all duration-100 active:scale-95 cursor-pointer">&#x1F399;&#xFE0F;</div>
-                </div>
-
                 <div class="flex flex-col h-[60px] md:h-[60px] w-12 md:w-16 shrink-0">
                     <div id="r1" class="h-1/2 bg-ps2black rounded-md flex items-center justify-center text-white font-bold text-sm transition-all duration-100 active:scale-95">R1</div>
                     <div id="r2" class="h-1/2 bg-ps2dark rounded-md flex items-center justify-center text-white font-bold text-sm mt-0.5 transition-all duration-100 active:scale-95">R2</div>
                 </div>
+            </div>
+
+            <!-- 文字指令输入（替代原语音按钮）：普通动作走 /cmd，找物/导航走场景节点 -->
+            <div class="mt-3 md:mt-4">
+                <form id="command-form" class="flex items-stretch gap-2 w-full">
+                    <input id="command-input" type="text" maxlength="200" autocomplete="off"
+                           enterkeyhint="send" aria-label="文字指令输入"
+                           placeholder="输入指令：前进 / 停止 / 帮我找一下拖鞋"
+                           class="flex-1 min-w-0 h-11 md:h-12 px-3 rounded-md bg-ps2black text-white placeholder-gray-500 border-2 border-gray-700 focus:border-ps2green outline-none text-sm md:text-base"
+                           style="user-select:text;-webkit-user-select:text;">
+                    <button id="command-send" type="submit"
+                            class="h-11 md:h-12 px-5 md:px-7 rounded-md bg-ps2green text-ps2black font-bold text-sm md:text-base active:scale-95 transition-all duration-100 shrink-0">发送</button>
+                </form>
+                <div id="command-status" class="mt-1 text-xs md:text-sm text-ps2dark" aria-live="polite">支持：前进 / 后退 / 向左 / 向右 / 停止，以及“帮我找…” / “去…”场景指令</div>
             </div>
         </div>
     </div>
@@ -210,7 +220,7 @@
             }
         }
 
-        // 兼容旧缓存 audio.js：旧版可能会调用 postControl('hold')，这里直接忽略心跳
+        // 兼容旧缓存脚本：旧版可能会调用 postControl('hold')，这里直接忽略心跳
         function postControl(msg) {
             if (msg === 'hold') return;
             stopSent = false;
@@ -542,6 +552,6 @@
     </script>
     <script src="yolo-common.js"></script>
     <script src="yolo.js"></script>
-    <script src="audio.js?v=5"></script>
+    <script src="command.js?v=20261213"></script>
 </body>
 </html>

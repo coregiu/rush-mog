@@ -79,6 +79,11 @@ class TargetTracker:
         self._next_id = 1
         self._last_time = 0.0
 
+    def reset(self) -> None:
+        """清空轨迹（检测长时间停摆时用），track_id 继续单调递增。"""
+        self.tracks.clear()
+        self._last_time = 0.0
+
     def update(self, detections: Iterable[DetectionInput], now: float) -> List[Track]:
         now = float(now)
         self._last_time = now

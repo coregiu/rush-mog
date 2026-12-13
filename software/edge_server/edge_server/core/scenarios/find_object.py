@@ -139,6 +139,32 @@ class FindObjectScenario:
                 )
             ]
 
+        return self._start_find(
+            target_label=command.target_label,
+            display_name=command.display_name,
+            reason=command.reason,
+            now=now,
+        )
+
+    def _start_find(
+        self,
+        target_label: str,
+        display_name: str = "",
+        reason: str = "",
+        now: float = 0.0,
+    ) -> List[ScenarioEffect]:
+        """按已解析的目标启动搜索（文本入口和结构化 command 入口共用）。"""
+        target_label = str(target_label or "").strip()
+        if not target_label:
+            self.detail = "missing target"
+            return [
+                ScenarioEffect(
+                    "speak",
+                    text="你要找什么？请说，找加物品名称。",
+                    reason="missing target",
+                )
+            ]
+        now = float(now)
         previous_display = self.display_name
         was_active = self.active
         effects: List[ScenarioEffect] = []
@@ -155,8 +181,9 @@ class FindObjectScenario:
         self._search_counter += 1
         self._search_id = f"find_search_{self._search_counter}"
         self.state = ScenarioState.SEARCHING
-        self.target_label = command.target_label
-        self.display_name = command.display_name or command.target_label
+        self.target_label = target_label
+        self.display_name = display_name or target_label
+        self.last_utterance = f"找{self.display_name}"
         self.detail = "starting search"
         self.search_state = "starting"
         self.confidence = 0.0
@@ -181,7 +208,7 @@ class FindObjectScenario:
                 "start_search",
                 target_label=self.target_label,
                 display_name=self.display_name,
-                reason=command.reason,
+                reason=reason,
                 params={
                     "target_label": self.target_label,
                     "min_confidence": self.cfg.min_confidence,
@@ -199,8 +226,16 @@ class FindObjectScenario:
     def start(
         self, intent: Intent, now: float = 0.0, ctx: Optional[ScenarioContext] = None
     ) -> List[ScenarioEffect]:
-        """运行时入口：复用原有 handle_utterance，保持 v3 行为不变。"""
+        """运行时入口：结构化 command 直接用 target_label，文本入口再解析。"""
         del ctx  # 找物场景目前不需要能力目录；search 是硬依赖，由运行时先校验
+        label = str(intent.target_label or "").strip()
+        if label:
+            return self._start_find(
+                label,
+                display_name=str(intent.display_name or label),
+                reason=str(intent.reason or "structured find"),
+                now=float(now),
+            )
         return self.handle_utterance(intent.raw_text, now)
 
     def handle_event(

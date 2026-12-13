@@ -115,6 +115,7 @@ class NavigationNode(Node):
         self.latest_pose_time = 0.0
         self.latest_scan: LaserScan | None = None
         self.latest_scan_time = 0.0
+        self._scan_seen = False
         self.loc_quality = 0.0
         self.map_ready = False
         self.emergency_stop = False
@@ -184,6 +185,11 @@ class NavigationNode(Node):
             self.get_logger().warn("emergency stop during navigation")
 
     def on_scan(self, msg: LaserScan):
+        if not self._scan_seen:
+            self._scan_seen = True
+            self.get_logger().info(
+                f"scan received: frame={msg.header.frame_id} ranges={len(msg.ranges)}"
+            )
         self.latest_scan = msg
         self.latest_scan_time = time.monotonic()
 
@@ -215,6 +221,10 @@ class NavigationNode(Node):
         finally:
             self.active = False
             self._publish_zero()
+            if not success:
+                self.get_logger().warn(
+                    f"nav goal {goal.goal_id or '-'} failed: {info}"
+                )
             self._publish_status(
                 "succeeded" if success else "failed",
                 info,
