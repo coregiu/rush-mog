@@ -27,8 +27,9 @@ const PRIOR = {
   tv: { h: 0.6, d: 0.08, floor: false }, bottle: { h: 0.25, d: 0.07, floor: false }, cup: { h: 0.1, d: 0.08, floor: false },
   'potted plant': { h: 0.5, d: 0.3, floor: true }, 'teddy bear': { h: 0.35, d: 0.25, floor: true }, dog: { h: 0.5, d: 0.3, floor: true },
   cat: { h: 0.3, d: 0.3, floor: true }, person: { h: 1.65, d: 0.3, floor: true }, 'dining table': { h: 0.75, d: 0.8, floor: true },
-  bed: { h: 0.5, d: 1.5, floor: true }, suitcase: { h: 0.6, d: 0.25, floor: true }, backpack: { h: 0.45, d: 0.2, floor: true },
-  bench: { h: 0.45, d: 0.4, floor: true }, toilet: { h: 0.75, d: 0.6, floor: true }, refrigerator: { h: 1.7, d: 0.7, floor: true },
+  bed: { h: 0.5, d: 1.5, floor: true },
+  'fire hydrant': { h: 0.72, d: 0.3, floor: true }, 'stop sign': { h: 0.76, d: 0.05, floor: false }, bird: { h: 0.2, d: 0.3, floor: true }, suitcase: { h: 0.6, d: 0.25, floor: true }, backpack: { h: 0.45, d: 0.2, floor: true },
+  bench: { h: 0.8, d: 0.5, floor: true }, toilet: { h: 0.75, d: 0.6, floor: true }, refrigerator: { h: 1.7, d: 0.7, floor: true },
 };
 
 // OV2640 on Rush-MOG (hub/lib/car_model.js): 16.5 cm above the floor, 13 cm ahead of the car

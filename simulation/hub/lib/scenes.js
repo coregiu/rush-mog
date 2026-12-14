@@ -78,10 +78,22 @@ const SCENES = {
   },
 };
 
+// generated scenes: built on first use (seeded, so always the same)
+const GENERATED = {
+  outdoor_park: { title: '户外公园（80×80 m 自然地形）', make: () => require('./outdoor').generate({ seed: 1 }) },
+};
+const generatedCache = {};
+
 function getScene(name) {
+  if (GENERATED[name]) {
+    const s = generatedCache[name] || (generatedCache[name] = JSON.stringify({ name, ...GENERATED[name].make() }));
+    return JSON.parse(s);
+  }
   const s = SCENES[name];
   if (!s) return null;
   return JSON.parse(JSON.stringify({ name, ...s }));
 }
 
-module.exports = { SCENES, getScene, listScenes: () => Object.entries(SCENES).map(([k, v]) => ({ name: k, title: v.title })) };
+const listScenes = () => [...Object.entries(SCENES), ...Object.entries(GENERATED)].map(([k, v]) => ({ name: k, title: v.title }));
+
+module.exports = { SCENES, getScene, listScenes };

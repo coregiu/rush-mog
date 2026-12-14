@@ -12,3 +12,5 @@ tests/vision_eval_*.json
 datasets/
 calibration/
 tools/dataset/runs/
+tools/outdoor/node_modules/
+tools/outdoor/out/

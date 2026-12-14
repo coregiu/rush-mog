@@ -5,6 +5,7 @@
 // drawn recognisably (couch, tv, bottle, cup, dog, ...) so that the camera
 // image is meaningful for the coco-ssd detector of the original web page.
 import * as THREE from 'three';
+import { loadAssetLibrary, buildTerrain, buildAssetObject, buildInstanced } from './outdoor3d.js';
 
 // ------------------------------------------------------------------ textures
 function canvasTex(w, h, draw, repeat) {
@@ -457,6 +458,10 @@ export class World3D {
     this.visuals.clear();
     this.def = sceneDef;
     this.applyAppearance(sceneDef.appearance);
+    this.ready = Promise.resolve();
+    this.sun.target.position.set(0, 0, 0); this.sun.target.updateMatrixWorld();
+    if (sceneDef.terrain) { this.loadOutdoor(sceneDef, carDef); return; }
+    this.scene.fog = null;
     const { w, d } = sceneDef.room;
     const grid = sceneDef.floor?.visual === 'grid';
     const tex = (grid ? gridFloorTex() : woodFloorTex()).clone();
@@ -475,6 +480,35 @@ export class World3D {
     if (carDef) this.setCar(carDef);
   }
 
+  // outdoor park (hub/lib/outdoor.js): terrain + Sculta assets.  The assets come from a GLB, so
+  // the objects appear when it is loaded; `ready` resolves then.
+  loadOutdoor(def, carDef) {
+    this.root.add(buildTerrain(def.terrain, def.appearance?.floorTint));
+    const f = def.fog || { color: '#c3d4e6', near: 14, far: 42 };
+    this.scene.fog = new THREE.Fog(f.color, f.near, f.far);
+    const own = [], batched = [];
+    for (const o of def.objects) {
+      if (o.asset && !o.label && !(o.mass > 0)) { batched.push(o); continue; }
+      const v = o.asset ? new THREE.Group() : buildObject(o);
+      if (o.asset) { v.position.set(o.pos[0], o.pos[1], o.pos[2]); v.rotation.y = o.yaw || 0; v.userData.id = o.id; }
+      this.root.add(v);
+      this.visuals.set(o.id, { def: o, obj: v });
+      if (o.mass > 0) this.objects.set(o.id, v);
+      if (o.asset) own.push([o, v]);
+    }
+    const root = this.root;
+    this.ready = loadAssetLibrary().then((lib) => {
+      if (this.root !== root) return; // another scene was loaded meanwhile
+      for (const [o, v] of own) {
+        const built = buildAssetObject(lib, o);
+        v.scale.copy(built.scale);
+        for (const c of [...built.children]) v.add(c);
+      }
+      root.add(buildInstanced(lib, batched));
+    });
+    if (carDef) this.setCar(carDef);
+  }
+
   // domain randomization (hub/lib/randomize.js): light, background; floor tint + object colours
   // come with the scene definition
   applyAppearance(a) {
@@ -487,7 +521,8 @@ export class World3D {
     this.sun.color.set(a.sunColor || '#fff6e8');
     const sp = a.sunPos || [-2, 5, 2.5];
     this.sun.position.set(sp[0], sp[1], sp[2]);
-    this.scene.background = new THREE.Color(a.background || '#cfd8e3');
+    // outdoors the sky stays a sky (a randomized room background would be a wall colour)
+    this.scene.background = new THREE.Color(this.def?.sky || a.background || '#cfd8e3');
   }
 
   setCar(carDef) {
@@ -496,6 +531,7 @@ export class World3D {
     this.car = buildCar(carDef);
     this.scene.add(this.car);
     this.camera = this.car.userData.camera;
+    if (this.def?.fog) { this.camera.far = this.def.fog.far + 3; this.camera.updateProjectionMatrix(); }
   }
 
   applyPose(msg) {
@@ -504,6 +540,13 @@ export class World3D {
       this.car.quaternion.set(msg.car.q[0], msg.car.q[1], msg.car.q[2], msg.car.q[3]);
       const wa = msg.car.wa || [];
       this.car.userData.wheels.forEach((w, i) => { w.rotation.z = -(wa[i] || 0); });
+      if (this.def?.terrain) {
+        // the shadow box (+-5 m) travels with the car
+        const p = msg.car.p, sp = this.appearance?.sunPos || [-2, 5, 2.5];
+        this.sun.position.set(p[0] + sp[0], p[1] + sp[1], p[2] + sp[2]);
+        this.sun.target.position.set(p[0], p[1], p[2]);
+        this.sun.target.updateMatrixWorld();
+      }
     }
     if (msg.o) {
       for (const [id, p] of Object.entries(msg.o)) {
@@ -569,8 +612,10 @@ export function objectsInView(world, w, h) {
   cam.updateMatrixWorld();
   cam.getWorldPosition(_cp);
   const out = [];
+  const far = world.def?.fog ? world.def.fog.far : Infinity;
   for (const [id, { def, obj }] of world.visuals) {
     if (!def.label) continue;
+    if (far < Infinity && Math.hypot(def.pos[0] - _cp.x, def.pos[2] - _cp.z) > far + 2 && !(def.mass > 0)) continue;
     _box.setFromObject(obj);
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, front = 0;
     for (let i = 0; i < 8; i++) {

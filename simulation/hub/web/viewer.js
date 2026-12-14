@@ -28,7 +28,7 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 view.prepend(renderer.domElement);
-const cam = new THREE.PerspectiveCamera(55, 1, 0.02, 60);
+const cam = new THREE.PerspectiveCamera(55, 1, 0.02, 200);
 cam.position.set(-3.5, 2.2, 1.8);
 const orbit = new OrbitControls(cam, renderer.domElement);
 orbit.enableDamping = true;
@@ -53,17 +53,29 @@ orbit.enabled = false;
 
 const tmpV = new THREE.Vector3(), tmpQ = new THREE.Quaternion();
 const chasePos = new THREE.Vector3(-3, 2, 0);
+const GROUND_ZH = { grass: '草地', dirt: '土路', gravel: '碎石', mud: '泥地', sand: '沙地', wood: '木板' };
 function updateCamera(dt) {
   const car = world.car;
   if (!car) return;
+  // the outdoor fog is for the car's eye; looking down from 26 m it would hide everything
+  const fog = world.scene.fog, fd = world.def?.fog;
+  if (fog && fd) { fog.near = mode === 'top' ? 80 : fd.near; fog.far = mode === 'top' ? 160 : fd.far; }
   if (mode === 'chase') {
     // behind and above the car, smoothed
     const fwd = tmpV.set(1, 0, 0).applyQuaternion(car.quaternion); fwd.y = 0; fwd.normalize();
     const want = car.position.clone().addScaledVector(fwd, -0.95).add(new THREE.Vector3(0, 0.55, 0));
     chasePos.lerp(want, 1 - Math.exp(-dt * 4));
     cam.position.copy(chasePos);
-    cam.lookAt(car.position.x + fwd.x * 0.6, 0.12, car.position.z + fwd.z * 0.6);
+    cam.lookAt(car.position.x + fwd.x * 0.6, car.position.y + 0.12, car.position.z + fwd.z * 0.6);
     cam.fov = 55;
+  } else if (mode === 'top' && world.def?.terrain) {
+    // outdoors: 24 m around the car (the whole 80 m park would make the car a dot)
+    const span = 24 / Math.min(1, cam.aspect);
+    cam.position.set(car.position.x, car.position.y + span / (2 * Math.tan(25 * Math.PI / 180)), car.position.z + 0.001);
+    cam.up.set(0, 0, -1);
+    cam.lookAt(car.position.x, car.position.y, car.position.z);
+    cam.up.set(0, 1, 0);
+    cam.fov = 50;
   } else if (mode === 'top') {
     const r = world.def?.room || { w: 6, d: 5 };
     const span = Math.max(r.w, r.d / cam.aspect);
@@ -150,6 +162,7 @@ function renderHud() {
     ['速度', `${f(c.speed)} m/s（前 ${f(c.velCar.forward)} 右 ${f(c.velCar.right)}）`],
     ['转速', `${f(c.yawRate * 180 / Math.PI, 0)} °/s`],
     ['里程', `${f(c.odometer)} m`],
+    ...(c.ground ? [['地面', `${[...new Set(c.ground.filter(Boolean))].map(g => GROUND_ZH[g] || g).join('/') || '悬空'}，俯仰 ${c.pitchDeg}° 横滚 ${c.rollDeg}°，海拔 ${f(c.pos[1])} m`]] : []),
     ['状态', c.blocked ? '<b style="color:var(--bad)">被挡住</b>' : c.tilted ? '<b style="color:var(--warn)">倾斜/翻车</b>' : s.paused ? '暂停' : '正常'],
     ['仿真时间', `${f(s.simTime, 1)} s`],
   ]);

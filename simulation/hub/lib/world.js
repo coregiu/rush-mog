@@ -3,6 +3,7 @@
 // drivetrain model (car_model.js) for wheels and traction.  1 kHz fixed step.
 const RAPIER = require('@dimforge/rapier3d-compat');
 const CM = require('./car_model');
+const OUT = require('./outdoor');
 
 const DT = 0.001;
 
@@ -29,6 +30,16 @@ function yawOf(q) {
   return Math.atan2(-f[2], f[0]);
 }
 function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+
+// collision groups on terrain: (membership << 16) | filter.  Fixed things (ground, rocks, trees) only
+// collide with moving ones: hundreds of rocks and trunks sunk into the height field would otherwise
+// be tested against it every step for nothing.
+const G_FIXED = 1, G_MOVING = 2;
+const GROUPS_FIXED = (G_FIXED << 16) | G_MOVING;
+const GROUPS_MOVING = (G_MOVING << 16) | (G_FIXED | G_MOVING);
+
+// wheels on a wooden prop (bridge, ramp) rather than the terrain
+const WOOD = { name: 'wood', grip: 1.0, roll: 0.015, roller: 0.0 };
 
 let rapierReady = null;
 function initRapier() {
@@ -82,11 +93,33 @@ class World {
     this.bodies = new Map();       // id -> rigid body (dynamic objects)
     this.colliderOwner = new Map(); // collider handle -> object id
     const { w, d } = scene.room;
-    this.floorHalf = [w / 2 + 2, d / 2 + 2];
-    const floor = W.createCollider(RAPIER.ColliderDesc.cuboid(w / 2 + 2, 0.05, d / 2 + 2)
-      .setTranslation(0, -0.05, 0).setFriction(scene.floor.friction ?? 0.55));
+    this.terrain = scene.terrain || null;
+    let floor;
+    if (this.terrain) {
+      // natural ground (lib/outdoor.js): height field, same samples the renderers draw
+      const t = this.terrain;
+      floor = W.createCollider(RAPIER.ColliderDesc.heightfield(t.n, t.n, new Float32Array(t.heights), { x: t.size, y: 1, z: t.size })
+        .setFriction(scene.floor.friction ?? 0.55).setCollisionGroups(GROUPS_FIXED));
+      this.floorHalf = [0, 0]; // no flat-floor shortcut: every wheel casts its ray
+    } else {
+      this.floorHalf = [w / 2 + 2, d / 2 + 2];
+      floor = W.createCollider(RAPIER.ColliderDesc.cuboid(w / 2 + 2, 0.05, d / 2 + 2)
+        .setTranslation(0, -0.05, 0).setFriction(scene.floor.friction ?? 0.55));
+    }
+    this.floorHandle = floor.handle;
     this.colliderOwner.set(floor.handle, 'floor');
+    this.scenery = null;
+    if (this.terrain) this.scenery = { v: [], i: [], objects: [] };
     for (const o of scene.objects) this.addObject(o);
+    if (this.scenery && this.scenery.i.length) {
+      // every fixed Sculta object in one triangle mesh: Rapier costs ~2.5 us per collider per step
+      // even when nothing touches it, ~350 rocks and trunks as separate colliders would eat 1 ms
+      const sc = this.scenery;
+      const c = W.createCollider(RAPIER.ColliderDesc.trimesh(new Float32Array(sc.v), new Uint32Array(sc.i))
+        .setFriction(0.6).setRestitution(0.05).setCollisionGroups(GROUPS_FIXED));
+      this.colliderOwner.set(c.handle, 'scenery');
+      sc.v = sc.i = null;
+    }
     this.buildCar();
     this.time = 0;
     this.collisionLog = [];
@@ -96,32 +129,93 @@ class World {
   addObject(o) {
     const W = this.world;
     const q = quatYaw(o.yaw || 0);
+    if (o.shape === 'mesh' && !(o.mass > 0) && this.scenery) { this.addScenery(o); return; }
     const bd = (o.mass > 0 ? RAPIER.RigidBodyDesc.dynamic() : RAPIER.RigidBodyDesc.fixed())
       .setTranslation(o.pos[0], o.pos[1], o.pos[2]).setRotation(q);
-    if (o.mass > 0) bd.setLinearDamping(0.05).setAngularDamping(0.2);
+    // (on grass a log or a branch does not roll on for ever: ground drag)
+    // outdoors, movable things start at rest (placed on the ground): ~25 branches settling at once
+    // would cost several ms per step for seconds after every scene load.  They wake when touched.
+    if (o.mass > 0 && this.terrain) bd.setSleeping(true);
+    if (o.mass > 0) bd.setLinearDamping(this.terrain && o.shape === 'mesh' ? 0.6 : 0.05).setAngularDamping(this.terrain && o.shape === 'mesh' ? 3 : 0.2);
     const body = W.createRigidBody(bd);
+    if (o.shape === 'mesh') { this.addMeshColliders(o, body); if (o.mass > 0) this.bodies.set(o.id, body); return; }
     let cd;
     if (o.shape === 'box') cd = RAPIER.ColliderDesc.cuboid(o.size[0] / 2, o.size[1] / 2, o.size[2] / 2);
     else if (o.shape === 'cylinder') cd = RAPIER.ColliderDesc.cylinder(o.size[1] / 2, o.size[0]);
     else cd = RAPIER.ColliderDesc.ball(o.size[0]);
     cd.setFriction(o.friction ?? 0.5).setRestitution(o.restitution ?? 0.05);
+    if (this.terrain) cd.setCollisionGroups(o.mass > 0 ? GROUPS_MOVING : GROUPS_FIXED);
     if (o.mass > 0) cd.setMass(o.mass);
     const c = W.createCollider(cd, body);
     this.colliderOwner.set(c.handle, o.id);
     if (o.mass > 0) this.bodies.set(o.id, body);
   }
 
+  // Sculta asset (tools/outdoor): one convex hull per colliding piece, from the asset manifest
+  addMeshColliders(o, body) {
+    const a = OUT.assets()[o.asset];
+    if (!a) throw new Error('unknown asset ' + o.asset);
+    const s = o.scale || 1;
+    const density = o.mass > 0 ? o.mass / (a.volume * s * s * s) : 0;
+    for (const p of a.pieces) {
+      if (!p.collide) continue;
+      const pts = new Float32Array(p.hull.length * 3);
+      p.hull.forEach((q, i) => { pts[i * 3] = q[0] * s; pts[i * 3 + 1] = q[1] * s; pts[i * 3 + 2] = q[2] * s; });
+      let cd = RAPIER.ColliderDesc.convexHull(pts);
+      if (!cd) { // degenerate (flat) piece: its box
+        const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+        p.hull.forEach(q => q.forEach((v, k) => { lo[k] = Math.min(lo[k], v * s); hi[k] = Math.max(hi[k], v * s); }));
+        cd = RAPIER.ColliderDesc.cuboid(Math.max(0.005, (hi[0] - lo[0]) / 2), Math.max(0.005, (hi[1] - lo[1]) / 2), Math.max(0.005, (hi[2] - lo[2]) / 2))
+          .setTranslation((hi[0] + lo[0]) / 2, (hi[1] + lo[1]) / 2, (hi[2] + lo[2]) / 2);
+      }
+      cd.setFriction(o.friction ?? 0.6).setRestitution(o.restitution ?? 0.05).setCollisionGroups(o.mass > 0 ? GROUPS_MOVING : GROUPS_FIXED);
+      if (density) cd.setDensity(density);
+      const c = this.world.createCollider(cd, body);
+      this.colliderOwner.set(c.handle, o.id);
+    }
+  }
+
+  // fixed asset: its colliding triangles, placed, into the scenery mesh
+  addScenery(o) {
+    const a = OUT.assets()[o.asset];
+    if (!a) throw new Error('unknown asset ' + o.asset);
+    const sc = this.scenery, s = o.scale || 1, c = Math.cos(o.yaw || 0), sn = Math.sin(o.yaw || 0);
+    let r = 0;
+    for (const p of a.pieces) {
+      if (!p.mesh) continue;
+      const base = sc.v.length / 3;
+      for (let k = 0; k < p.mesh.v.length; k += 3) {
+        const x = p.mesh.v[k] * s, y = p.mesh.v[k + 1] * s, z = p.mesh.v[k + 2] * s;
+        // yaw about +y, three.js convention (as quatYaw)
+        sc.v.push(o.pos[0] + x * c + z * sn, o.pos[1] + y, o.pos[2] - x * sn + z * c);
+        r = Math.max(r, Math.hypot(x, z));
+      }
+      for (const i of p.mesh.i) sc.i.push(base + i);
+    }
+    sc.objects.push({ id: o.id, x: o.pos[0], z: o.pos[2], r });
+  }
+
+  // which fixed object the car touches (they share one collider): the nearest one
+  sceneryNear(x, z) {
+    let best = null, bd = Infinity;
+    for (const s of this.scenery.objects) { const d = Math.hypot(s.x - x, s.z - z) - s.r; if (d < bd) { bd = d; best = s.id; } }
+    return best || 'scenery';
+  }
+
+  groundY(x, z) { return this.terrain ? OUT.heightAt(this.terrain, x, z) : 0; }
+
   buildCar(pose) {
     const W = this.world;
     const car = this.car;
     const [sx, sz, syaw] = pose || this.scene.car.start;
     const body = W.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
-      .setTranslation(sx, 0.002, sz).setRotation(quatYaw(syaw))
+      .setTranslation(sx, this.groundY(sx, sz) + (this.terrain ? 0.02 : 0.002), sz).setRotation(quatYaw(syaw))
       .setCanSleep(false).setAngularDamping(0.0).setLinearDamping(0.0));
     this.carBody = body;
     this.carColliders = [];
     const ch = car.chassis, sh = car.body;
     const add = (desc, label) => {
+      if (this.terrain) desc.setCollisionGroups(GROUPS_MOVING);
       const c = W.createCollider(desc.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), body);
       this.colliderOwner.set(c.handle, 'car:' + label);
       this.carColliders.push(c);
@@ -149,6 +243,7 @@ class World {
     for (const c of this.carColliders || []) this.colliderOwner.delete(c.handle);
     this.buildCar(pose);
     this.contacts = new Set();
+    this.sceneryTouch = new Map();
   }
 
   setIO(io) { Object.assign(this.io, io); }
@@ -174,8 +269,8 @@ class World {
       this.batteryAmps = amps;
     }
     const wp = CM.wheelPositions(car);
-    const vContact = [], normal = [], contactWorld = [];
-    let contacts = 0;
+    const vContact = [], normal = [], contactWorld = [], ground = this.terrain ? [] : null;
+    let contacts = 0, nUp = 0;
     const up = rotate(q, [0, 1, 0]);
     for (let i = 0; i < 4; i++) {
       const centre = rotate(q, wp[i]);
@@ -186,7 +281,19 @@ class World {
       // the garbage they create (the hub runs with a capped V8 heap, see start_sim.cmd).
       const reach = car.wheelRadius + 0.012;
       const onFloor = cw[1] <= reach && Math.abs(cw[0]) < this.floorHalf[0] && Math.abs(cw[2]) < this.floorHalf[1];
-      const hit = onFloor || W.castRay(new RAPIER.Ray({ x: cw[0], y: cw[1], z: cw[2] }, { x: 0, y: -1, z: 0 }), reach, true, undefined, undefined, undefined, b);
+      let hit;
+      if (onFloor) hit = true;
+      else if (this.terrain) {
+        // on a slope the wheel touches the ground below its centre within ~r / cos(slope)
+        const ray = this._ray || (this._ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }));
+        ray.origin.x = cw[0]; ray.origin.y = cw[1]; ray.origin.z = cw[2];
+        hit = W.castRayAndGetNormal(ray, car.wheelRadius * 1.25 + 0.012, true, undefined, undefined, undefined, b);
+        if (hit) {
+          nUp += hit.normal.y;
+          const owner = this.colliderOwner.get(hit.collider.handle);
+          ground.push(owner === 'floor' ? OUT.materialAt(this.terrain, cw[0], cw[2]) : WOOD);
+        } else ground.push(null);
+      } else hit = W.castRay(new RAPIER.Ray({ x: cw[0], y: cw[1], z: cw[2] }, { x: 0, y: -1, z: 0 }), reach, true, undefined, undefined, undefined, b);
       const inContact = !!hit && up[1] > 0.5;
       this.wheelInfo[i].contact = inContact;
       if (inContact) contacts++;
@@ -198,16 +305,19 @@ class World {
       const vl = rotate(qi, vw);
       vContact.push([vl[0], vl[2]]);
     }
-    const weight = car.mass * 9.81;
+    // on a slope the ground carries only the cos(slope) part of the weight
+    const weight = car.mass * 9.81 * (this.terrain && contacts ? Math.min(1, nUp / contacts) : 1);
     for (let i = 0; i < 4; i++) {
       normal.push(this.wheelInfo[i].contact ? weight / Math.max(contacts, 3) : 0);
       this.wheelInfo[i].normal = normal[i];
     }
-    const forces = CM.stepWheels(car, this.wheels, bridges, vContact, normal, DT);
+    this.ground = ground;
+    const forces = CM.stepWheels(car, this.wheels, bridges, vContact, normal, DT, 4, ground);
     for (let i = 0; i < 4; i++) {
       if (!normal[i]) continue;
       const fw = rotate(q, [forces[i][0], 0, forces[i][1]]);
-      b.addForceAtPoint({ x: fw[0], y: 0, z: fw[2] }, { x: contactWorld[i][0], y: contactWorld[i][1], z: contactWorld[i][2] }, true);
+      // indoors the floor is flat (keep the force horizontal); on terrain it acts in the car's plane
+      b.addForceAtPoint({ x: fw[0], y: this.terrain ? fw[1] : 0, z: fw[2] }, { x: contactWorld[i][0], y: contactWorld[i][1], z: contactWorld[i][2] }, true);
       this.wheelInfo[i].current = CM.currentFromTorque(car, this.wheels.torque[i]);
     }
     this.bridges = bridges;
@@ -216,7 +326,16 @@ class World {
       const a = this.colliderOwner.get(h1), c = this.colliderOwner.get(h2);
       if (!a || !c) return;
       const carSide = a.startsWith('car:') ? a : c.startsWith('car:') ? c : null;
-      const other = carSide === a ? c : a;
+      let other = carSide === a ? c : a;
+      if (carSide && other === 'scenery') {
+        // name the touched object when the contact starts, and end that same one
+        const touch = this.sceneryTouch || (this.sceneryTouch = new Map());
+        if (started) { const cp = b.translation(); other = this.sceneryNear(cp.x, cp.z); touch.set(carSide, other); }
+        else {
+          other = touch.get(carSide) || 'scenery'; touch.delete(carSide);
+          if ([...touch.values()].includes(other)) return; // another part of the car still touches it
+        }
+      }
       if (!carSide || other === 'floor' || other.startsWith('car:')) return;
       const key = other;
       if (started) {
@@ -282,6 +401,10 @@ class World {
         Math.hypot(speed, av.y * Math.hypot(this.car.wheelBase, this.car.track) / 2) < 0.25 * wheelSpeed,
       contacts: [...this.contacts],
       tilted: rotate(q, [0, 1, 0])[1] < 0.7,
+      // pitch: + nose up; roll: + right side down
+      pitchDeg: +(Math.asin(Math.max(-1, Math.min(1, rotate(q, [1, 0, 0])[1]))) * 180 / Math.PI).toFixed(1),
+      rollDeg: +(Math.asin(Math.max(-1, Math.min(1, -rotate(q, [0, 0, 1])[1]))) * 180 / Math.PI).toFixed(1),
+      ground: this.terrain ? (this.ground || []).map(g => g ? g.name : null) : undefined,
       odometer: this.odometer,
     };
   }

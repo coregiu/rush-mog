@@ -526,6 +526,89 @@ test('agent: stop aborts a running task within 100 ms and cuts the motors', asyn
   return `aborted in ${abortMs} ms, motors off, at rest after 0.5 s (${s.car.speed.toFixed(3)} m/s)`;
 });
 
+// ------------------------------------------------- outdoor park (Sculta assets, height-field terrain)
+async function driveFor(ms, msg = 'stick:left-analog:up:9') {
+  await cmd(msg); await sleep(ms); await cmd('stick:left-analog:stop:0'); await sleep(400);
+  return state();
+}
+const flat = (a, b) => Math.hypot(b.car.pos[0] - a.car.pos[0], b.car.pos[2] - a.car.pos[2]);
+
+test('outdoor: Sculta park loads (terrain + assets), physics stays in budget, the camera sees it', async () => {
+  await reset(-2, 1, 0, 'outdoor_park');
+  const sc = (await get('/api/scene')).scene;
+  const assets = sc.objects.filter(o => o.asset).length;
+  assert(sc.terrain && sc.terrain.heights.length === (sc.terrain.n + 1) ** 2 && assets > 300, `scene: terrain ${!!sc.terrain}, ${assets} asset objects`);
+  await sleep(2500);
+  const m = await get('/api/metrics');
+  assert(m.clockOk && m.physStepUs < 950, `physics step ${m.physStepUs} us, clock ok ${m.clockOk}`);
+  const cap = await get('/api/capture');
+  const seen = (cap.groundTruth || []).map(g => g.label);
+  assert(seen.includes('stop sign') && seen.includes('sports ball'), 'camera ground truth from the plaza: ' + seen.join(', '));
+  const s = await state();
+  assert(s.car.ground && s.car.ground.every(g => g === 'gravel'), 'ground under the wheels: ' + s.car.ground);
+  return `${sc.objects.length} objects (${assets} Sculta), terrain ${sc.terrain.n + 1}² samples; physics step ${m.physStepUs} µs; camera sees ${seen.join(', ')}`;
+});
+
+test('outdoor: terrain physics - grip by ground, hill climb, steep mound, ditch, a stopped car creeps on a slope', async () => {
+  const out = [];
+  // same 2 s full-speed run on the gravel plaza and across the sand pit
+  await reset(-2, 1, 0, 'outdoor_park');
+  let a = await state(), b = await driveFor(2000);
+  const gravel = flat(a, b);
+  await reset(-15.8, -14, 0, 'outdoor_park');
+  a = await state(); b = await driveFor(2000);
+  const sand = flat(a, b);
+  assert(sand < gravel * 0.94, `sand ${sand.toFixed(2)} m vs gravel ${gravel.toFixed(2)} m in 2 s`);
+  out.push(`2 s run: gravel ${gravel.toFixed(2)} m, sand ${sand.toFixed(2)} m`);
+  // the hill (~12 deg): climbs
+  await reset(22, -8, 90, 'outdoor_park');
+  a = await state(); b = await driveFor(7000);
+  const climb = b.car.pos[1] - a.car.pos[1];
+  assert(climb > 1.0, `hill: climbed only ${climb.toFixed(2)} m`);
+  out.push(`hill +${climb.toFixed(2)} m in 7 s`);
+  // the mound (~25-30 deg): does not get over it
+  await reset(-21, 25, 90, 'outdoor_park');
+  a = await state(); b = await driveFor(5000);
+  assert(b.car.pos[2] > 17 || b.car.pos[1] - a.car.pos[1] < 1.0, `mound: got to z=${b.car.pos[2].toFixed(1)}, +${(b.car.pos[1] - a.car.pos[1]).toFixed(2)} m`);
+  out.push(`mound: +${(b.car.pos[1] - a.car.pos[1]).toFixed(2)} m, deflected to x=${b.car.pos[0].toFixed(1)}`);
+  // the ditch away from the bridge: the car drops in and does not get out on the far side
+  const L = (await get('/api/scene')).scene.landmarks;
+  await reset(9, 8, 0, 'outdoor_park');
+  b = await driveFor(4000);
+  assert(b.car.pos[0] < L.bridge[0] + 2.5, `ditch: the car got across to x=${b.car.pos[0].toFixed(1)}`);
+  out.push(`ditch: stuck at x=${b.car.pos[0].toFixed(1)} on ${b.car.ground.filter(Boolean).join('/')}`);
+  // stopped on a 12 deg slope: "stop" only shorts the motors through the L298N (no holding torque),
+  // the car creeps downhill
+  await reset(22, -12.5, 90, 'outdoor_park');
+  a = await state(); await sleep(3000); b = await state();
+  const roll = flat(a, b);
+  assert(roll > 0.1, `stopped on the slope: moved ${roll.toFixed(2)} m`);
+  out.push(`stopped on the slope: crept ${roll.toFixed(2)} m in 3 s`);
+  // driving into a fence post: the contact names the object (fixed objects share one collider)
+  await reset(-3, -7.6, 90, 'outdoor_park');
+  await cmd('stick:left-analog:up:5'); await sleep(4000);
+  b = await state(); await cmd('stick:left-analog:stop:0');
+  assert(b.car.contacts.includes('fence1') || b.car.blocked, `fence post: contacts ${b.car.contacts}, blocked ${b.car.blocked}`);
+  out.push(`fence post: contacts ${b.car.contacts.join(',')}${b.car.blocked ? ', blocked' : ''}`);
+  return out.join('; ');
+});
+
+test('outdoor: agent holds its heading across the footbridge and finds the stop sign', async () => {
+  try {
+    await reset(8, 0, 0, 'outdoor_park');
+    await post('/api/agent/profile', { name: 'rules' });
+    const L = (await get('/api/scene')).scene.landmarks;
+    const r = await agentSkill('move', { direction: 'forward', distance: 8 });
+    const s = await state();
+    const across = s.car.pos[0] > L.bridge[0] + 2.2 && s.car.pos[1] > -0.15;
+    assert(across, `bridge: ${r.text}; car at x=${s.car.pos[0].toFixed(2)} y=${s.car.pos[1].toFixed(2)} z=${s.car.pos[2].toFixed(2)} (bridge at x=${L.bridge[0].toFixed(1)})`);
+    await reset(0, 0, 180, 'outdoor_park');
+    const f = await agentSkill('find', { label: 'stop sign' });
+    assert(f.ok, 'find stop sign: ' + f.text);
+    return `bridge: ${r.text.slice(0, 70)}… ended x=${s.car.pos[0].toFixed(2)} z=${s.car.pos[2].toFixed(2)}; ${f.text.slice(0, 80)}`;
+  } finally { await post('/api/scene', { name: 'test_track' }); }
+});
+
 // ------------------------------------------------- sim-to-real: randomization, faults, logs, calibration
 // Everything here prepares for the real car without one: the agent must hold up on cars that
 // differ from the simulator's nominal one (domain randomization), on a bad link / sensors

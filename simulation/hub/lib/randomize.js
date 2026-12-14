@@ -117,6 +117,11 @@ function footprint(o) {
 }
 
 function randomLayout(scene, seed, { strength = 1, keepClear = [] } = {}) {
+  // a generated scene (outdoor park): a new layout is the generator with another seed
+  if (scene.generator && scene.generator.name === 'outdoor') {
+    const g = require('./outdoor').generate({ ...scene.generator, seed: 1000 + seed, density: scene.generator.density });
+    return { ...g, name: scene.name, appearance: scene.appearance };
+  }
   const r = rng(seed * 32452843 + 7);
   const s = JSON.parse(JSON.stringify(scene));
   const { w, d } = s.room;

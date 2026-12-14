@@ -120,8 +120,10 @@ function sat(x) { return Math.tanh(x); }
  *
  * vContact[i] = [vx, vz] chassis velocity at wheel i contact point (car frame)
  * normal[i]   = normal load (N), 0 when the wheel is in the air
+ * ground[i]   = optional ground under wheel i: { grip (x mu), roll (rolling resistance, fraction
+ *               of the load: soft ground the wheel sinks into), roller (extra roller drag) }
  */
-function stepWheels(car, state, bridges, vContact, normal, dt, substeps = 4) {
+function stepWheels(car, state, bridges, vContact, normal, dt, substeps = 4, ground = null) {
   const dirs = rollerDirs();
   const r = car.wheelRadius;
   const m = car.motor;
@@ -134,21 +136,25 @@ function stepWheels(car, state, bridges, vContact, normal, dt, substeps = 4) {
     const p = [-g[1], g[0]];
     let w = state.omega[i];
     let fg = 0, fp = 0, tq = 0, s = 0;
+    const gnd = ground && ground[i];
+    const mu = gnd ? car.mu * gnd.grip : car.mu;
+    const rollerRes = gnd ? car.rollerResistance + gnd.roller : car.rollerResistance;
+    const rollTq = gnd ? gnd.roll * normal[i] * r : 0; // rolling resistance as a torque against the wheel
     for (let k = 0; k < substeps; k++) {
       // wheel surface velocity relative to ground at the contact (car frame)
       const vrx = vContact[i][0] - w * r;
       const vrz = vContact[i][1];
       s = vrx * g[0] + vrz * g[1];          // slip along roller axis
       const sp = vrx * p[0] + vrz * p[1];  // free-rolling direction
-      fg = -car.mu * normal[i] * sat(s / car.slipVelocity);
-      fp = -car.rollerResistance * normal[i] * sat(sp / car.slipVelocity);
+      fg = -mu * normal[i] * sat(s / car.slipVelocity);
+      fp = -rollerRes * normal[i] * sat(sp / car.slipVelocity);
       tq = motorTorque(car, bridges[i], w, car.motorGain[i]);
       const reaction = r * fg * g[0];       // ground force component along x loads the axle
-      const fric = m.frictionTorque * sat(w / 0.5) + m.viscous * w;
+      const fric = m.frictionTorque * sat(w / 0.5) + m.viscous * w + rollTq * sat(w / 0.3);
       let dw = (tq - reaction - fric) / m.inertia;
       // Coulomb friction must not reverse the wheel by itself
       const wNext = w + dw * h;
-      if (Math.sign(wNext) !== Math.sign(w) && w !== 0 && Math.abs(tq - reaction) < m.frictionTorque) {
+      if (Math.sign(wNext) !== Math.sign(w) && w !== 0 && Math.abs(tq - reaction) < m.frictionTorque + rollTq) {
         w = 0;
       } else {
         w = wNext;
