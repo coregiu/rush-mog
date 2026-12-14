@@ -79,9 +79,9 @@ claude mcp add rushmog -- node C:/path/to/rush-mog/simulation/tools/mcp_server.j
 | `move` | 前后/左右平移/斜向，按距离闭环；直行用固件左右微调（方块/圆）保持航向 | 1 m ±1 cm 约 1.2 s；2 m 航向漂移 8°→1.5° |
 | `turn` / `turn_to` | 原地转相对/绝对角度，先快转后慢修，按转速预测惯性提前停 | 90° 约 0.5 s，180° 约 0.7 s，±3° |
 | `go_to` | 麦轮不转身直接斜着开到坐标点，可指定到点朝向 | 1.7 m + 转 90°：约 2.7 s，±5 cm |
-| `find` | 45° 一步转着找物体，找到后正对它 | |
-| `approach` | 找到→对准→开过去，停在物体前 gap 米（远时中途重新瞄准） | 1.3 m 到球前约 2.2 s |
-| `look` / `state` / `snapshot` | 视野内物体（距离、方位）、位姿、相机图片（给多模态模型） | look 约 40 ms |
+| `find` | 慢速原地转，检测器连续跑在视频流上，同一物体连续 2 帧确认后停、正对它 | 球约 0.3 s（已在视野内），椅子（YOLOX）约 2 s |
+| `approach` | 找到→对准→开过去，边开边更新目标位置，偏了重新瞄准；最后十几厘米交给前向 ToF，停在物体前 gap 米并正对 | 1.3 m 到球前 2–3 s，停距 ±2 cm |
+| `look` / `state` / `snapshot` | 检测器当前认出的物体（估计距离、方位）、位姿、相机图片（给多模态模型） | look 约 15 ms（simcam）/ 80 ms（YOLOX） |
 | `stop` / `wait` | | |
 
 惯性（停车后滑行距离/角度）按每个速度档、每个方向在线学习，存在 `agent/learned.json`，换车/换地面会自动重新学。
@@ -115,11 +115,10 @@ MCP 服务器新增 `execute_plan`（一次下发整段技能序列，最快）�
 MCP 客户端也可以直接当“远端大模型”来编排。
 
 **开真车**：`node agent/server.js --esp http://<小车IP> --no-sim`。真车没有编码器/IMU，此时没有闭环位姿，
-技能退化为按标定模型计时的开环（`config.json` 里的 `model.speed` / `model.spin` 用真车实测填），`find`/`approach`
-需要检测器（可用 `snapshot` 交给多模态模型）。接上 IMU/编码器后，在 `agent/car_io.js` 里提供位姿源即可恢复闭环。
+技能退化为按标定模型计时的开环（`config.json` 里的 `model.speed` / `model.spin` 用真车实测填），感知自动用 YOLOX
+跑在 ESP32 的 `/stream` 上（相机安装参数在 `config.json` 的 `camera` 里改）。接上 IMU/编码器后，在 `agent/car_io.js` 里提供位姿源即可恢复闭环。
 
-**注意**：仿真里的位姿、前向测距、物体识别（`look` 用渲染器的真值，`look {"coco":true}` 才跑 coco-ssd）都是“理想传感器”；
-主机 CPU 被占满时（例如再开一个软件渲染的 3D 页面）仿真自己的 1 kHz 时钟都会卡顿，动作会变慢变抖。
+**注意**：仿真里的位姿和前向测距仍是“理想传感器”（物体识别不是，见下节）；主机 CPU 被占满时（例如再开一个软件渲染的 3D 页面）仿真自己的 1 kHz 时钟都会卡顿，动作会变慢变抖。
 
 ## 自动化测试
 
@@ -141,10 +140,53 @@ Agent：转向/直行/go_to 精度、规则直达、找球并靠近、模型流�
 | `stm32_sim/` | STM32 的“硬件”：外设寄存器映射到真实地址、StdPeriph 函数、USART/TIM/GPIO/RCC 模型、FreeRTOS Win32 移植 |
 | `esp32_sim/` | ESP32 的“硬件”：Arduino 核心、Wi‑Fi/WebServer（Winsock）、LittleFS/SD 映射到目录、esp_camera |
 | `hub/` | 物理世界（`lib/world.js`、`lib/car_model.js`、`lib/scenes.js`）、进程管理、API、网页（`web/`） |
-| `agent/` | 大模型 Agent：`car_io.js`（执行/位姿/感知）、`skills.js`（原子能力）、`planner.js`（提示词、流式解析、规则直达）、`llm.js`（本地/云模型）、`agent.js`（循环）、`server.js`（:8002） |
+| `agent/` | 大模型 Agent：`vision/`（检测器、单目测距、跟踪）、`car_io.js`（执行/位姿/相机流）、`skills.js`（原子能力）、`planner.js`（提示词、流式解析、规则直达）、`llm.js`（本地/云模型）、`agent.js`（循环）、`server.js`（:8002） |
 | `tools/` | 1 kHz 时钟、MCP 服务器 |
 | `tests/` | 自动化测试 |
 | `build.js` | 编译脚本（输出 `dist/bin/stm32_sim.exe`、`esp32_sim.exe`、`simclock.exe`） |
+
+### 车载感知：相机 → 检测框 → 单目测距（不用真值）
+
+Agent 只能通过车载感知知道物体在哪（`agent/vision/`），跟真车一致：
+
+```
+相机帧（MJPEG 流，记下拍摄时刻）──▶ 检测器：只输出 类别 + 置信度 + 2D 框
+                                       │
+                                       ▼
+            单目测距 monoRange()：框底边中点的射线与地面求交（相机高 16.5 cm、俯 6°、焦距由视场角算）；
+            框底被画面截断时改用类别尺寸先验（框高 ↔ 物体实际高度）；方位 = 框中心的水平角
+                                       │
+                                       ▼
+            用“拍摄时刻”的位姿把检测转成世界坐标 ──▶ 跟踪器：同类、距离门限内关联，平滑，
+            连续 2 帧才算确认（滤掉单帧误检），离开视野保留 20 s ──▶ look / find / approach / 物体记忆
+```
+
+两个可切换的检测器后端（面板里“感知”下拉框，或 `POST /api/agent/perception {"backend":"yolox"}`；`config.json` 的 `perception`）：
+
+| 后端 | 是什么 | 用在哪 |
+|---|---|---|
+| `yolox` | YOLOX-tiny（Megvii，Apache-2.0，COCO 80 类）ONNX，onnxruntime-node 在 CPU 上跑真实的相机 JPEG，约 45–80 ms/帧 | 真车默认；仿真里也能用 |
+| `simcam` | 仿真专用的“相机检测器模型”：只取渲染器算出的物体剪影 2D 框和类别，再加传感器误差——被遮挡/太小/在画面边缘的物体会漏检，框有抖动，偶尔认错类别、偶尔凭空多一个框。**不给距离、方位、坐标** | 仿真默认（仿真画面是玩具风格，YOLOX 认不全） |
+
+无论哪个后端，距离和方位都由同一套单目测距从 2D 框算出来，所以测距误差是真实的。真值只用在评测脚本里打分：
+
+```
+node tests/vision_eval.js --backend simcam      # 或 --backend yolox；随机 60 个位姿，与渲染器真值比对
+```
+
+仿真客厅随机 60 个位姿的实测（`tests/vision_eval.js`）：
+
+| | 召回 | 精确率 | 测距相对误差 p50 / p90 | 方位误差 p50 |
+|---|---|---|---|---|
+| simcam | 0.63 | 0.93 | 12% / 41% | 0.7° |
+| YOLOX-tiny | 0.13 | 0.48 | 10% / 46% | 0.3° |
+
+YOLOX 在仿真画面上只稳定认得椅子和玩具熊（2.6 m 处测距误差 5–10%），球、沙发、电视、狗、植物等几乎都认不出或认错
+（球被认成钟、狗被认成飞机）——渲染出来的物体太“玩具”，这是仿真和真实之间的域差，不是测距的问题。真车拍到的是真实物体，
+YOLOX 会好得多。下一步可以：用仿真自动标注（剪影框就是标签）的图片微调 YOLOX，或换更写实的模型/贴图；测距可以加 ToF 融合。
+
+模型文件不进仓库：`install.cmd` 会自动下载，或手动 `node agent/vision/get_model.js tiny`（校验 SHA-256，放到 `agent/models/`）。
+没有模型时仿真照常可用（simcam），相关 YOLOX 测试会跳过。
 
 ## 和真车的差别（要知道的）
 

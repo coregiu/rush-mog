@@ -1,243 +1,257 @@
 {
-  "at": "2026-12-14T01:03:05.840Z",
+  "at": "2026-12-14T01:41:13.558Z",
   "results": [
     {
       "name": "health: firmware processes, links, clock, camera renderer",
       "ok": true,
       "skipped": false,
-      "info": "STM32 tick 284324, free heap 544 B, link RTT 102.19999998807907/86.80000001192093 µs",
-      "ms": 658
+      "info": "STM32 tick 875656, free heap 544 B, link RTT 74/58.799999952316284 µs",
+      "ms": 653
     },
     {
       "name": "esp32: original web page, /status, LittleFS + SD card files",
       "ok": true,
       "skipped": false,
-      "info": "index 25595 B, /status {\"uptime_ms\":367182,\"free_heap\":236000,\"free_psram\":8257000,",
-      "ms": 67
+      "info": "index 25595 B, /status {\"uptime_ms\":1103854,\"free_heap\":236000,\"free_psram\":8257000",
+      "ms": 43
     },
     {
       "name": "motion: up (1) forward",
       "ok": true,
       "skipped": false,
-      "info": "fwd 1.31 m, right -0.05 m, yaw 6°",
-      "ms": 2207
+      "info": "fwd 1.43 m, right -0.05 m, yaw 6°",
+      "ms": 7055
     },
     {
       "name": "motion: down (2) back",
       "ok": true,
       "skipped": false,
-      "info": "fwd -1.41 m, right -0.05 m, yaw -6°",
-      "ms": 2118
+      "info": "fwd -1.42 m, right -0.04 m, yaw -6°",
+      "ms": 2121
     },
     {
       "name": "motion: left (3) strafe left",
       "ok": true,
       "skipped": false,
-      "info": "fwd 0.01 m, right -1.37 m, yaw -2°",
-      "ms": 2097
+      "info": "fwd 0.01 m, right -1.38 m, yaw -2°",
+      "ms": 2088
     },
     {
       "name": "motion: right (4) strafe right",
       "ok": true,
       "skipped": false,
-      "info": "fwd -0.00 m, right 1.39 m, yaw 2°",
-      "ms": 2144
+      "info": "fwd -0.02 m, right 1.35 m, yaw 1°",
+      "ms": 2089
     },
     {
       "name": "motion: stick up-left (5) diagonal",
       "ok": true,
       "skipped": false,
-      "info": "fwd 0.68 m, right -0.68 m, yaw 1°",
-      "ms": 2140
+      "info": "fwd 0.69 m, right -0.68 m, yaw 1°",
+      "ms": 2080
     },
     {
       "name": "motion: stick up-right (6) diagonal",
       "ok": true,
       "skipped": false,
-      "info": "fwd 0.69 m, right 0.65 m, yaw 2°",
-      "ms": 2101
+      "info": "fwd 0.70 m, right 0.66 m, yaw 2°",
+      "ms": 2113
     },
     {
       "name": "motion: stick down-left (7) diagonal",
       "ok": true,
       "skipped": false,
-      "info": "fwd -0.67 m, right -0.68 m, yaw -2°",
-      "ms": 2090
+      "info": "fwd -0.68 m, right -0.68 m, yaw -2°",
+      "ms": 2176
     },
     {
       "name": "motion: stick down-right (8) diagonal",
       "ok": true,
       "skipped": false,
-      "info": "fwd -0.70 m, right 0.67 m, yaw -1°",
-      "ms": 2095
+      "info": "fwd -0.69 m, right 0.67 m, yaw -1°",
+      "ms": 2076
     },
     {
       "name": "motion: L1 (9) left turn",
       "ok": true,
       "skipped": false,
-      "info": "fwd 0.19 m, right -0.07 m, yaw 56°",
-      "ms": 1389
+      "info": "fwd 0.20 m, right -0.09 m, yaw 61°",
+      "ms": 1421
     },
     {
       "name": "motion: R1 (A) right turn",
       "ok": true,
       "skipped": false,
-      "info": "fwd 0.21 m, right 0.10 m, yaw -62°",
-      "ms": 1437
+      "info": "fwd 0.20 m, right 0.09 m, yaw -61°",
+      "ms": 1408
     },
     {
       "name": "motion: L2 (B) spin clockwise",
       "ok": true,
       "skipped": false,
-      "info": "fwd -0.00 m, right -0.01 m, yaw -121°",
-      "ms": 1408
+      "info": "fwd -0.00 m, right -0.00 m, yaw -122°",
+      "ms": 1399
     },
     {
       "name": "motion: R2 (C) spin counter-clockwise",
       "ok": true,
       "skipped": false,
-      "info": "fwd 0.01 m, right -0.00 m, yaw 124°",
-      "ms": 1422
+      "info": "fwd 0.00 m, right -0.00 m, yaw 128°",
+      "ms": 1411
     },
     {
       "name": "speed: stick step 3/6/9 -> PWM step/9 and increasing speed",
       "ok": true,
       "skipped": false,
       "info": "3: 33% 0.43 m/s, 6: 67% 0.89 m/s, 9: 100% 1.36 m/s",
-      "ms": 6175
+      "ms": 6147
     },
     {
       "name": "speed: triangle (E) faster / cross (F) slower",
       "ok": true,
       "skipped": false,
       "info": "duty 55.5% -> E 66.6% -> F 55.5% (kept by keepalive)",
-      "ms": 2604
+      "ms": 2552
     },
     {
       "name": "trim: square (G) slows left side -> curves left; release (I) restores",
       "ok": true,
       "skipped": false,
-      "info": "L 88.8% / R 99.9%, fwd 2.45 m, right -1.02 m, yaw 43°",
-      "ms": 3174
+      "info": "L 88.8% / R 99.9%, fwd 2.46 m, right -1.03 m, yaw 43°",
+      "ms": 3169
     },
     {
       "name": "esp32 /stop endpoint stops a moving car",
       "ok": true,
       "skipped": false,
       "info": "stopped, keepalive cleared",
-      "ms": 2306
+      "ms": 2309
     },
     {
       "name": "collision: driving into a wall -> car stops, wheels spin, \"blocked\" flag",
       "ok": true,
       "skipped": false,
       "info": "front x=1.951 m, speed 0.000 m/s, wheel surface 1.05/1.11/1.08/1.11 m/s",
-      "ms": 3067
+      "ms": 3055
     },
     {
       "name": "collision: light box gets pushed, heavy crate does not move",
       "ok": true,
       "skipped": false,
-      "info": "light box pushed 1.29 m; heavy crate moved 2 mm, car blocked",
-      "ms": 5666
+      "info": "light box pushed 1.28 m; heavy crate moved 2 mm, car blocked",
+      "ms": 5625
     },
     {
       "name": "latency: button -> STM32 pins < 20 ms (p95)",
       "ok": true,
       "skipped": false,
-      "info": "UART->pins p50 3.83 / p95 8.09 ms; HTTP->pins p50 11.11 / p95 22.24 ms; physics step 297.4 µs",
-      "ms": 3587
+      "info": "UART->pins p50 2.98 / p95 6.64 ms; HTTP->pins p50 9.98 / p95 17.83 ms; physics step 317.1 µs",
+      "ms": 3631
     },
     {
       "name": "camera: ESP32 MJPEG stream carries rendered frames (QVGA, >=15 fps, changes when moving)",
       "ok": true,
       "skipped": false,
-      "info": "19.7 fps over HTTP, 320x240, ~5 KB/frame, render 25 fps, pose->fb_get latency p50 58.55 ms",
-      "ms": 4858
+      "info": "19.0 fps over HTTP, 320x240, ~5 KB/frame, render 23.5 fps, pose->fb_get latency p50 57.92 ms",
+      "ms": 4826
     },
     {
       "name": "camera: frozen-camera fault -> fb_get times out like the real driver",
       "ok": true,
       "skipped": false,
       "info": "stream stalls while frozen, recovers after",
-      "ms": 22403
+      "ms": 22387
     },
     {
       "name": "vision: coco-ssd (model from the SD card) finds the chair in the camera image",
       "ok": true,
       "skipped": false,
-      "info": "chair 81% at [44,1,171,134], ground truth bbox [102,0,116,128], 273 ms",
-      "ms": 790
+      "info": "chair 81% at [44,1,171,134], ground truth bbox [102,0,116,128], 294 ms",
+      "ms": 827
     },
     {
       "name": "audio: motion command plays JQ6500 track 1 (firmware behaviour)",
       "ok": true,
       "skipped": false,
       "info": "JQ6500 frames +4, track 1, volume 30",
-      "ms": 1195
+      "ms": 1172
     },
     {
       "name": "fault: one lost \"\\n\" on the UART merges \"1\"+\"1\" into \"11\" -> 11 % speed (firmware has no resync)",
       "ok": true,
       "skipped": false,
       "info": "duty after the lost byte: 11.1 % (should be 100 %) - reproduces the bug",
-      "ms": 1782
+      "ms": 1797
     },
     {
       "name": "record / replay: same UART input reproduces the trajectory",
       "ok": true,
       "skipped": false,
-      "info": "34 UART writes, 3.2 s, max deviation 4.1 cm",
-      "ms": 7860
+      "info": "32 UART writes, 3.1 s, max deviation 3.2 cm",
+      "ms": 7526
     },
     {
       "name": "ui: viewer page + clicking the original page \"up\" button inside it drives the car",
       "ok": true,
       "skipped": false,
-      "info": "fwd 1.33 m, right -0.05 m, yaw 6°; HUD shows \"位置x -1.17  z -0.05 m朝向6°速度0.00 m/s（前 0.0…\"",
-      "ms": 6396
+      "info": "fwd 1.40 m, right -0.05 m, yaw 6°; HUD shows \"位置x -1.10  z -0.05 m朝向6°速度0.00 m/s（前 0.0…\"",
+      "ms": 5645
     },
     {
       "name": "agent: closed-loop turn / move / go_to accuracy",
       "ok": true,
       "skipped": false,
-      "info": "turn 90° err 1.4° 470 ms; turn -135° err 1.1° 809 ms; turn 180° err 0.1° 683 ms; turn 30° err 1.2° 358 ms; forward 1 m -> 1.04 m 1196 ms; left 0.5 m -> 0.5 m 914 ms; backward 0.6 m -> 0.61 m 906 ms; go_to err 0.03 m 2706 ms",
-      "ms": 9361
+      "info": "turn 90° err 0.8° 543 ms; turn -135° err 0.8° 591 ms; turn 180° err 1.4° 688 ms; turn 30° err 1.7° 397 ms; forward 1 m -> 1.02 m 1179 ms; left 0.5 m -> 0.5 m 912 ms; backward 0.6 m -> 0.6 m 890 ms; go_to err 0.05 m 2706 ms",
+      "ms": 9312
     },
     {
       "name": "agent: rule fast path \"前进1米然后左转90度\" starts moving without an LLM",
       "ok": true,
       "skipped": false,
-      "info": "first action 11 ms, total 1616 ms, x +0.99 m, heading 91°",
-      "ms": 2162
+      "info": "first action 9 ms, total 1834 ms, x +0.99 m, heading 90°",
+      "ms": 2385
     },
     {
       "name": "agent: find + approach the ball (living room), reflex keeps the gap",
       "ok": true,
       "skipped": false,
-      "info": "4.58 s, car-ball centre 0.51 m, front gap 0.24 m",
-      "ms": 5459
+      "info": "3.04 s, car-ball centre 0.50 m, front gap 0.24 m",
+      "ms": 3951
+    },
+    {
+      "name": "vision: detector + monocular ranging scored against ground truth (simcam, yolox)",
+      "ok": true,
+      "skipped": false,
+      "info": "simcam: recall 0.64 precision 0.9 range p50 8% bearing 0.4°; yolox_tiny: recall 0.17 precision 0.67 range p50 16% 89 ms/frame (rendered objects are toy-like: low recall)",
+      "ms": 23838
+    },
+    {
+      "name": "agent: YOLOX on the camera stream finds and faces the chair",
+      "ok": true,
+      "skipped": false,
+      "info": "found chair 2.31 m right 3.2° in 2.50 s (yolox_tiny). x=-2.2 z=0 heading=14°; truth: chair1 at 2.717 m, bearing -2.7°",
+      "ms": 3333
     },
     {
       "name": "agent: LLM plan is executed while it is still streaming",
       "ok": true,
       "skipped": false,
-      "info": "first action 742 ms (TTFT 322 ms), model done 3327 ms, task 6482 ms, closure error 0.03 m",
-      "ms": 7042
+      "info": "first action 788 ms (TTFT 326 ms), model done 3418 ms, task 6561 ms, closure error 0.03 m",
+      "ms": 7113
     },
     {
       "name": "agent: reflex stop cancels the plan and the LLM replans",
       "ok": true,
       "skipped": false,
-      "info": "move:stop → move:ok, 3749 ms: 前方有墙，已后退 0.3 米",
-      "ms": 4293
+      "info": "move:stop → move:ok, 3579 ms: 前方有墙，已后退 0.3 米",
+      "ms": 4124
     },
     {
       "name": "agent: stop aborts a running task within 100 ms and cuts the motors",
       "ok": true,
       "skipped": false,
-      "info": "aborted in 61 ms, motors off, at rest after 0.5 s (0.000 m/s)",
-      "ms": 1704
+      "info": "aborted in 45 ms, motors off, at rest after 0.5 s (0.001 m/s)",
+      "ms": 1677
     }
   ]
 }

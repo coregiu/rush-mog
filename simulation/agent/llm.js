@@ -37,7 +37,8 @@ function loadConfig() {
       model: process.env.LLM_MODEL, apiKeyEnv: 'LLM_API_KEY' };
   }
   const def = process.env.LLM_PROFILE || user.default || (profiles.env ? 'env' : 'rules');
-  return { profiles, default: profiles[def] ? def : 'rules', model: user.model, safetyM: user.safetyM };
+  return { profiles, default: profiles[def] ? def : 'rules', model: user.model, safetyM: user.safetyM,
+    perception: process.env.AGENT_PERCEPTION || user.perception, detectorModel: user.detectorModel, camera: user.camera };
 }
 
 // ------------------------------------------------------------------ SSE

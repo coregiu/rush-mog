@@ -7,3 +7,5 @@ tests/results-*.json
 agent/node_modules/
 agent/config.json
 agent/learned.json
+agent/models/
+tests/vision_eval_*.json

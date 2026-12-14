@@ -101,6 +101,10 @@ td,th{padding:1px 4px;text-align:right}th{color:var(--dim);font-weight:500}td:fi
     <div id="agent">
       <h3>大模型 Agent（本地原子能力 + 模型编排）</h3>
       <select id="agProfile" style="width:100%" title="大模型：本地 / 云侧 / 仅规则"></select>
+      <select id="agPercep" style="width:100%;margin-top:4px" title="车载感知：相机画面 -> 检测框 -> 单目测距（不使用真值）">
+        <option value="simcam">感知：仿真相机检测器（漏检/抖动/误检）</option>
+        <option value="yolox">感知：YOLOX 跑在真实视频流上</option>
+      </select>
       <textarea id="agInput" placeholder="用一句话指挥小车，例如：找到球并停在它前面；走一个边长半米的正方形（Enter 执行）"></textarea>
       <div class="row"><button id="agRun" class="on">执行</button><button id="agStop">停止</button><span class="hint" id="agStat"></span></div>
       <div class="row" id="agEx"><button>前进1米</button><button>左转90度</button><button>掉头</button><button>找球</button><button>去沙发</button><button>回原点</button><button>走一个边长半米的正方形</button><button>把球推到墙边</button></div>

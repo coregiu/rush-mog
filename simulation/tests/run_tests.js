@@ -450,6 +450,36 @@ test('agent: find + approach the ball (living room), reflex keeps the gap', asyn
   return `${(r.stats.totalMs / 1000).toFixed(2)} s, car-ball centre ${d.toFixed(2)} m, front gap ${s.sensors.tofFront.toFixed(2)} m`;
 });
 
+test('vision: detector + monocular ranging scored against ground truth (simcam, yolox)', async () => {
+  // ground truth is used here only to score what the car's perception reports
+  const { evaluate } = require('./vision_eval');
+  const sc = await evaluate({ backend: 'simcam', n: 30, log: () => {} });
+  assert(sc.recall >= 0.5 && sc.precision >= 0.85, `simcam recall ${sc.recall} precision ${sc.precision}`);
+  assert(sc.rangeRelErrP50 <= 0.18 && sc.bearingErrP50 <= 3, `simcam range p50 ${sc.rangeRelErrP50}, bearing p50 ${sc.bearingErrP50}°`);
+  const modelOk = fs.existsSync(require('../agent/vision/detector').Detector.defaultModel());
+  if (!modelOk) return `SKIP yolox part (no model: node agent/vision/get_model.js); simcam: recall ${sc.recall} precision ${sc.precision} range p50 ${(sc.rangeRelErrP50 * 100).toFixed(0)}%`;
+  const yx = await evaluate({ backend: 'yolox', n: 20, log: () => {} });
+  const chair = yx.classes.find(c => c.label === 'chair');
+  assert(chair && chair.tp > 0, 'YOLOX found no chair in 20 frames');
+  assert(yx.rangeRelErrP50 <= 0.2, `yolox range p50 ${yx.rangeRelErrP50}`);
+  return `simcam: recall ${sc.recall} precision ${sc.precision} range p50 ${(sc.rangeRelErrP50 * 100).toFixed(0)}% bearing ${sc.bearingErrP50}°; ` +
+    `${yx.model}: recall ${yx.recall} precision ${yx.precision} range p50 ${(yx.rangeRelErrP50 * 100).toFixed(0)}% ${yx.inferMsP50} ms/frame (rendered objects are toy-like: low recall)`;
+});
+
+test('agent: YOLOX on the camera stream finds and faces the chair', async () => {
+  if (!fs.existsSync(require('../agent/vision/detector').Detector.defaultModel())) return 'SKIP no detector model (node agent/vision/get_model.js)';
+  await reset(-2.2, 0, -70, 'living_room');
+  await post('/api/agent/perception', { backend: 'yolox' });
+  try {
+    const r = await agentRun('找椅子', 'rules');
+    assert(r.ok, JSON.stringify(r.steps));
+    const gt = (await get('/api/detect?model=none')).groundTruth.filter(o => o.label === 'chair' && o.visible > 0.3);
+    const facing = gt.find(o => Math.abs(o.bearingDeg) < 10);
+    assert(facing, `not facing a chair: ${JSON.stringify(gt.map(o => [o.id, o.bearingDeg]))}; ${r.steps[0].text}`);
+    return `${r.steps[0].text}; truth: ${facing.id} at ${facing.distance} m, bearing ${facing.bearingDeg}°`;
+  } finally { await post('/api/agent/perception', { backend: 'simcam' }); }
+});
+
 async function withMockLLM(fn) {
   const mock = await require('./mock_llm').start(18555, 300, 25);
   try {

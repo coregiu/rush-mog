@@ -29,6 +29,7 @@ Every line is executed as soon as you write it, so put the first action first an
 RULES
 - Prefer one complete plan + "done". Use "continue" only when the next steps depend on what the car will see or where it ends up.
 - Use find/approach for objects instead of guessing angles; use go_to for remembered objects or points.
+- Object labels are COCO classes (sports ball, chair, couch, tv, bottle, cup, potted plant, teddy bear, dog, dining table, person ...). The camera cannot recognise anything else (e.g. a cardboard box); distances from the camera are estimates (±10-20%).
 - Mecanum: to shift sideways use move left/right, do not turn-move-turn.
 - If a step failed (REFLEX STOP / ERROR), the remaining steps were cancelled: plan around the cause (back off, sidestep, try another way) or report with "done".
 - Distances: "a bit" ~0.2 m, "a little further" ~0.5 m. Default turn for "turn left" is 90.
@@ -39,7 +40,7 @@ const f2 = (v) => (v == null ? '?' : (+v).toFixed(2));
 function observation(o) {
   const lines = [];
   lines.push(`Car: x=${f2(o.pose.x)} z=${f2(o.pose.z)} heading=${Math.round(o.pose.yaw)}°, front obstacle ${o.pose.tof == null ? '> 2 m' : f2(o.pose.tof) + ' m'}${o.pose.blocked ? ', BLOCKED' : ''}${o.pose.estimated ? ' (pose estimated, no odometry)' : ''}.`);
-  if (o.visible) lines.push(`In view now: ${o.visible.length ? o.visible.map(v => `${v.label} ${v.distance} m ${v.bearingDeg >= 0 ? 'left' : 'right'} ${Math.abs(v.bearingDeg)}°`).join('; ') : 'nothing labelled'}.`);
+  if (o.visible) lines.push(`Camera detector sees now${o.backend ? ` (${o.backend})` : ''}: ${o.visible.length ? o.visible.map(v => `${v.label} ~${v.distance} m ${v.bearingDeg >= 0 ? 'left' : 'right'} ${Math.abs(v.bearingDeg)}°${v.confirmed === false ? '?' : ''}`).join('; ') : 'nothing it recognises'} (estimates; it can miss or confuse objects).`);
   if (o.memory && o.memory.length) lines.push(`Remembered objects: ${o.memory.map(m => `${m.label}${m.n > 1 ? '#' + m.n : ''} (${f2(m.x)}, ${f2(m.z)})`).join('; ')}.`);
   return lines.join('\n');
 }

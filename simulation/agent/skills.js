@@ -259,89 +259,121 @@ async function wait(ctx, a) {
 }
 
 // ------------------------------------------------------------ perception
-function objLine(o) { return `${o.label}${o.id && !o.label.includes(o.id) ? ` [${o.id}]` : ''} ${o.distance} m ${o.bearingDeg >= 0 ? 'left' : 'right'} ${Math.abs(o.bearingDeg)}°`; }
+// Everything below uses the onboard perception only (vision/perception.js: detector boxes ->
+// monocular range -> world-frame tracks).  Detections can be missing, late or wrong.
+function objLine(o) { return `${o.label} ${o.distance} m ${o.bearingDeg >= 0 ? 'left' : 'right'} ${Math.abs(o.bearingDeg)}°${o.confirmed === false ? ' (unconfirmed)' : ''}`; }
 
 async function look(ctx, a = {}) {
-  const r = await ctx.io.look({ coco: !!a.coco });
+  const P = ctx.io.perception;
+  let r = await ctx.io.look();
+  if (a.frames > 1 || r.objects.some(o => !o.confirmed)) r = await ctx.io.look(); // 2 frames confirm
   const p = ctx.io.pose();
   const objs = r.objects.slice(0, a.max || 8);
-  const det = a.coco ? ` coco-ssd: ${r.detections.map(d => `${d.class} ${d.score}`).join(', ') || 'nothing'}.` : '';
-  return { ok: true, text: `${poseText(p)}, front obstacle ${p.tof == null ? '> 2 m' : f2(p.tof) + ' m'}. In view: ${objs.length ? objs.map(objLine).join('; ') : 'nothing labelled'}.${det}`, data: { objects: r.objects } };
+  return { ok: true, text: `${poseText(p)}, front obstacle ${p.tof == null ? '> 2 m' : f2(p.tof) + ' m'}. Camera (${P.backend.name}) sees: ${objs.length ? objs.map(objLine).join('; ') : 'nothing it recognises'}.`, data: { objects: r.objects } };
 }
 
-async function findVisible(ctx, label) {
-  const r = await ctx.io.look();
-  return r.objects.filter(o => labelMatches(o.label, o.id, label)).sort((x, y) => x.distance - y.distance)[0] || null;
-}
+const matcher = (label) => (l, id) => labelMatches(l, id, label);
 
-// rotate in steps until the object is in view, then face it
+// scan for an object: spin slowly while the detector runs on the stream, stop when a track of
+// that label is confirmed, then face it
 async function find(ctx, a) {
+  const io = ctx.io, P = io.perception;
   const label = a.label || a.object || a.target;
   if (!label) throw new Error('label required');
+  const m = matcher(label);
   const t0 = Date.now();
-  const dir = a.direction === 'right' ? -1 : 1;
-  let o = await findVisible(ctx, label);
-  let turned = 0;
-  while (!o && turned < 360) {
-    const r = await turnToHeading(ctx, ctx.io.pose().yaw + dir * 45, 6);
-    turned += 45;
-    check(ctx);
-    if (!r.ok && !ctx.io.hasPose) break;
-    o = await findVisible(ctx, label);
-  }
-  if (!o) return { ok: false, text: `"${label}" not found after turning ${turned}°. ${poseText(ctx.io.pose())}` };
-  let p = ctx.io.pose();
-  if (Math.abs(o.bearingDeg) > 4 && a.face !== false) {
-    const r = await turnToHeading(ctx, p.yaw + o.bearingDeg, 4);
-    p = r.p;
-    o = (await findVisible(ctx, label)) || o;
-  }
-  return { ok: true, text: `found ${objLine(o)} in ${((Date.now() - t0) / 1000).toFixed(2)} s. ${poseText(p)}`, data: { object: o } };
+  const dir = a.direction === 'right' ? 'right' : 'left', sgn = dir === 'left' ? 1 : -1;
+  P.start();
+  try {
+    await P.nextFrame(800);
+    let v = P.best(m, { maxAgeMs: 600 });
+    let turned = 0;
+    if (!v && io.hasPose) {
+      // slow enough that an object stays in the 55° field of view for several detector frames
+      const level = P.backend.name.startsWith('yolox') ? 2 : 3;
+      let prev = io.pose().yaw;
+      await io.spin(dir, level);
+      try {
+        const st = {};
+        while (turned < 380) {
+          await io.nextSample(); check(ctx);
+          const p = io.pose();
+          reflex(ctx, p, null, st);
+          turned += sgn * wrapDeg(p.yaw - prev); prev = p.yaw;
+          if ((v = P.best(m, { maxAgeMs: 500 }))) break;
+        }
+      } finally { await io.stop(); }
+      await settle(ctx);
+    } else if (!v) { // no odometry: turn in steps and look
+      while (!v && turned < 360) { await turnBy(ctx, sgn * 40, 6); turned += 40; await P.nextFrame(); await P.nextFrame(); v = P.best(m, { maxAgeMs: 600 }); }
+    }
+    if (!v) return { ok: false, text: `"${label}" not found after turning ${Math.round(turned)}° (${P.backend.name}). ${poseText(io.pose())}` };
+    // face it: bearing from the track's world position (frames may lag the turn), then refine
+    for (let i = 0; i < 2; i++) {
+      v = P.best(m, { maxAgeMs: 3000 }) || v;
+      if (Math.abs(v.bearingDeg) <= 4 || a.face === false) break;
+      await turnToHeading(ctx, io.pose().yaw + v.bearingDeg, 4);
+      await P.nextFrame(); await P.nextFrame();
+    }
+    v = P.best(m, { maxAgeMs: 3000 }) || v;
+    return { ok: true, text: `found ${objLine(v)} in ${((Date.now() - t0) / 1000).toFixed(2)} s (${P.backend.name}). ${poseText(io.pose())}`, data: { object: v } };
+  } finally { P.stop(); }
 }
 
-// drive up to an object and stop `gap` metres in front of it (front ToF / centre distance)
+// drive up to an object and stop `gap` metres in front of it: aim at the tracked object, drive
+// while the detector keeps updating its position, re-aim when it drifts sideways; the last
+// centimetres use the front ToF (the camera loses the object's bottom edge below ~0.35 m)
 async function approach(ctx, a) {
-  const io = ctx.io;
+  const io = ctx.io, P = io.perception;
   const label = a.label || a.object || a.target;
+  if (!label) throw new Error('label required');
+  const m = matcher(label);
   const gap = Math.max(0.08, +(a.gap ?? a.distance ?? 0.25));
   const t0 = Date.now();
-  let o = await findVisible(ctx, label);
-  if (!o) { const f = await find(ctx, { label }); if (!f.ok) return f; o = f.data.object; }
-  // heading tolerance from the lateral miss it causes (~5 cm), 3..10°
   const tolFor = (d) => Math.max(3, Math.min(10, Math.atan2(0.05, Math.max(0.1, d)) * 180 / Math.PI));
-  for (let leg = 0; leg < 4; leg++) {
-    const tol = tolFor(o.distance);
-    if (Math.abs(o.bearingDeg) > tol) await turnToHeading(ctx, io.pose().yaw + o.bearingDeg, tol);
-    // remaining along the heading: centre distance minus the gap minus ~half the object depth
-    const remaining = o.distance - gap - 0.12;
-    if (remaining < 0.05) break;
-    const legDist = remaining > 1.2 ? remaining * 0.6 : remaining; // long way: re-aim halfway
-    const p0 = io.pose(), y0 = p0.yaw * Math.PI / 180;
-    const level = autoLevel(legDist);
-    const st = {};
-    await io.drive('forward', level);
+  P.start();
+  try {
+    await P.nextFrame(800);
+    let v = P.best(m, { maxAgeMs: 1500 });
+    if (!v) { const f = await find(ctx, { label }); if (!f.ok) return f; v = f.data.object; }
     let why = '';
-    try {
-      for (;;) {
-        await io.nextSample(); check(ctx);
-        const p = io.pose();
-        if (p.tof != null && p.tof <= gap + p.vf * coastLin(io, level)) { why = 'tof'; break; }
-        if (p.blocked) { st.blockedSince = st.blockedSince || Date.now(); if (Date.now() - st.blockedSince > 300) { why = 'blocked'; break; } } else st.blockedSince = 0;
-        const d = (p.x - p0.x) * Math.cos(y0) - (p.z - p0.z) * Math.sin(y0);
-        if (legDist - d <= Math.max(0, p.vf) * coastLin(io, level)) break;
-        if (!io.hasPose && Date.now() - t0 > (legDist / io.model.speed[level]) * 1000) break;
-      }
-    } finally { await io.stop(); }
-    await settle(ctx);
-    if (why) break;
-    const n = await findVisible(ctx, label);
-    if (!n) break;
-    o = n;
-    if (o.distance - gap - 0.12 < 0.06 && Math.abs(o.bearingDeg) < tolFor(o.distance) * 1.5) break;
-  }
-  const p = io.pose();
-  const last = await findVisible(ctx, label);
-  return { ok: true, text: `at ${label}: ${last ? objLine(last) : 'right in front (out of camera view)'}, front gap ${p.tof == null ? '?' : f2(p.tof) + ' m'} in ${((Date.now() - t0) / 1000).toFixed(2)} s. ${poseText(p)}` };
+    for (let leg = 0; leg < 6 && !why; leg++) {
+      v = P.best(m, { maxAgeMs: 4000 }) || v;
+      if (Math.abs(v.bearingDeg) > tolFor(v.distance)) await turnToHeading(ctx, io.pose().yaw + v.bearingDeg, tolFor(v.distance));
+      v = P.best(m, { maxAgeMs: 4000 }) || v;
+      const p0 = io.pose();
+      if (v.distance - gap < 0.04 || (p0.tof != null && p0.tof <= gap + 0.03)) { why = 'arrived'; break; }
+      const level = autoLevel(v.distance - gap);
+      const st = {};
+      let reaim = false;
+      await io.drive('forward', level);
+      try {
+        for (;;) {
+          await io.nextSample(); check(ctx);
+          const p = io.pose();
+          const coast = Math.max(0, p.vf) * coastLin(io, `${level}:forward`);
+          if (p.tof != null && p.tof <= gap + coast) { why = 'tof'; break; }
+          if (p.blocked) { st.b = st.b || Date.now(); if (Date.now() - st.b > 300) { why = 'blocked'; break; } } else st.b = 0;
+          const cur = P.best(m, { maxAgeMs: 4000 });
+          if (cur) v = cur;
+          if (v.distance - gap <= coast) { why = 'arrived'; break; }
+          if (cur && cur.distance > 0.5 && Math.abs(cur.bearingDeg) > Math.max(8, 2 * tolFor(cur.distance))) { reaim = true; break; }
+          if (Date.now() - t0 > 20000) { why = 'timeout'; break; }
+        }
+      } finally { await io.stop(); }
+      await settle(ctx);
+      if (!reaim && !why) why = 'arrived';
+    }
+    // end facing it (the last legs may stop a few degrees off-axis)
+    let last = P.best(m, { maxAgeMs: 4000 });
+    if (last && why !== 'blocked' && Math.abs(last.bearingDeg) > 5) {
+      await turnToHeading(ctx, io.pose().yaw + last.bearingDeg, 3);
+      await P.nextFrame(); last = P.best(m, { maxAgeMs: 4000 }) || last;
+    }
+    const p = io.pose();
+    const ok = why !== 'timeout' && why !== 'blocked';
+    return { ok, text: `${ok ? 'at' : why.toUpperCase() + ' near'} ${label}: ${last ? objLine(last) : 'lost from view'}, front gap ${p.tof == null ? '?' : f2(p.tof) + ' m'} in ${((Date.now() - t0) / 1000).toFixed(2)} s. ${poseText(p)}`, data: last ? { object: last } : undefined };
+  } finally { P.stop(); }
 }
 
 async function snapshot(ctx) {
@@ -361,9 +393,9 @@ const SKILLS = {
   turn: { run: turn, motion: true, args: 'degrees (+ left / counter-clockwise, - right)', doc: 'rotate in place by an angle, ±3°.' },
   turn_to: { run: turnTo, motion: true, args: 'heading (deg, absolute; 0 = initial forward, + left)', doc: 'rotate in place to an absolute heading.' },
   go_to: { run: goTo, motion: true, args: 'x, z (m, world; x = initial forward, z = initial right), heading? (deg)', doc: 'drive to a point without turning (sideways/diagonal as needed), optionally face a heading at the end.' },
-  find: { run: find, motion: true, args: 'label (e.g. ball, chair, couch, tv, bottle, cup, plant, teddy, dog, box, table), direction? (left|right)', doc: 'turn in 45° steps until the object is in view, then face it. Returns its distance/bearing.' },
+  find: { run: find, motion: true, args: 'label (COCO class: sports ball, chair, couch, tv, bottle, cup, potted plant, teddy bear, dog, dining table, person ...), direction? (left|right)', doc: 'spin slowly while the camera detector runs until the object is seen in 2+ frames, then face it. Returns its estimated distance/bearing (monocular estimate, ±10-20%).' },
   approach: { run: approach, motion: true, args: 'label, gap? (m, default 0.25)', doc: 'find + face + drive up to the object and stop `gap` metres in front of it.' },
-  look: { run: look, motion: false, args: 'coco? (bool: also run the slow coco-ssd detector)', doc: 'list labelled objects in view with distance and bearing, plus pose and front obstacle distance.' },
+  look: { run: look, motion: false, args: '', doc: 'what the camera detector recognises now (COCO classes) with estimated distance/bearing; it can miss or confuse objects. Plus pose and front obstacle distance.' },
   snapshot: { run: snapshot, motion: false, args: '', doc: 'camera JPEG (only useful to a vision model).' },
   state: { run: state, motion: false, args: '', doc: 'pose, speed, obstacle ahead, blocked/contacts.' },
   stop: { run: stop, motion: true, args: '', doc: 'stop the motors.' },

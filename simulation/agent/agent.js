@@ -15,7 +15,8 @@ const { runSkill, SkillAbort, labelMatches, SKILLS } = require('./skills');
 const { SYSTEM, observation, LineParser, toAction, fastPath } = require('./planner');
 const { loadConfig, makeLLM } = require('./llm');
 
-const CANON = ['ball', 'chair', 'couch', 'tv', 'bottle', 'cup', 'potted plant', 'teddy bear', 'dog', 'box', 'dining table'];
+// COCO classes the detector knows (a cardboard box, for example, is not one of them)
+const CANON = ['ball', 'chair', 'couch', 'tv', 'bottle', 'cup', 'potted plant', 'teddy bear', 'dog', 'cat', 'person', 'dining table', 'bed', 'suitcase', 'backpack'];
 
 class Agent extends EventEmitter {
   constructor(io, opt = {}) {
@@ -53,6 +54,8 @@ class Agent extends EventEmitter {
     if (!objects || !pose || pose.estimated) return;
     const camF = 0.13;
     for (const o of objects) {
+      if (o.confirmed === false) continue;
+      if (o.x != null) { this.memory.set(o.id || o.label, { id: o.id, label: o.label, x: o.x, z: o.z, t: Date.now() }); continue; } // world position from the tracker
       const a = (pose.yaw + o.bearingDeg) * Math.PI / 180, y = pose.yaw * Math.PI / 180;
       const cx = pose.x + camF * Math.cos(y), cz = pose.z - camF * Math.sin(y);
       this.memory.set(o.id || o.label, { id: o.id, label: o.label, x: cx + o.distance * Math.cos(a), z: cz - o.distance * Math.sin(a), t: Date.now() });
@@ -166,7 +169,7 @@ class Agent extends EventEmitter {
     if (withLook) {
       try { const r = await this.io.look(); visible = r.objects.slice(0, 8); this.remember(r.objects, pose); } catch { /* no detector */ }
     }
-    return observation({ pose, visible, memory: this.memoryList() });
+    return observation({ pose, visible, backend: this.io.perception && this.io.perception.backend && this.io.perception.backend.name, memory: this.memoryList() });
   }
 
   async llmLoop(instruction, llm, ctx, exec, ev, stats, ctl) {

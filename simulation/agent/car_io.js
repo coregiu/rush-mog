@@ -47,6 +47,9 @@ class CarIO {
     this.dr = new DeadReckoning(this.model);
     this.ws = null;
     this.closed = false;
+    this.hist = [];             // recent odometry samples, for poseAt()
+    this.frames = new FrameSource(this.streamUrl + '/stream', opt.camLatencyMs ?? 60);
+    this.perception = null;     // set by the owner (vision/perception.js)
   }
 
   // ------------------------------------------------------------ sensing
@@ -65,6 +68,7 @@ class CarIO {
         if (m.type !== 'odom') return;
         m.rx = performance.now();
         this.odom = m;
+        this.hist.push(m); if (this.hist.length > 300) this.hist.shift(); // ~3 s at 100 Hz
         for (const f of this.odomListeners) f(m);
         clearTimeout(to);
         finish(true);
@@ -89,6 +93,14 @@ class CarIO {
     return { ...o, x: o.x + dt * (o.vf * Math.cos(y) + o.vr * Math.sin(y)), z: o.z + dt * (-o.vf * Math.sin(y) + o.vr * Math.cos(y)),
       yaw: wrapDeg(o.yaw + o.yawRate * dt), extrapolatedMs: Math.round(dt * 1000) };
   }
+  // pose at an earlier moment (performance.now() time base), e.g. when a camera frame was taken
+  poseAt(t) {
+    if (!this.hasPose || !this.hist.length) return this.pose();
+    let best = this.hist[this.hist.length - 1];
+    if (t >= best.rx) return this.pose();
+    for (let i = this.hist.length - 1; i >= 0; i--) { if (this.hist[i].rx <= t) { best = this.hist[i]; break; } best = this.hist[i]; }
+    return best;
+  }
   // control tick: the next odometry sample or `ms`, whichever comes first
   nextSample(ms = 10) {
     if (!this.hasPose) return sleep(ms);
@@ -98,7 +110,7 @@ class CarIO {
       this.odomListeners.add(f);
     });
   }
-  close() { this.closed = true; try { this.ws && this.ws.close(); } catch { /* ignore */ } this.agent.destroy(); }
+  close() { this.closed = true; this.frames.close(); try { this.ws && this.ws.close(); } catch { /* ignore */ } this.agent.destroy(); }
 
   // ------------------------------------------------------------ actuation
   espPost(p, body) {
@@ -131,15 +143,20 @@ class CarIO {
   // spin on the spot; dir 'left' = counter-clockwise (heading increases)
   async spin(dir, level) {
     level = Math.max(1, Math.min(9, Math.round(level)));
-    if (this.level !== level) {
-      // the spin keys use the firmware's current PWM level, which only a stick command sets;
-      // the stick command is overridden ~10 ms later by the spin key (a few mm of creep).
-      await this.cmd(`stick:left-analog:up:${level}`);
-      this.level = level;
-    }
+    await this.setLevel(level);
     await this.cmd(`button:${dir === 'left' ? 'r2' : 'l2'}:down`);
     this.motion = 'spin_' + dir;
     this.dr.command({ kind: 'spin', dir, level });
+  }
+  // The spin keys use the firmware's current PWM level.  Change it with the speed keys
+  // (triangle = E = +1, cross = F = -1, clamped 1..9): they never move the car.  (Setting it with a
+  // stick command would start a forward drive that the spin key only overrides ~10 ms later; if
+  // that second command is late or lost the car drives off.)
+  async setLevel(level) {
+    if (this.level === level) return;
+    if (this.level == null) { for (let i = 0; i < 8; i++) await this.cmd('button:cross:down'); this.level = 1; } // unknown: go to 1
+    while (this.level < level) { await this.cmd('button:triangle:down'); this.level++; }
+    while (this.level > level) { await this.cmd('button:cross:down'); this.level--; }
   }
   // firmware micro-trim (PS2 square/circle): 'left' slows the left side, 'right' the right side,
   // 'none' restores.  A new drive command also clears it.
@@ -158,23 +175,15 @@ class CarIO {
   }
 
   // ------------------------------------------------------------ perception
-  // objects in view: [{label, id, distance (m), bearingDeg (+ = left)}]
-  async look(opt = {}) {
-    if (!this.sim) return { objects: [], note: 'no detector on the real car: use snapshot' };
-    const q = opt.coco ? `minScore=${opt.minScore ?? 0.4}` : 'model=none';
-    const r = await fetch(`${this.sim}/api/detect?${q}`);
-    const d = await r.json();
-    if (d.error) throw new Error(d.error);
-    // bearing + = left of the camera axis (same sense as heading)
-    const objects = (d.groundTruth || []).map(o => ({ id: o.id, label: o.label, distance: +o.distance.toFixed(2), bearingDeg: +o.bearingDeg.toFixed(1) }));
-    return { objects, detections: d.detections || [], ms: d.ms };
+  // objects in view, from the onboard perception (detector + monocular range), never ground truth:
+  // [{id, label, distance (m, camera -> near face), bearingDeg (+ = left), score, confirmed}]
+  async look() {
+    if (!this.perception) throw new Error('no perception');
+    const r = await this.perception.observe();
+    return { objects: r.objects, frame: r.frame };
   }
   async snapshot() {
-    if (this.sim) {
-      const r = await fetch(`${this.sim}/api/camera.jpg`);
-      if (r.ok) return Buffer.from(await r.arrayBuffer());
-    }
-    return grabMjpegFrame(this.streamUrl + '/stream');
+    try { return (await this.frames.next(1500)).jpg; } catch { return grabMjpegFrame(this.streamUrl + '/stream'); }
   }
   async simReset(b) {
     if (!this.sim) throw new Error('not a simulator');
@@ -211,6 +220,52 @@ class DeadReckoning {
     return { t: this.t, x: this.x, z: this.z, yaw: this.yaw, yawRate, vf: c.kind === 'drive' ? v * DIR_VEC[c.dir][0] : 0,
       vr: c.kind === 'drive' ? v * DIR_VEC[c.dir][1] : 0, speed: v, blocked: false, tof: null, contacts: [], estimated: true };
   }
+}
+
+// Persistent MJPEG reader (the ESP32 /stream, same as the phone page): keeps the latest frame.
+// Connects on first use, disconnects after 15 s without use (the camera then idles).
+class FrameSource {
+  constructor(url, latencyMs) { this.url = url; this.latencyMs = latencyMs; this.latest = null; this.seq = 0; this.waiters = []; this.ctl = null; this.lastUse = 0; }
+  ensure() {
+    this.lastUse = Date.now();
+    if (this.ctl) return;
+    const ctl = new AbortController();
+    this.ctl = ctl;
+    (async () => {
+      try {
+        const r = await fetch(this.url, { signal: ctl.signal });
+        let buf = Buffer.alloc(0);
+        for await (const chunk of r.body) {
+          buf = buf.length ? Buffer.concat([buf, chunk]) : Buffer.from(chunk);
+          for (;;) {
+            const h = buf.indexOf('Content-Length:');
+            if (h < 0) { if (buf.length > 1e6) buf = Buffer.alloc(0); break; }
+            const st = buf.indexOf('\r\n\r\n', h);
+            if (st < 0) break;
+            const len = parseInt(buf.slice(h + 15, st).toString(), 10);
+            if (buf.length < st + 4 + len) break;
+            const jpg = Buffer.from(buf.slice(st + 4, st + 4 + len));
+            buf = buf.slice(st + 4 + len);
+            const rx = performance.now();
+            this.latest = { jpg, seq: ++this.seq, rx, tCapture: rx - this.latencyMs };
+            for (const w of this.waiters.splice(0)) w(this.latest);
+          }
+          if (Date.now() - this.lastUse > 15000) { ctl.abort(); break; }
+        }
+      } catch { /* aborted / stream error */ }
+      if (this.ctl === ctl) this.ctl = null;
+    })();
+  }
+  // the first frame received after now
+  next(timeoutMs = 1000) {
+    this.ensure();
+    return new Promise((resolve, reject) => {
+      const to = setTimeout(() => { this.waiters = this.waiters.filter(w => w !== ok); reject(new Error('no camera frame')); }, timeoutMs);
+      const ok = (f) => { clearTimeout(to); resolve(f); };
+      this.waiters.push(ok);
+    });
+  }
+  close() { if (this.ctl) this.ctl.abort(); this.ctl = null; }
 }
 
 async function grabMjpegFrame(url) {

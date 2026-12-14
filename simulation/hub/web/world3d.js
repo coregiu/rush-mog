@@ -500,8 +500,52 @@ export class World3D {
 }
 
 // Ground truth: labelled scene objects whose bounding box is (at least partly)
-// inside the onboard camera frustum.  Occlusion is not considered.
+// inside the onboard camera frustum, with `visible`: the fraction of 5 rays from the camera
+// (to the centre and 4 inner points of the box) that reach the object before anything else.
+// Used to score the onboard detector, not to drive the car.
 const _box = new THREE.Box3(), _v = new THREE.Vector3(), _cp = new THREE.Vector3();
+const _ray = new THREE.Raycaster();
+function ownerId(world, o) {
+  for (; o; o = o.parent) for (const [id, vv] of world.visuals) if (vv.obj === o) return id;
+  return null;
+}
+function visibleFraction(world, id, box) {
+  const c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3()).multiplyScalar(0.3);
+  const pts = [c, c.clone().add(new THREE.Vector3(sz.x, sz.y, 0)), c.clone().add(new THREE.Vector3(-sz.x, sz.y, 0)),
+    c.clone().add(new THREE.Vector3(0, -sz.y, sz.z)), c.clone().add(new THREE.Vector3(0, -sz.y, -sz.z))];
+  const targets = world.scene.children.filter(o => o !== world.car && o.visible && !o.isLight && !o.isCamera);
+  let vis = 0;
+  for (const pt of pts) {
+    const dir = pt.clone().sub(_cp), len = dir.length();
+    _ray.set(_cp, dir.normalize()); _ray.far = len + 0.5;
+    const hit = _ray.intersectObjects(targets, true).find(h => h.object.visible && !(h.object.material && h.object.material.transparent && h.object.material.opacity < 0.3));
+    if (hit && ownerId(world, hit.object) === id) vis++;
+  }
+  return vis / pts.length;
+}
+// tight screen box of an object: project every mesh vertex in front of the camera
+const _m = new THREE.Vector3(), _l = new THREE.Vector3();
+function tightBox(cam, objs, w, h) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const obj of objs) obj.updateMatrixWorld(true);
+  for (const obj of objs) obj.traverse((m) => {
+    if (!m.isMesh || !m.visible || !m.geometry || !m.geometry.attributes.position) return;
+    const pos = m.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      _m.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+      _l.copy(_m); cam.worldToLocal(_l);
+      if (_l.z > -cam.near) continue; // behind the camera
+      _m.project(cam);
+      x0 = Math.min(x0, _m.x); x1 = Math.max(x1, _m.x); y0 = Math.min(y0, _m.y); y1 = Math.max(y1, _m.y);
+    }
+  });
+  if (x1 < -1 || x0 > 1 || y1 < -1 || y0 > 1 || !isFinite(x0)) return null;
+  const px = (v) => Math.round((Math.max(-1, Math.min(1, v)) + 1) / 2 * w);
+  const py = (v) => Math.round((1 - Math.max(-1, Math.min(1, v))) / 2 * h);
+  const b = [px(x0), py(y1), px(x1) - px(x0), py(y0) - py(y1)];
+  return b[2] > 0 && b[3] > 0 ? b : null;
+}
+
 export function objectsInView(world, w, h) {
   const cam = world.camera;
   if (!cam) return [];
@@ -528,7 +572,10 @@ export function objectsInView(world, w, h) {
       id, label: def.label,
       distance: +Math.hypot(c.x - _cp.x, c.z - _cp.z).toFixed(3),
       bearingDeg: +(Math.atan2(-local.x, -local.z) * 180 / Math.PI).toFixed(1), // + = left of image centre
-      bbox: [px(x0), py(y1), px(x1) - px(x0), py(y0) - py(y1)],
+      bbox: [px(x0), py(y1), px(x1) - px(x0), py(y0) - py(y1)],      // projected 3-D box (loose)
+      // silhouette extent; parts of the same piece of furniture (table top + legs) count as one
+      bboxTight: tightBox(cam, def.group ? [...world.visuals.values()].filter(v => v.def.group === def.group).map(v => v.obj) : [obj], w, h),
+      visible: visibleFraction(world, id, _box.clone()),
     });
   }
   return out.sort((a, b) => a.distance - b.distance);

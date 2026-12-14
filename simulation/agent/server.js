@@ -26,6 +26,9 @@ const PORT = +arg('--port', process.env.AGENT_PORT || 8002);
 const cfg = loadConfig();
 const io = new CarIO({ espUrl: arg('--esp'), simUrl: argv.includes('--no-sim') ? null : arg('--sim'), model: cfg.model });
 const agent = new Agent(io, { profile: arg('--profile') });
+// onboard perception: 'auto' = simcam in the simulator, yolox on a real car
+const { Perception } = require('./vision/perception');
+io.perception = new Perception(io, { backend: arg('--perception', cfg.perception || 'auto'), model: cfg.detectorModel, camera: cfg.camera });
 
 const sse = new Set();
 const recent = [];
@@ -56,7 +59,7 @@ const server = http.createServer(async (req, res) => {
   const p = u.pathname.replace(/\/+$/, '') || '/';
   try {
     if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type' }); return res.end(); }
-    if (p === '/') return json(res, 200, { endpoints: ['POST /run {instruction, profile?, wait?}', 'POST /stop', 'POST /plan {steps, wait?}', 'POST /skill {name,args}', 'POST /profile {name}', 'GET /status', 'GET /skills', 'GET /events (SSE)'] });
+    if (p === '/') return json(res, 200, { endpoints: ['POST /run {instruction, profile?, wait?}', 'POST /stop', 'POST /plan {steps, wait?}', 'POST /skill {name,args}', 'POST /profile {name}', 'POST /perception {backend: simcam|yolox}', 'GET /status', 'GET /skills', 'GET /events (SSE)'] });
     if (p === '/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'Access-Control-Allow-Origin': '*' });
       res.write(': hello\n\n');
@@ -68,12 +71,15 @@ const server = http.createServer(async (req, res) => {
     if (p === '/status') {
       return json(res, 200, { busy: agent.busy, instruction: agent.current && agent.current.instruction, profile: agent.profileName, profiles: profiles(),
         odometry: io.hasPose ? 'simulator ground truth (100 Hz)' : 'none: open-loop model', pose: io.pose(), cmdLatencyMs: io.cmdLatency(),
+        perception: { backend: io.perception.backendName, model: io.perception.backend && io.perception.backend.name, last: io.perception.last,
+          backends: io.sim ? ['simcam', 'yolox'] : ['yolox'] },
         memory: agent.memoryList(), recent: recent.slice(-50) });
     }
     if (p === '/skills') return json(res, 200, { catalog: catalog(), skills: Object.keys(SKILLS) });
     if (req.method !== 'POST') return json(res, 404, { error: 'unknown' });
     const b = await body(req);
     if (p === '/stop') { await agent.stop(); return json(res, 200, { ok: true }); }
+    if (p === '/perception') { const name = await io.perception.setBackend(b.backend); return json(res, 200, { ok: true, backend: io.perception.backendName, model: name }); }
     if (p === '/profile') { agent.setProfile(b.name, b.define); return json(res, 200, { ok: true, profile: agent.profileName }); }
     if (p === '/run' || p === '/plan') {
       let job;
@@ -106,6 +112,7 @@ const server = http.createServer(async (req, res) => {
 
 (async () => {
   const ok = await io.connect();
+  try { console.log(`agent: perception ${await io.perception.setBackend(io.perception.opt.backend)}`); } catch (e) { console.log('agent: perception not ready: ' + e.message); }
   console.log(`agent: odometry ${ok ? 'from simulator (100 Hz)' : 'not available, open-loop'}; LLM profile "${agent.profileName}"`);
   server.listen(PORT, '127.0.0.1', () => console.log(`agent: http://127.0.0.1:${PORT}/`));
 })();
