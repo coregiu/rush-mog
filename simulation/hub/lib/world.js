@@ -52,6 +52,7 @@ class World {
   constructor(opts = {}) {
     this.car = JSON.parse(JSON.stringify(CM.DEFAULT_CAR));
     this.noise = { motorSpread: 0.03, seed: 7 };
+    this.battery = null;     // {voc, rInt}: battery under load (fault injection); null = ideal car.supplyVoltage
     this.io = { inBits: 0, dutyLeft: 0, dutyRight: 0, led: 1, pwmHz: 0, t: 0 };
     this.time = 0;           // simulated seconds since scene load
     this.paused = false;
@@ -163,6 +164,15 @@ class World {
     const com = b.worldCom();
     const qi = conj(q);
     const bridges = CM.bridgeStates(this.io);
+    if (this.battery) {
+      // battery sag: terminal voltage = open-circuit voltage - internal resistance x motor current
+      // (PWM-averaged), filtered over a few ms like the bulk capacitor does
+      let amps = 0;
+      for (let i = 0; i < 4; i++) amps += Math.abs(this.wheelInfo[i].current || 0) * (bridges[i].duty || 0);
+      const vt = Math.max(0, this.battery.voc - this.battery.rInt * amps);
+      car.supplyVoltage += (vt - car.supplyVoltage) * 0.05;
+      this.batteryAmps = amps;
+    }
     const wp = CM.wheelPositions(car);
     const vContact = [], normal = [], contactWorld = [];
     let contacts = 0;

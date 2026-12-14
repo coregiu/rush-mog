@@ -526,6 +526,260 @@ test('agent: stop aborts a running task within 100 ms and cuts the motors', asyn
   return `aborted in ${abortMs} ms, motors off, at rest after 0.5 s (${s.car.speed.toFixed(3)} m/s)`;
 });
 
+// ------------------------------------------------- sim-to-real: randomization, faults, logs, calibration
+// Everything here prepares for the real car without one: the agent must hold up on cars that
+// differ from the simulator's nominal one (domain randomization), on a bad link / sensors
+// (fault injection), and the tools that will bring real data back (drive logs, calibration,
+// detector fine-tuning) are checked end to end against the simulator's ground truth.
+const fault = (f) => post('/api/fault', f);
+const clearAll = async () => { await fault({ clear: true }); await post('/api/randomize', { reset: true }); };
+
+test('randomize: seeded domain randomization (physics, network, appearance, layout) is reproducible', async () => {
+  await reset(0, 0, 0, 'living_room');
+  try {
+    const a = await post('/api/randomize', { seed: 42 });
+    const sa = (await get('/api/scene')).scene;
+    const b = await post('/api/randomize', { seed: 42 });
+    const sb = (await get('/api/scene')).scene;
+    assert(JSON.stringify(a.physics) === JSON.stringify(b.physics) && JSON.stringify(sa.objects) === JSON.stringify(sb.objects), 'same seed gave a different draw');
+    const c = await post('/api/randomize', { seed: 43 });
+    assert(JSON.stringify(a.physics) !== JSON.stringify(c.physics), 'different seeds gave the same physics');
+    const ball = sa.objects.find(o => o.id === 'ball');
+    assert(ball.pos[0] !== -0.4 || ball.pos[2] !== -0.2, 'layout did not move the ball');
+    const cfg = await get('/api/config');
+    assert(Math.abs(cfg.car.mu - c.physics.mu) < 1e-6, 'physics not applied');
+    const f = await get('/api/fault');
+    assert(f.wifi.latencyMs === c.network.latencyMs, 'network not applied');
+    await post('/api/randomize', { reset: true });
+    const d = await get('/api/config');
+    assert(d.car.mu === 0.55 && d.car.supplyVoltage === 12 && d.noise.motorSpread === 0.03, 'reset did not restore the nominal car: ' + JSON.stringify(d.car).slice(0, 200));
+    return `seed 42: mu ${a.physics.mu}, ${a.physics.supplyVoltage} V, spread ±${(a.physics.motorSpread * 100).toFixed(1)}%, Wi-Fi ${a.network.latencyMs}+${a.network.jitterMs} ms; reset restores nominal`;
+  } finally { await clearAll(); }
+});
+
+test('robustness: closed-loop skills hold their accuracy on 6 randomized cars', async () => {
+  await post('/api/agent/profile', { name: 'rules' });
+  const rows = [];
+  let worst = { turn: 0, move: 0, goto: 0 };
+  try {
+    for (let seed = 1; seed <= 6; seed++) {
+      await reset(-1.5, -1.0, 0);
+      const r = await post('/api/randomize', { seed, physics: true, network: true });
+      await sleep(200);
+      const p0 = await pose();
+      const t = await agentSkill('turn', { degrees: 90 });
+      const p1 = await pose();
+      const eT = yawErr(p1.yaw, p0.yaw + 90);
+      await agentSkill('turn_to', { heading: 0 });
+      const m = await agentSkill('move', { direction: 'forward', distance: 1 });
+      const eM = Math.abs(m.data.moved - 1);
+      const g = await agentSkill('go_to', { x: -0.5, z: 0.3 });
+      const p2 = await pose();
+      const eG = Math.hypot(p2.x + 0.5, p2.z - 0.3);
+      worst = { turn: Math.max(worst.turn, eT), move: Math.max(worst.move, eM), goto: Math.max(worst.goto, eG) };
+      rows.push(`#${seed} ${r.physics.supplyVoltage.toFixed(1)}V mu${r.physics.mu.toFixed(2)}: ${eT.toFixed(1)}°/${(eM * 100).toFixed(0)}/${(eG * 100).toFixed(0)}cm`);
+      assert(t.ok && m.ok && g.ok, `seed ${seed}: ${t.text} | ${m.text} | ${g.text}`);
+    }
+  } finally { await clearAll(); }
+  // turn: 3° tolerance, 6° when the (randomized) link is slow enough for the skills' slow-link mode
+  assert(worst.turn <= 6 && worst.move <= 0.08 && worst.goto <= 0.15, `worst: turn ${worst.turn.toFixed(1)}°, move ${worst.move.toFixed(2)} m, go_to ${worst.goto.toFixed(2)} m; ${rows.join('; ')}`);
+  return `worst turn ${worst.turn.toFixed(1)}°, move ${(worst.move * 100).toFixed(1)} cm, go_to ${(worst.goto * 100).toFixed(1)} cm (turn°/move/go_to): ${rows.join('; ')}`;
+});
+
+test('fault: poor Wi-Fi (60±40 ms, 2% retries) - skills still finish accurately', async () => {
+  await reset(-1.5, 0, 0);
+  try {
+    await fault({ wifi: { latencyMs: 60, jitterMs: 40, lossProb: 0.02 } });
+    await sleep(4500); // the agent's link heartbeat (every 2 s) measures the link
+    const p0 = await pose();
+    const t = await agentSkill('turn', { degrees: -90 });
+    const p1 = await pose();
+    const m = await agentSkill('move', { direction: 'forward', distance: 0.8 });
+    const eT = yawErr(p1.yaw, p0.yaw - 90);
+    assert(t.ok && eT <= 6, `turn: ${t.text}`);
+    assert(m.ok && Math.abs(m.data.moved - 0.8) <= 0.1, `move: ${m.text}`);
+    const lat = (await get('/api/agent/status')).cmdLatencyMs;
+    return `turn error ${eT.toFixed(1)}° in ${t.ms} ms, move ${m.data.moved} m in ${m.ms} ms, command latency p50 ${lat.p50} / max ${lat.max} ms`;
+  } finally { await clearAll(); }
+});
+
+test('fault: Wi-Fi drops while driving - agent reports it, stop gets through as soon as the link is back', async () => {
+  await reset(-3.4, 0, 0);
+  try {
+    const job = agentSkill('move', { direction: 'forward', distance: 1.0 });
+    await sleep(350);
+    await fault({ wifi: { down: true } });
+    await sleep(1500);
+    const sDown = await state();
+    await fault({ wifi: { down: false } });
+    const tUp = Date.now();
+    let stoppedAfter = null;
+    for (let i = 0; i < 40; i++) { const s = await state(); if (s.io.inBits === 0) { stoppedAfter = Date.now() - tUp; break; } await sleep(25); }
+    const r = await job;
+    await sleep(600);
+    const s = await state();
+    assert(!r.ok && /not delivered|timeout|ESP/i.test(r.text), 'skill did not report the link loss: ' + r.text);
+    assert(stoppedAfter != null && stoppedAfter < 600, `motors not stopped ${stoppedAfter} ms after the link came back`);
+    assert(s.car.speed < 0.05, 'car still moving');
+    return `while the link was down the car drove on (${sDown.car.speed.toFixed(2)} m/s, firmware keep-alive, no failsafe); ` +
+      `motors off ${stoppedAfter} ms after the link returned; agent: "${r.text.slice(0, 90)}…"; car ended at x=${s.car.pos[0].toFixed(2)} (asked to stop at -2.4)`;
+  } finally { await clearAll(); }
+});
+
+test('fault: odometry stream dies mid-move - reflex stops the car', async () => {
+  await reset(-3, 0, 0);
+  try {
+    const job = agentSkill('move', { direction: 'forward', distance: 2 });
+    await sleep(400);
+    await fault({ odomDropout: true });
+    const r = await job;
+    await sleep(500);
+    const s = await state();
+    assert(!r.ok && /odometry lost/.test(r.text), r.text);
+    assert(s.car.speed < 0.05 && s.io.inBits === 0, 'car still moving');
+    return `${r.text.slice(0, 80)}…, stopped at x=${s.car.pos[0].toFixed(2)} after ${r.ms} ms`;
+  } finally { await clearAll(); }
+});
+
+test('fault: dead front ToF - driving into the wall is caught by the "blocked" reflex', async () => {
+  await reset(0.8, 0, 0); // block_wall face at x = 1.95
+  try {
+    await fault({ tof: 'dead' });
+    const r = await agentSkill('move', { direction: 'forward', distance: 2.5 });
+    await sleep(300);
+    const s = await state();
+    assert(!r.ok && /blocked/.test(r.text), r.text);
+    assert(s.io.inBits === 0, 'motors still on');
+    return `${r.text.slice(0, 90)}… (with a working ToF it stops ${0.18} m before the wall)`;
+  } finally { await clearAll(); }
+});
+
+test('fault: weak battery (9.6 V, 0.3 Ω sag) - closed loop still lands on the distance, just slower', async () => {
+  const out = [];
+  try {
+    for (const bt of [null, { voltage: 9.6, rInt: 0.3 }]) {
+      await reset(-2.5, 0, 0);
+      await fault({ battery: bt });
+      const m = await agentSkill('move', { direction: 'forward', distance: 1.2 });
+      const s = await state();
+      assert(m.ok && Math.abs(m.data.moved - 1.2) <= 0.07, `${bt ? 'weak' : 'full'} battery: ${m.text}`);
+      out.push(`${bt ? '9.6 V sagging' : '12 V'}: ${m.data.moved} m in ${m.ms} ms${s.battery ? ` (terminal ${s.battery.terminalV} V)` : ''}`);
+    }
+  } finally { await clearAll(); }
+  return out.join('; ');
+});
+
+test('fault: camera 250 ms late + 30% frames lost - still finds and reaches the ball', async () => {
+  await reset(-2.2, 0, 0, 'living_room');
+  await post('/api/reset', { x: -2.2, z: 0, yawDeg: 120, scene: true });
+  await sleep(300);
+  try {
+    await fault({ cameraDelayMs: 250, cameraDropProb: 0.3 });
+    const r = await agentRun('去球那里', 'rules');
+    const s = await state();
+    const d = Math.hypot(s.objects.ball.pos[0] - s.car.pos[0], s.objects.ball.pos[2] - s.car.pos[2]);
+    assert(r.ok && d < 0.6, `car-ball ${d.toFixed(2)} m: ${JSON.stringify(r.steps).slice(0, 300)}`);
+    await fault({ cameraFrozen: true });
+    const f = await agentSkill('find', { label: 'cup' });
+    assert(!f.ok && /no frames/.test(f.text), 'frozen camera: ' + f.text);
+    return `ball reached in ${(r.stats.totalMs / 1000).toFixed(1)} s (car-ball ${d.toFixed(2)} m); frozen camera: "${f.text.slice(0, 60)}…" after ${f.ms} ms`;
+  } finally { await clearAll(); }
+});
+
+test('drive log: sim recording replays within 5 cm; a different car shows up; fit recovers its battery voltage', async () => {
+  const { execFileSync } = require('child_process');
+  const DL = require('../agent/drive_log');
+  const node = (args) => execFileSync(process.execPath, [path.join(ROOT, 'tools', 'drive_log.js'), ...args], { encoding: 'utf8', timeout: 120000 });
+  const file = path.join(ROOT, 'recordings', 'test-drivelog.json');
+  try {
+    // the "real" car: 10.4 V battery (the simulator's nominal car has 12 V)
+    await post('/api/config', { supplyVoltage: 10.4 });
+    node(['run', '--script', 'square', '--measure', 'sim', '--out', file]);
+    const log = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert(log.commands.length >= 10 && log.track.length > 50, 'empty log');
+    const same = DL.compare(log, await DL.replayInSim(log, { sim: H, esp: ESP }));
+    await post('/api/config', { supplyVoltage: 12 });
+    const nominal = DL.compare(log, await DL.replayInSim(log, { sim: H, esp: ESP }));
+    const fit = await DL.fit(log, { params: { supplyVoltage: [9.5, 12.6] }, iters: 2, sim: H, esp: ESP, base: { supplyVoltage: 12 } });
+    assert(same.ateRmsM < 0.05, `replay of the same car: ATE ${same.ateRmsM} m`);
+    assert(nominal.ateRmsM > same.ateRmsM * 2 && nominal.pathLenRatio > 1.05, `nominal car not distinguishable: ${JSON.stringify(nominal)}`);
+    assert(Math.abs(fit.params.supplyVoltage - 10.4) < 0.6 && fit.ateRmsM < nominal.ateRmsM / 2, `fit: ${JSON.stringify(fit)}`);
+    return `same car ATE ${(same.ateRmsM * 100).toFixed(1)} cm; nominal 12 V car ATE ${(nominal.ateRmsM * 100).toFixed(1)} cm (path ${nominal.pathLenRatio}x); ` +
+      `fit: ${fit.params.supplyVoltage} V (true 10.4) -> ATE ${(fit.ateRmsM * 100).toFixed(1)} cm`;
+  } finally { await post('/api/config', { supplyVoltage: 12 }); await clearAll(); }
+});
+
+// a second agent process in real-car mode: no simulator odometry, open loop on a motion model
+async function withRealModeAgent(modelFile, fn) {
+  const port = 8012;
+  const args = [path.join(ROOT, 'agent', 'server.js'), '--port', String(port), '--esp', ESP, '--no-sim'];
+  if (modelFile) args.push('--model', modelFile);
+  const child = spawn(process.execPath, args, { stdio: 'ignore', windowsHide: true });
+  const A = `http://127.0.0.1:${port}`;
+  try {
+    for (let i = 0; i < 50; i++) { try { await fetch(A + '/status'); break; } catch { await sleep(200); } }
+    const skill = (name, a) => fetch(A + '/skill', { method: 'POST', body: JSON.stringify({ name, args: a }) }).then(r => r.json());
+    return await fn(skill, A);
+  } finally { child.kill(); await sleep(200); }
+}
+
+test('calibrate: on a different car the calibrated open-loop model beats the default one (real-car mode, no odometry)', async () => {
+  const { execFileSync } = require('child_process');
+  const calFile = path.join(ROOT, 'calibration', 'test-calibration.json');
+  // the "real" car: weaker drive (10 V, 2.6 V bridge drop) than the nominal simulated one
+  const car = { supplyVoltage: 10.0, l298nDrop: 2.6 };
+  const trial = async (skill) => {
+    await reset(-2.5, -1.5, 0);
+    const s0 = await state();
+    const m = await skill('move', { direction: 'forward', distance: 1 });
+    await sleep(400);
+    const s1 = await state();
+    const mv = motion(s0, s1);
+    const t = await skill('turn', { degrees: 90 });
+    await sleep(400);
+    const s2 = await state();
+    const tv = deg(wrap(s2.car.yaw - s1.car.yaw));
+    return { moveErr: Math.abs(mv.fwd - 1), turnErr: Math.abs(tv - 90), moved: mv.fwd, turned: tv, ok: m.ok && t.ok, text: m.text };
+  };
+  try {
+    await post('/api/config', car);
+    execFileSync(process.execPath, [path.join(ROOT, 'tools', 'calibrate.js'), '--measure', 'sim', '--quick', '--out', calFile], { encoding: 'utf8', timeout: 240000 });
+    const cal = JSON.parse(fs.readFileSync(calFile, 'utf8'));
+    const def = await withRealModeAgent(null, trial);
+    const calR = await withRealModeAgent(calFile, trial);
+    assert(calR.moveErr < 0.1 && calR.turnErr < 12, `calibrated: moved ${calR.moved.toFixed(2)} m, turned ${calR.turned.toFixed(0)}° (${calR.text})`);
+    assert(calR.moveErr < def.moveErr && calR.turnErr <= def.turnErr + 2, `calibrated not better: default ${JSON.stringify(def)} vs ${JSON.stringify(calR)}`);
+    return `model: v9 ${cal.model.speed[9]} m/s (nominal 1.34), spin9 ${cal.model.spin[9]}°/s, strafe x${cal.model.strafeScale}, ${cal.seconds} s to calibrate; ` +
+      `1 m + 90° open loop: default model ${def.moved.toFixed(2)} m / ${def.turned.toFixed(0)}°, calibrated ${calR.moved.toFixed(2)} m / ${calR.turned.toFixed(0)}°`;
+  } finally { await post('/api/config', { supplyVoltage: 12, l298nDrop: 2 }); await clearAll(); }
+});
+
+test('vision: YOLOX fine-tuned on auto-labelled sim images vs the stock model (held-out living room)', async () => {
+  const sim = path.join(ROOT, 'agent', 'models', 'yolox_tiny_sim.onnx');
+  if (!fs.existsSync(sim)) return 'SKIP no fine-tuned model (node tools/dataset/gen.js; python tools/dataset/finetune.py)';
+  const { evaluate } = require('./vision_eval');
+  const base = await evaluate({ backend: 'yolox', n: 30, log: () => {} });
+  const ft = await evaluate({ backend: 'yolox', model: sim, n: 30, log: () => {} });
+  assert(ft.recall >= base.recall + 0.2 && ft.precision >= 0.6, `fine-tuned recall ${ft.recall} precision ${ft.precision} vs stock ${base.recall}/${base.precision}`);
+  return `stock ${base.model}: recall ${base.recall} precision ${base.precision}; fine-tuned: recall ${ft.recall} precision ${ft.precision}, range p50 ${(ft.rangeRelErrP50 * 100).toFixed(0)}%, ${ft.inferMsP50} ms/frame`;
+});
+
+test('agent: fine-tuned YOLOX on the camera stream finds and reaches the ball', async () => {
+  const sim = path.join(ROOT, 'agent', 'models', 'yolox_tiny_sim.onnx');
+  if (!fs.existsSync(sim)) return 'SKIP no fine-tuned model';
+  await reset(-2.2, 0, 0, 'living_room');
+  await post('/api/reset', { x: -2.2, z: 0, yawDeg: 120, scene: true });
+  await sleep(300);
+  await post('/api/agent/perception', { backend: 'yolox', model: 'yolox_tiny_sim' });
+  try {
+    const r = await agentRun('去球那里', 'rules');
+    const s = await state();
+    const d = Math.hypot(s.objects.ball.pos[0] - s.car.pos[0], s.objects.ball.pos[2] - s.car.pos[2]);
+    assert(r.ok && d < 0.6, `car-ball ${d.toFixed(2)} m: ${JSON.stringify(r.steps).slice(0, 300)}`);
+    return `${(r.stats.totalMs / 1000).toFixed(1)} s, car-ball centre ${d.toFixed(2)} m (stock YOLOX does not recognise the ball)`;
+  } finally { await post('/api/agent/perception', { backend: 'simcam', model: '' }); }
+});
+
 // ------------------------------------------------------------- soak test
 async function soak(minutes) {
   const t0 = Date.now();
@@ -573,7 +827,7 @@ async function main() {
   for (let i = 0; i < 60; i++) { const h = await get('/api/health'); if (h.ok && h.renderer) break; await sleep(500); }
   await sleep(1000);
   const results = [];
-  const list = tests.filter(t => t.name.includes(filter));
+  const list = tests.filter(t => filter.split('|').some(f => t.name.includes(f))); // "a|b": either
   for (const t of list) {
     const t0 = Date.now();
     let r;
@@ -583,7 +837,8 @@ async function main() {
     } catch (e) {
       r = { name: t.name, ok: false, error: e.message, ms: Date.now() - t0 };
       await cmd('button:stop:down').catch(() => {});
-      await post('/api/fault', { uartDrop: 0, uartDropByte: 0, uartDropNextNewline: false, cameraFrozen: false }).catch(() => {});
+      await post('/api/fault', { clear: true }).catch(() => {});
+      await post('/api/randomize', { reset: true }).catch(() => {});
     }
     results.push(r);
     console.log(`${r.ok ? (r.skipped ? 'SKIP' : 'PASS') : 'FAIL'}  ${r.name}  (${(r.ms / 1000).toFixed(1)} s)\n      ${r.ok ? r.info : r.error}`);

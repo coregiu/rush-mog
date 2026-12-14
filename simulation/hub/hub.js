@@ -17,6 +17,8 @@ const W = require('./lib/world');
 const { World, initRapier, DT } = W;
 const { getScene, listScenes } = require('./lib/scenes');
 const { JQ6500 } = require('./lib/jq6500');
+const { startWifiWorker } = require('./lib/wifi');
+const DR = require('./lib/randomize');
 
 // ------------------------------------------------------------------ options
 const SIM_ROOT = path.resolve(__dirname, '..');
@@ -28,6 +30,11 @@ const OPT = {
   httpPort: +arg('--port', 8000),
   espHttpPort: +arg('--esp-port', 8001),
   streamPort: +arg('--stream-port', 8080),
+  // the ESP32 firmware listens here; the public ports above are the Wi-Fi link model (lib/wifi.js,
+  // ~2.5 ms per request).  --no-wifi-model: the firmware takes the public ports itself (no Wi-Fi faults)
+  noWifiModel: flag('--no-wifi-model'),
+  espInternalPort: flag('--no-wifi-model') ? +arg('--esp-port', 8001) : +arg('--esp-internal-port', +arg('--esp-port', 8001) + 1000),
+  streamInternalPort: flag('--no-wifi-model') ? +arg('--stream-port', 8080) : +arg('--stream-internal-port', +arg('--stream-port', 8080) + 1000),
   stm32LinkPort: +arg('--stm32-link', 7101),
   espLinkPort: +arg('--esp-link', 7102),
   lan: flag('--lan'),
@@ -292,11 +299,14 @@ function onCameraFrame(buf) {
   M.camFrames++;
   M.camFramesWindow.push(Date.now());
   if (M.camFramesWindow.length > 120) M.camFramesWindow.shift();
-  if (!camFault.frozen) {
-    esp.sendBuf(Buffer.concat([Buffer.from(`FRAME ${jpeg.length} ${seq} ${Math.round(poseT - esp.offset)}\n`), jpeg]));
+  if (!camFault.frozen && !(camFault.dropProb > 0 && Math.random() < camFault.dropProb)) {
+    const msg = Buffer.concat([Buffer.from(`FRAME ${jpeg.length} ${seq} ${Math.round(poseT - esp.offset)}\n`), jpeg]);
+    // extra capture-to-ESP delay (slow sensor readout / busy bus): the frame keeps its capture time
+    if (camFault.delayMs > 0) setTimeout(() => esp.sendBuf(msg), camFault.delayMs);
+    else esp.sendBuf(msg);
   }
 }
-const camFault = { frozen: false };
+const camFault = { frozen: false, dropProb: 0, delayMs: 0 };
 // The renderer runs at full rate only while frames are consumed (ESP stream,
 // /api/camera.jpg, /api/detect); otherwise ~2 fps to keep the host CPU free.
 let camDemandUntil = 0, camActive = null;
@@ -335,8 +345,8 @@ function procSpec(name) {
   if (name === 'stm32') return { exe: path.join(bin, 'stm32_sim.exe'), args: ['--hub', `127.0.0.1:${OPT.stm32LinkPort}`] };
   if (name === 'esp32') return {
     exe: path.join(bin, 'esp32_sim.exe'),
-    args: ['--hub', `127.0.0.1:${OPT.espLinkPort}`, '--http-port', String(OPT.espHttpPort), '--stream-port', String(OPT.streamPort),
-      '--bind', BIND, '--public-host', PUBLIC_HOST,
+    args: ['--hub', `127.0.0.1:${OPT.espLinkPort}`, '--http-port', String(OPT.espInternalPort), '--stream-port', String(OPT.streamInternalPort),
+      '--bind', OPT.noWifiModel ? BIND : '127.0.0.1', '--public-host', PUBLIC_HOST,
       '--littlefs', path.join(REPO_ROOT, 'software', 'edge_server', 'data'),
       '--sdcard', path.join(REPO_ROOT, 'software', 'edge_server', 'sdcard'),
       ...(espExtraArgs)],
@@ -448,21 +458,35 @@ function broadcastPose() {
 }
 // compact odometry for agent clients (ws ?role=agent), 100 Hz: the sim's stand-in for
 // wheel odometry + IMU + front ToF on a real car
-function odomPayload() {
+// sensor faults on what the agent receives (the /api/state ground truth is never altered)
+const odomFault = { dropout: false, gyroBiasDegS: 0, yawOffset: 0, lastT: 0, tof: 'ok', tofNoiseM: 0 };
+function odomPayload(faulty = false) {
   const b = world.carBody, p = b.translation(), q = b.rotation(), v = b.linvel(), av = b.angvel();
-  const yaw = W.yawOf(q);
+  let yaw = W.yawOf(q);
+  if (faulty) {
+    // heading from an integrating gyro with a bias drifts linearly with time
+    if (odomFault.lastT) odomFault.yawOffset += odomFault.gyroBiasDegS * (physT - odomFault.lastT) / 1e6 * Math.PI / 180;
+    odomFault.lastT = physT;
+    yaw = Math.atan2(Math.sin(yaw + odomFault.yawOffset), Math.cos(yaw + odomFault.yawOffset));
+  }
   const c = Math.cos(yaw), s = Math.sin(yaw);
   const sen = world.sensors();
   const cs = world.carState();
-  return { type: 'odom', t: physT, wall: Date.now(), x: p.x, z: p.z, yaw: yaw * 180 / Math.PI, yawRate: av.y * 180 / Math.PI,
+  let tof = sen.tofFront;
+  if (faulty && odomFault.tof === 'dead') tof = null;                       // no echo: reads "nothing ahead"
+  else if (faulty && odomFault.tof === 'stuck') tof = odomFault.tofStuckAt ?? (odomFault.tofStuckAt = tof);
+  else if (faulty && odomFault.tofNoiseM > 0 && tof != null) tof = Math.max(0.01, tof + gauss() * odomFault.tofNoiseM);
+  return { type: 'odom', t: physT, wall: Date.now(), x: p.x, z: p.z, yaw: yaw * 180 / Math.PI, yawRate: (av.y * 180 / Math.PI) + (faulty ? odomFault.gyroBiasDegS : 0),
     vf: v.x * c - v.z * s, vr: v.x * s + v.z * c, speed: Math.hypot(v.x, v.z), blocked: cs.blocked, tilted: cs.tilted,
-    tof: sen.tofFront, contacts: sen.bumper, odometer: world.odometer };
+    tof, contacts: sen.bumper, odometer: world.odometer };
 }
+function gauss() { const u = Math.max(1e-9, Math.random()), v = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
 function broadcastOdom() {
+  if (odomFault.dropout) return;
   let s = null;
   for (const c of clients) {
     if (c.role !== 'agent' || c.readyState !== 1 || c.bufferedAmount > 1e5) continue;
-    s = s || JSON.stringify(odomPayload());
+    s = s || JSON.stringify(odomPayload(true));
     c.send(s);
   }
 }
@@ -486,6 +510,9 @@ function stateSnapshot(full = true) {
     out.objects = world.objectPoses();
     out.sensors = world.sensors();
     out.noise = world.noise;
+    out.battery = world.battery ? { ...world.battery, terminalV: +world.car.supplyVoltage.toFixed(2), amps: +(world.batteryAmps || 0).toFixed(2) } : null;
+    out.faults = faultState();
+    out.randomization = randomization;
   }
   return out;
 }
@@ -514,8 +541,8 @@ function metricsSnapshot() {
 const record = {
   active: null,
   start(note) {
-    this.active = { note: note || '', startedAt: new Date().toISOString(), t0: nowUs(), scene: world.scene.name,
-      carStart: world.carPose(), noise: { ...world.noise }, uart: [], io: [], track: [], lastTrack: 0 };
+    this.active = { note: note || '', startedAt: new Date().toISOString(), t0: nowUs(), scene: world.scene.name, sceneDef: JSON.parse(JSON.stringify(sceneDef)),
+      carStart: world.carPose(), noise: { ...world.noise }, car: JSON.parse(JSON.stringify(world.car)), uart: [], io: [], track: [], lastTrack: 0 };
     log('hub', 'recording started');
   },
   stop() {
@@ -545,8 +572,7 @@ const record = {
 const replay = {
   run: null,
   start(rec) {
-    world.load(getScene(rec.scene) || getScene(OPT.scene));
-    broadcast({ type: 'scene', scene: world.scene });
+    setScene(rec.sceneDef || getScene(rec.scene) || getScene(OPT.scene));
     world.noise = { ...world.noise, ...rec.noise };
     world.applyNoise();
     const p = rec.carStart;
@@ -581,6 +607,44 @@ const replay = {
     }
   },
 };
+
+// ------------------------------------------------------- scenes / faults
+let sceneDef = null;       // scene as loaded now (possibly randomized); reset {scene:true} goes back to it
+let baseSceneDef = null;   // the catalogue scene it was made from
+let randomization = null;  // last /api/randomize result
+function setScene(def, keepBase = false) {
+  sceneDef = JSON.parse(JSON.stringify(def));
+  if (!keepBase) baseSceneDef = JSON.parse(JSON.stringify(getScene(def.name) || def));
+  world.load(JSON.parse(JSON.stringify(sceneDef)));
+  broadcast({ type: 'scene', scene: world.scene, car: world.car });
+}
+function resetRandomization(quiet) {
+  DR.applyPhysics(world, {});
+  for (const l of wifiLinks()) l.set({ latencyMs: 0, jitterMs: 0, lossProb: 0 });
+  randomization = null;
+  if (!quiet) { setScene(baseSceneDef || getScene(OPT.scene), true); log('hub', 'domain randomization cleared'); }
+}
+const wifi = {};
+const wifiLinks = () => Object.values(wifi);
+function setBattery(bt) {
+  // the voltage before the fault (nominal or randomized) comes back when it is cleared
+  if (!bt) { if (world.battery) world.car.supplyVoltage = world.battery.prevV; world.battery = null; return; }
+  world.battery = { voc: +(bt.voltage ?? bt.voc ?? 12), rInt: +(bt.rInt ?? 0.25), prevV: world.battery ? world.battery.prevV : world.car.supplyVoltage };
+  world.car.supplyVoltage = world.battery.voc;
+}
+function clearFaults() {
+  Object.assign(uartFault, { drop: 0, dropByte: 0, dropNextNewline: false });
+  Object.assign(camFault, { frozen: false, dropProb: 0, delayMs: 0 });
+  for (const l of wifiLinks()) l.set({ latencyMs: 0, jitterMs: 0, lossProb: 0, down: false });
+  setBattery(null);
+  Object.assign(odomFault, { dropout: false, gyroBiasDegS: 0, yawOffset: 0, lastT: 0, tof: 'ok', tofNoiseM: 0, tofStuckAt: undefined });
+}
+function faultState() {
+  return { uartDrop: uartFault.drop, uartDropByte: uartFault.dropByte, uartDropNextNewline: uartFault.dropNextNewline,
+    cameraFrozen: camFault.frozen, cameraDropProb: camFault.dropProb, cameraDelayMs: camFault.delayMs,
+    wifi: wifi.http ? { ...wifi.http.fault } : null, wifiStats: Object.fromEntries(Object.entries(wifi).map(([k, l]) => [k, l.stats])),
+    battery: world.battery, odomDropout: odomFault.dropout, gyroBiasDegS: odomFault.gyroBiasDegS, tof: odomFault.tof, tofNoiseM: odomFault.tofNoiseM };
+}
 
 // ------------------------------------------------------------------- HTTP
 const WEB = path.join(__dirname, 'web');
@@ -626,7 +690,9 @@ function json(res, code, obj) {
 function espRequest(method, p, body) {
   return new Promise((resolve) => {
     const t0 = nowUs();
-    const r = http.request({ host: '127.0.0.1', port: OPT.espHttpPort, path: p, method, headers: { 'Content-Type': 'text/plain;charset=UTF-8', 'Content-Length': Buffer.byteLength(body || '') } }, (res) => {
+    // the hub is the bench, not a Wi-Fi client: straight to the firmware's own port, so
+    // /api/esp/* and the HTTP->pins latency measure the firmware, not the link model
+    const r = http.request({ host: '127.0.0.1', port: OPT.espInternalPort, path: p, method, headers: { 'Content-Type': 'text/plain;charset=UTF-8', 'Content-Length': Buffer.byteLength(body || '') } }, (res) => {
       let d = '';
       res.on('data', (c) => d += c);
       res.on('end', () => resolve({ status: res.statusCode, body: d, ms: (nowUs() - t0) / 1000 }));
@@ -654,7 +720,9 @@ const API_DOC = {
   'POST /api/uart {data, usart=3}': 'inject raw bytes into an STM32 USART (bypasses the ESP32); usart 2 = ASR-PRO voice module line',
   'POST /api/pause | /api/resume': 'freeze / resume physics',
   'POST /api/config {motorSpread, seed, mu, supplyVoltage}': 'physics / noise parameters',
-  'POST /api/fault {uartDrop, uartDropByte, uartDropNextNewline, cameraFrozen}': 'fault injection: drop whole ESP->STM32 writes / single bytes (probability) / the next \n byte once; freeze the camera',
+  'POST /api/fault {...}': 'fault injection (GET: current). uartDrop / uartDropByte (prob), uartDropNextNewline; cameraFrozen, cameraDropProb, cameraDelayMs; wifi {latencyMs, jitterMs, lossProb, down}, wifiReset; battery {voltage, rInt} | null; odomDropout, gyroBiasDegS, tof "ok|dead|stuck", tofNoiseM; stm32Reset; clear',
+  'POST /api/randomize {seed, strength, physics, network, appearance, layout} | {reset:true}': 'domain randomization (all four when none is named); GET: current',
+  'GET /api/capture': 'one rendered camera frame (base64 JPEG) + labelled objects of that same frame, for detector datasets',
   'POST /api/proc/restart {name: stm32|esp32|camera|agent}': 'restart (power-cycle) a component',
   'POST /api/record/start {note} | /api/record/stop': 'record UART input + trajectory to recordings/',
   'POST /api/replay {id} | GET /api/replay': 'replay a recording into the STM32 and compare trajectories',
@@ -704,11 +772,17 @@ async function handleApi(req, res, u) {
     const id = ++detectSeq;
     const minScore = +(u.searchParams.get('minScore') || 0.4);
     const model = u.searchParams.get('model') || 'coco'; // 'none': ground truth only (fast, ~1 frame)
+    // the camera faults apply to this path too (the agent's simcam detector reads it)
+    if (camFault.frozen) { await new Promise(r => setTimeout(r, 1000)); return json(res, 504, { error: 'camera frozen: no frame' }); }
+    if (camFault.dropProb > 0 && Math.random() < camFault.dropProb) { await new Promise(r => setTimeout(r, 50)); return json(res, 504, { error: 'frame dropped' }); }
+    const tRender = Date.now();
     const r = await new Promise((resolve) => {
       const to = setTimeout(() => { detectWait.delete(id); resolve({ error: 'detector timeout (first call loads the model, ~10-30 s)' }); }, 60000);
       detectWait.set(id, (m) => { clearTimeout(to); resolve(m); });
       cam.send(JSON.stringify({ type: 'detect', id, minScore, model }));
     });
+    if (camFault.delayMs > 0) await new Promise(rr => setTimeout(rr, camFault.delayMs));
+    r.ageMs = Date.now() - tRender; // how old the frame is when the answer leaves (capture timestamp for the client)
     return json(res, r.error ? 504 : 200, r);
   }
   if (p === '/api/scenes') return json(res, 200, listScenes());
@@ -716,16 +790,17 @@ async function handleApi(req, res, u) {
   if (p === '/api/scene' && req.method === 'POST') {
     const s = getScene(b.name);
     if (!s) return json(res, 404, { error: 'unknown scene', scenes: listScenes() });
-    world.load(s);
-    broadcast({ type: 'scene', scene: world.scene, car: world.car });
+    if (randomization) randomization = { ...randomization, layout: false, appearance: undefined }; // physics / network stay
+    setScene(s);
     log('hub', `scene loaded: ${b.name}`);
     return json(res, 200, { ok: true });
   }
   if (p === '/api/reset') {
     const start = world.scene.car.start;
     const pose = [b.x ?? start[0], b.z ?? start[1], b.yawDeg !== undefined ? b.yawDeg * Math.PI / 180 : start[2]];
-    if (b.scene) world.load(getScene(world.scene.name));
+    if (b.scene) world.load(JSON.parse(JSON.stringify(sceneDef)));
     world.resetCar(pose);
+    odomFault.yawOffset = 0;
     if (b.scene) broadcast({ type: 'scene', scene: world.scene, car: world.car });
     log('hub', `car reset to x=${pose[0].toFixed(2)} z=${pose[1].toFixed(2)} yaw=${(pose[2] * 180 / Math.PI).toFixed(0)}deg${b.scene ? ' (scene reset)' : ''}`);
     return json(res, 200, { ok: true, pose });
@@ -762,13 +837,63 @@ async function handleApi(req, res, u) {
     return json(res, 200, { noise: world.noise, car: world.car });
   }
   if (p === '/api/fault') {
-    if (b.uartDrop !== undefined) uartFault.drop = +b.uartDrop;
-    if (b.uartDropByte !== undefined) uartFault.dropByte = +b.uartDropByte;
-    if (b.uartDropNextNewline !== undefined) uartFault.dropNextNewline = !!b.uartDropNextNewline;
-    if (b.cameraFrozen !== undefined) camFault.frozen = !!b.cameraFrozen;
-    const f = { uartDrop: uartFault.drop, uartDropByte: uartFault.dropByte, uartDropNextNewline: uartFault.dropNextNewline, cameraFrozen: camFault.frozen };
-    log('hub', `faults: ${JSON.stringify(f)}`, 'warn');
-    return json(res, 200, f);
+    if (req.method === 'POST') {
+      if (b.clear) clearFaults();
+      if (b.uartDrop !== undefined) uartFault.drop = +b.uartDrop;
+      if (b.uartDropByte !== undefined) uartFault.dropByte = +b.uartDropByte;
+      if (b.uartDropNextNewline !== undefined) uartFault.dropNextNewline = !!b.uartDropNextNewline;
+      if (b.cameraFrozen !== undefined) camFault.frozen = !!b.cameraFrozen;
+      if (b.cameraDropProb !== undefined) camFault.dropProb = +b.cameraDropProb;
+      if (b.cameraDelayMs !== undefined) camFault.delayMs = +b.cameraDelayMs;
+      if (b.wifi) for (const l of wifiLinks()) l.set(b.wifi);
+      if (b.wifiReset) for (const l of wifiLinks()) l.resetAll();
+      if (b.battery !== undefined) setBattery(b.battery);
+      if (b.odomDropout !== undefined) odomFault.dropout = !!b.odomDropout;
+      if (b.gyroBiasDegS !== undefined) { odomFault.gyroBiasDegS = +b.gyroBiasDegS; odomFault.lastT = 0; }
+      if (b.tof !== undefined) { odomFault.tof = b.tof || 'ok'; odomFault.tofStuckAt = undefined; }
+      if (b.tofNoiseM !== undefined) odomFault.tofNoiseM = +b.tofNoiseM;
+      if (b.stm32Reset) await restartProc('stm32'); // brown-out: the MCU reboots, pins float meanwhile
+      log('hub', `faults: ${JSON.stringify(faultState())}`, 'warn');
+    }
+    return json(res, 200, faultState());
+  }
+  if (p === '/api/randomize') {
+    // {seed, physics, network, appearance, layout: true|false, strength: 0..1} or {reset: true}
+    if (req.method === 'GET') return json(res, 200, randomization || { none: true });
+    if (b.reset) { resetRandomization(); return json(res, 200, { ok: true, reset: true }); }
+    const seed = (b.seed ?? Math.floor(Math.random() * 1e6)) >>> 0, k = b.strength ?? 1;
+    const all = b.physics === undefined && b.network === undefined && b.appearance === undefined && b.layout === undefined;
+    const want = (x) => all || !!b[x];
+    // only the parts asked for change; the others keep their earlier draw
+    const out = { seed, strength: k };
+    if (want('physics')) {
+      out.physics = DR.randomPhysics(seed, k); out.car = DR.applyPhysics(world, out.physics);
+      const cp = world.carPose(); world.resetCar([cp.pos[0], cp.pos[2], cp.yaw]); // mass is set when the body is built
+    }
+    if (want('network')) { out.network = DR.randomNetwork(seed, k); for (const l of wifiLinks()) l.set(out.network); }
+    if (want('layout') || want('appearance')) {
+      let def = JSON.parse(JSON.stringify(baseSceneDef));
+      const start = def.car.start;
+      if (want('layout')) def = DR.randomLayout(def, seed, { strength: k, keepClear: [{ x: start[0], z: start[1], r: 0.35 }] });
+      if (want('appearance')) { out.appearance = DR.randomAppearance(seed, k); DR.recolor(def, out.appearance); }
+      out.layout = want('layout');
+      setScene(def, true);
+    }
+    randomization = { ...(randomization || {}), ...out };
+    log('hub', `domain randomization seed ${seed}: ${Object.keys(out).filter(x => !['seed', 'strength', 'car'].includes(x)).join(', ')}`);
+    return json(res, 200, out);
+  }
+  if (p === '/api/capture') {
+    // one rendered frame + the labels of that same frame (for building detector datasets)
+    const cam = [...clients].find(c => c.role === 'camera' && c.readyState === 1);
+    if (!cam) return json(res, 503, { error: 'camera renderer not connected' });
+    const id = ++detectSeq;
+    const r = await new Promise((resolve) => {
+      const to = setTimeout(() => { detectWait.delete(id); resolve({ error: 'capture timeout' }); }, 10000);
+      detectWait.set(id, (m) => { clearTimeout(to); resolve(m); });
+      cam.send(JSON.stringify({ type: 'detect', id, model: 'capture', quality: +(u.searchParams.get('quality') || 0) }));
+    });
+    return json(res, r.error ? 504 : 200, r);
   }
   if (p === '/api/proc/restart') {
     const name = b.name;
@@ -855,6 +980,11 @@ async function main() {
   await initRapier();
   const scene = getScene(OPT.scene) || getScene('living_room');
   world = new World({ scene });
+  sceneDef = JSON.parse(JSON.stringify(scene)); baseSceneDef = JSON.parse(JSON.stringify(scene));
+  if (!OPT.noWifiModel) Object.assign(wifi, startWifiWorker([
+    { name: 'http', listenPort: OPT.espHttpPort, bind: BIND, targetPort: OPT.espInternalPort },
+    { name: 'stream', listenPort: OPT.streamPort, bind: BIND, targetPort: OPT.streamInternalPort },
+  ], (m, l) => log('hub', m, l)));
   log('hub', `scene ${scene.name} loaded, physics ${1 / DT} Hz`);
   server.listen(OPT.httpPort, BIND, () => log('hub', `simulator UI: http://${PUBLIC_HOST}:${OPT.httpPort}/  (API: /api)`));
   if (OPT.open) {

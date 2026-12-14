@@ -64,7 +64,10 @@ class SimcamBackend {
       dets.push({ label: FP_CLASSES[Math.floor(rng.next() * FP_CLASSES.length)], score: +(0.36 + 0.12 * rng.next()).toFixed(2),
         bbox: [Math.round(rng.next() * (w - bw)), Math.round(h * 0.25 + rng.next() * (h * 0.6 - bh)), Math.round(bw), Math.round(bh)] });
     }
-    return { w, h, tCapture: (t0 + t1) / 2, inferMs: 0, dets };
+    // the frame was rendered right after the request reached the simulator; ageMs covers extra
+    // delivery delay (camera fault injection), like a timestamped camera frame
+    const tCapture = r.ageMs != null ? Math.max(t0, t1 - r.ageMs) : (t0 + t1) / 2;
+    return { w, h, tCapture, inferMs: 0, dets };
   }
 }
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -111,7 +114,10 @@ class Perception {
         nx: cx + r.distance * Math.cos(a), nz: cz - r.distance * Math.sin(a) });
     }
     this.update(seen, pose, f);
-    this.last = { t: performance.now(), backend: this.backend.name, inferMs: f.inferMs, n: seen.length, frameAgeMs: Math.round(performance.now() - f.tCapture) };
+    const now = performance.now();
+    // time between processed frames (detector + camera + link), smoothed: the scan speed depends on it
+    if (this.last && now - this.last.t < 3000) this.frameDt = this.frameDt ? this.frameDt * 0.7 + 0.3 * (now - this.last.t) / 1000 : (now - this.last.t) / 1000;
+    this.last = { t: now, backend: this.backend.name, inferMs: f.inferMs, n: seen.length, frameAgeMs: Math.round(now - f.tCapture), fps: this.frameDt ? +(1 / this.frameDt).toFixed(1) : null };
     for (const fn of this.listeners) fn(this.last);
     return { objects: this.visibleTracks(), frame: this.last, raw: seen };
   }

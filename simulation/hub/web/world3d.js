@@ -433,6 +433,7 @@ export class World3D {
     this.scene.add(this.root);
     const hemi = new THREE.HemisphereLight('#ffffff', '#8a7560', 1.2);
     this.scene.add(hemi);
+    this.hemi = hemi;
     const sun = new THREE.DirectionalLight('#fff6e8', 1.6);
     sun.position.set(-2, 5, 2.5);
     if (shadows) {
@@ -455,13 +456,14 @@ export class World3D {
     this.objects.clear();
     this.visuals.clear();
     this.def = sceneDef;
+    this.applyAppearance(sceneDef.appearance);
     const { w, d } = sceneDef.room;
     const grid = sceneDef.floor?.visual === 'grid';
     const tex = (grid ? gridFloorTex() : woodFloorTex()).clone();
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(grid ? w : w / 1.6, grid ? d : d / 1.6);
     tex.needsUpdate = true;
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.4, d + 0.4).rotateX(-Math.PI / 2), mat({ map: tex, roughness: 0.6 }));
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.4, d + 0.4).rotateX(-Math.PI / 2), mat({ map: tex, roughness: 0.6, color: sceneDef.appearance?.floorTint || '#ffffff' }));
     floor.receiveShadow = true;
     this.root.add(floor);
     for (const o of sceneDef.objects) {
@@ -471,6 +473,21 @@ export class World3D {
       if (o.mass > 0) this.objects.set(o.id, v);
     }
     if (carDef) this.setCar(carDef);
+  }
+
+  // domain randomization (hub/lib/randomize.js): light, background; floor tint + object colours
+  // come with the scene definition
+  applyAppearance(a) {
+    a = a || {};
+    this.appearance = a;
+    this.hemi.intensity = a.hemi ?? 1.2;
+    this.hemi.color.set(a.hemiSky || '#ffffff');
+    this.hemi.groundColor.set(a.hemiGround || '#8a7560');
+    this.sun.intensity = a.sun ?? 1.6;
+    this.sun.color.set(a.sunColor || '#fff6e8');
+    const sp = a.sunPos || [-2, 5, 2.5];
+    this.sun.position.set(sp[0], sp[1], sp[2]);
+    this.scene.background = new THREE.Color(a.background || '#cfd8e3');
   }
 
   setCar(carDef) {

@@ -33,12 +33,13 @@ function labelMatches(objLabel, objId, query) {
 // adaptive stop-prediction constants (per level), learned from overshoot
 const learn = { lin: {}, ang: {} };
 // key: level, or "level:direction" for translations (strafing coasts differently from driving)
-const coastLin = (io, lv) => learn.lin[lv] ?? learn.lin[String(lv).split(':')[0]] ?? io.model.coastLinByLevel?.[parseInt(lv, 10)] ?? io.model.coastLin;
+// (learned only with odometry, so in open loop the calibrated model of this car is used)
+const coastLin = (io, lv) => (io.hasPose ? learn.lin[lv] ?? learn.lin[String(lv).split(':')[0]] : undefined) ?? io.model.coastLinByLevel?.[parseInt(lv, 10)] ?? io.model.coastLin;
 // learned constants survive restarts (agent/learned.json, per machine / per car)
 const LEARN_FILE = require('path').join(__dirname, 'learned.json');
 function loadLearned() { try { Object.assign(learn, JSON.parse(require('fs').readFileSync(LEARN_FILE, 'utf8'))); } catch { /* none yet */ } }
 function saveLearned() { try { require('fs').writeFileSync(LEARN_FILE, JSON.stringify(learn, null, 1)); } catch { /* read-only */ } }
-const coastAng = (io, lv) => learn.ang[lv] ?? io.model.spinCoast?.[lv] ?? io.model.coastAng;
+const coastAng = (io, lv) => (io.hasPose ? learn.ang[lv] : undefined) ?? io.model.spinCoast?.[lv] ?? io.model.coastAng;
 const adapt = (tab, lv, cur, err, rate) => {
   if (!rate || Math.abs(rate) < 1e-3) return;
   const k = cur + 0.6 * err / rate;
@@ -64,6 +65,8 @@ async function settle(ctx, maxMs = 450) {
 // reflexes evaluated on every sample while moving
 function reflex(ctx, p, dirVec, st) {
   const cfg = ctx.cfg;
+  // the pose stream stopped in the middle of a closed-loop motion: the controller is blind
+  if (p.estimated) throw new Reflex('odometry lost (no pose samples): stopped');
   if (dirVec && dirVec[0] > 0.3 && p.tof != null && p.tof < cfg.safetyM && !st.ignoreTof) throw new Reflex(`obstacle ${f2(p.tof)} m ahead`);
   if (p.blocked) { st.blockedSince = st.blockedSince || Date.now(); if (Date.now() - st.blockedSince > 350) throw new Reflex('blocked: wheels turn but the car does not move' + (p.contacts.length ? ` (touching ${p.contacts.join(', ')})` : '')); }
   else st.blockedSince = 0;
@@ -81,7 +84,7 @@ async function move(ctx, a) {
   const sec = a.seconds ?? a.sec ?? null;
   if (dist == null && sec == null) throw new Error('give distance (m) or seconds');
   if (dist != null && (dist <= 0 || dist > 8)) throw new Error('distance must be 0..8 m');
-  const level = a.speed ? Math.max(1, Math.min(9, a.speed | 0)) : autoLevel(dist ?? 1);
+  const level = io.liveLevel(Math.min(io.maxLevelForLink(), a.speed ? Math.max(1, Math.min(9, a.speed | 0)) : autoLevel(dist ?? 1)));
   const dv = DIR_VEC[dir];
   const p0 = io.pose();
   const y0 = p0.yaw * Math.PI / 180;
@@ -91,7 +94,7 @@ async function move(ctx, a) {
   const along = (p) => (p.x - p0.x) * ux + (p.z - p0.z) * uz;
   const t0 = Date.now();
   if (dist != null && !io.hasPose) { // open loop
-    const v = io.model.speed[level];
+    const v = io.speedFor(dir, level);
     const ms = Math.max(0, (dist / v - coastLin(io, level)) * 1000);
     await io.drive(dir, level);
     await sleepAbortable(ctx, ms);
@@ -99,17 +102,18 @@ async function move(ctx, a) {
     const p = await settle(ctx);
     return { ok: true, text: `moved ${dir} ~${f2(dist)} m open-loop (no odometry). ${poseText(p)}` };
   }
-  const timeout = sec != null ? sec * 1000 : (dist / io.model.speed[level] * 2.5 + 1.5) * 1000;
+  const timeout = sec != null ? sec * 1000 : (dist / io.speedFor(dir, level) * 2.5 + 1.5) * 1000;
   await io.drive(dir, level);
   let vStop = 0, why = 'time';
   // heading hold for straight drives: the 4 motors differ a little, so the car drifts a few
   // degrees per metre; steer back with the firmware's left/right trim (like the PS2 square/circle)
   const hold = (dir === 'forward' || dir === 'backward') && a.headingHold !== false;
-  let trim = 'none', lastTrim = 0;
+  let trim = 'none', lastTrim = 0, trimSending = null, trimErr = null;
   try {
     for (;;) {
       await io.nextSample();
       check(ctx);
+      if (trimErr) throw trimErr;
       const p = io.pose();
       reflex(ctx, p, dv, st);
       if (hold && Date.now() - lastTrim > 60) {
@@ -117,18 +121,27 @@ async function move(ctx, a) {
         // slowing the left side turns the car left when driving forward, right when reversing
         const want = Math.abs(drift) < 0.4 ? 'none' : drift < -1.2 ? (dir === 'forward' ? 'left' : 'right')
           : drift > 1.2 ? (dir === 'forward' ? 'right' : 'left') : trim;
-        if (want !== trim) { trim = want; lastTrim = Date.now(); await io.trim(want); }
+        // sent without waiting: on a slow link the loop must keep watching the distance
+        if (want !== trim && !trimSending) {
+          trim = want; lastTrim = Date.now();
+          trimSending = io.trim(want).catch((e) => { trimErr = e; }).finally(() => { trimSending = null; });
+        }
       }
       if (dist != null) {
         const v = Math.max(0, p.vf * dv[0] + p.vr * dv[1]);
-        if (dist - along(p) <= v * coastLin(io, `${level}:${dir}`)) { vStop = v; why = 'distance'; break; }
+        if (dist - along(p) <= v * (coastLin(io, `${level}:${dir}`) + io.extraLagS())) { vStop = v; why = 'distance'; break; }
       }
       if (Date.now() - t0 > timeout) { if (dist != null) why = 'timeout'; break; }
     }
-  } finally { await io.stop(); }
+  } finally {
+    const late = trimSending;
+    await io.stop();
+    if (late) { await late; await io.stop(); } // a trim still on its way must not land after the stop
+  }
   const p = await settle(ctx);
   const d = along(p);
-  if (dist != null && why === 'distance') adapt(learn.lin, `${level}:${dir}`, coastLin(io, `${level}:${dir}`), d - dist, vStop); // overshoot (+) -> coast longer than assumed
+  // learn the coast only over a good link: a jittery one says more about the network than the car
+  if (dist != null && why === 'distance' && io.extraLagS() < 0.02) adapt(learn.lin, `${level}:${dir}`, coastLin(io, `${level}:${dir}`), d - dist, vStop); // overshoot (+) -> coast longer than assumed
   const ok = why !== 'timeout';
   return { ok, text: `${ok ? 'moved' : 'TIMEOUT, moved only'} ${dir} ${f2(d)} m${dist != null ? ` (asked ${dist})` : ` in ${sec} s`} in ${((Date.now() - t0) / 1000).toFixed(2)} s. ${poseText(p)}`, data: { moved: f2(d) } };
 }
@@ -147,9 +160,15 @@ async function turnBy(ctx, deg, tol = 3) {
   const t0 = Date.now();
   let p = io.pose();
   let remaining = deg;               // signed rotation still to do
-  for (let attempt = 0; attempt < 4 && Math.abs(remaining) > tol; attempt++) {
+  const cap = io.maxLevelForLink();
+  // on a slow link the smallest possible correction (start, then a stop that arrives a round trip
+  // later) is ~10°: correct at the lowest level and accept twice the tolerance instead of
+  // oscillating around the target
+  const slow = cap < 9;
+  const attempts = slow ? 6 : 4, loopTol = slow ? tol * 2 : tol;
+  for (let attempt = 0; attempt < attempts && Math.abs(remaining) > loopTol; attempt++) {
     const ae = Math.abs(remaining);
-    const level = attempt === 0 ? spinLevel(ae) : Math.min(3, spinLevel(ae));
+    const level = io.liveLevel(Math.min(cap, attempt === 0 ? spinLevel(ae) : slow ? 1 : Math.min(3, spinLevel(ae))));
     const dir = remaining > 0 ? 'left' : 'right', sgn = remaining > 0 ? 1 : -1;
     if (!io.hasPose) { // open loop
       const ms = Math.max(30, (ae / io.model.spin[level] - coastAng(io, level)) * 1000);
@@ -162,6 +181,7 @@ async function turnBy(ctx, deg, tol = 3) {
     await io.spin(dir, level);
     const st = {};
     let rateStop = 0, doneAtStop = 0;
+    const lag = io.extraLagS();
     const deadline = Date.now() + (ae / io.model.spin[level] * 3 + 1) * 1000;
     try {
       for (;;) {
@@ -171,15 +191,16 @@ async function turnBy(ctx, deg, tol = 3) {
         reflex(ctx, p, null, st);
         done += sgn * wrapDeg(p.yaw - prev); prev = p.yaw;
         const rate = Math.max(0, sgn * p.yawRate);
-        if (ae - done <= rate * coastAng(io, level)) { rateStop = rate; doneAtStop = done; break; }
+        if (ae - done <= rate * (coastAng(io, level) + lag)) { rateStop = rate; doneAtStop = done; break; }
         if (Date.now() > deadline) break;
       }
     } finally { await io.stop(); }
     p = await settle(ctx);
     done += sgn * wrapDeg(p.yaw - prev);
     remaining = sgn * (ae - done);
-    if (rateStop > 20) { // how far it coasted after the stop command -> learn the coast time for this level
-      const k = (done - doneAtStop) / rateStop;
+    if (process.env.AGENT_DEBUG) console.log(`turn pass ${attempt} level ${level} lag ${lag.toFixed(3)} asked ${ae.toFixed(1)} done ${done.toFixed(1)} atStop ${doneAtStop.toFixed(1)} rate ${rateStop.toFixed(0)} -> remaining ${remaining.toFixed(1)}`);
+    if (rateStop > 20 && lag < 0.02) { // how far it coasted after the stop command -> learn the coast time for this level
+      const k = (done - doneAtStop) / rateStop - lag; // the link delay is not the car's coast
       learn.ang[level] = Math.max(0.02, Math.min(0.3, 0.5 * coastAng(io, level) + 0.5 * k));
     }
   }
@@ -221,12 +242,12 @@ async function goTo(ctx, a) {
         const y = p.yaw * Math.PI / 180;
         const lf = dx * Math.cos(y) - dz * Math.sin(y), lr = dx * Math.sin(y) + dz * Math.cos(y);
         const v = Math.max(0, (p.vf * lf + p.vr * lr) / Math.max(dist, 1e-3)); // closing speed
-        if (dist <= tol || (cur && dist <= v * coastLin(io, curLevel))) break;
+        if (dist <= tol || (cur && dist <= v * (coastLin(io, curLevel) + io.extraLagS()))) break;
         if (cur) reflex(ctx, p, DIR_VEC[cur], st);
         const ang = Math.atan2(lr, lf);
         let best = DIRS8[0], bd = Infinity;
         for (const dd of DIRS8) { const e = Math.abs(wrapDeg((ang - dd[1]) * 180 / Math.PI)); if (e < bd) { bd = e; best = dd; } }
-        const level = autoLevel(dist);
+        const level = Math.min(io.maxLevelForLink(), autoLevel(dist));
         const curErr = cur ? Math.abs(wrapDeg((ang - Math.atan2(DIR_VEC[cur][1], DIR_VEC[cur][0])) * 180 / Math.PI)) : 999;
         if (!cur || (best[0] !== cur && curErr > 30 && Date.now() - lastSwitch > 120) || (level < curLevel && Date.now() - lastSwitch > 120)) {
           cur = curErr > 30 || !cur ? best[0] : cur;
@@ -285,12 +306,18 @@ async function find(ctx, a) {
   const dir = a.direction === 'right' ? 'right' : 'left', sgn = dir === 'left' ? 1 : -1;
   P.start();
   try {
-    await P.nextFrame(800);
+    if (!(await P.nextFrame(1500))) return { ok: false, text: `camera: no frames for 1.5 s (stream frozen or disconnected), not searching blind. ${poseText(io.pose())}` };
     let v = P.best(m, { maxAgeMs: 600 });
     let turned = 0;
     if (!v && io.hasPose) {
-      // slow enough that an object stays in the 55° field of view for several detector frames
-      const level = P.backend.name.startsWith('yolox') ? 2 : 3;
+      // slow enough that an object stays in the ~55° view for 4 processed frames (2 confirm it)
+      if (!(await P.nextFrame(1500))) return { ok: false, text: `camera: no frames for 1.5 s (stream frozen or disconnected), not searching blind. ${poseText(io.pose())}` };
+      const maxRate = 55 / (4 * Math.max(0.05, P.frameDt || 0.15));
+      let level = P.backend.name.startsWith('yolox') ? 2 : 3;
+      while (level > 1 && io.model.spin[level] > maxRate) level--;
+      // the scan speed must really be this slow (the detector needs several frames per object), and
+      // the firmware level may have been changed behind our back (phone page, 'J' reset): re-home it
+      io.level = null;
       let prev = io.pose().yaw;
       await io.spin(dir, level);
       try {
@@ -301,6 +328,8 @@ async function find(ctx, a) {
           reflex(ctx, p, null, st);
           turned += sgn * wrapDeg(p.yaw - prev); prev = p.yaw;
           if ((v = P.best(m, { maxAgeMs: 500 }))) break;
+          // the camera can also die in the middle of the scan: turning on blind proves nothing
+          if (performance.now() - P.last.t > 1500) throw new Reflex('camera: no frames for 1.5 s during the scan (stream frozen or disconnected): stopped');
         }
       } finally { await io.stop(); }
       await settle(ctx);
@@ -333,7 +362,7 @@ async function approach(ctx, a) {
   const tolFor = (d) => Math.max(3, Math.min(10, Math.atan2(0.05, Math.max(0.1, d)) * 180 / Math.PI));
   P.start();
   try {
-    await P.nextFrame(800);
+    if (!(await P.nextFrame(1500))) return { ok: false, text: `camera: no frames for 1.5 s (stream frozen or disconnected), not driving blind. ${poseText(io.pose())}` };
     let v = P.best(m, { maxAgeMs: 1500 });
     if (!v) { const f = await find(ctx, { label }); if (!f.ok) return f; v = f.data.object; }
     let why = '';
@@ -343,7 +372,7 @@ async function approach(ctx, a) {
       v = P.best(m, { maxAgeMs: 4000 }) || v;
       const p0 = io.pose();
       if (v.distance - gap < 0.04 || (p0.tof != null && p0.tof <= gap + 0.03)) { why = 'arrived'; break; }
-      const level = autoLevel(v.distance - gap);
+      const level = Math.min(io.maxLevelForLink(), autoLevel(v.distance - gap));
       const st = {};
       let reaim = false;
       await io.drive('forward', level);
@@ -351,7 +380,8 @@ async function approach(ctx, a) {
         for (;;) {
           await io.nextSample(); check(ctx);
           const p = io.pose();
-          const coast = Math.max(0, p.vf) * coastLin(io, `${level}:forward`);
+          if (p.estimated) throw new Reflex('odometry lost (no pose samples): stopped');
+          const coast = Math.max(0, p.vf) * (coastLin(io, `${level}:forward`) + io.extraLagS());
           if (p.tof != null && p.tof <= gap + coast) { why = 'tof'; break; }
           if (p.blocked) { st.b = st.b || Date.now(); if (Date.now() - st.b > 300) { why = 'blocked'; break; } } else st.b = 0;
           const cur = P.best(m, { maxAgeMs: 4000 });

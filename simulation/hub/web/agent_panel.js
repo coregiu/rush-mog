@@ -13,13 +13,14 @@
       prof.innerHTML = s.profiles.map(p => `<option value="${p.name}" ${p.name === s.profile ? 'selected' : ''}>${esc(p.title)}${p.model ? ' · ' + esc(p.model) : ''}${p.ready ? '' : '（缺 API key）'}</option>`).join('');
       st.textContent = `里程计：${s.odometry}`;
       const pc = $('agPercep');
-      for (const o of pc.options) o.disabled = !s.perception.backends.includes(o.value);
+      for (const o of pc.options) o.disabled = !s.perception.backends.includes(o.value.split(':')[0]);
       if (s.perception.backend) pc.value = s.perception.backend;
     } catch { st.textContent = 'agent 未运行'; setTimeout(loadProfiles, 3000); }
   }
   prof.onchange = () => fetch(A + '/profile', { method: 'POST', body: JSON.stringify({ name: prof.value }) });
   $('agPercep').onchange = async (e) => {
-    const r = await (await fetch(A + '/perception', { method: 'POST', body: JSON.stringify({ backend: e.target.value }) })).json();
+    const [backend, model] = e.target.value.split(':');
+    const r = await (await fetch(A + '/perception', { method: 'POST', body: JSON.stringify({ backend, model: model || '' }) })).json();
     add(r.error ? esc('感知切换失败：' + r.error) : `感知已切换：${esc(r.model)}`, r.error ? 'bad' : 'dim');
   };
 

@@ -38,7 +38,8 @@ function loadConfig() {
   }
   const def = process.env.LLM_PROFILE || user.default || (profiles.env ? 'env' : 'rules');
   return { profiles, default: profiles[def] ? def : 'rules', model: user.model, safetyM: user.safetyM,
-    perception: process.env.AGENT_PERCEPTION || user.perception, detectorModel: user.detectorModel, camera: user.camera };
+    perception: process.env.AGENT_PERCEPTION || user.perception, detectorModel: process.env.AGENT_DETECTOR_MODEL || user.detectorModel, camera: user.camera,
+    espUrl: user.espUrl, odometry: user.odometry, cmdTimeoutMs: user.cmdTimeoutMs };
 }
 
 // ------------------------------------------------------------------ SSE

@@ -9,3 +9,6 @@ agent/config.json
 agent/learned.json
 agent/models/
 tests/vision_eval_*.json
+datasets/
+calibration/
+tools/dataset/runs/

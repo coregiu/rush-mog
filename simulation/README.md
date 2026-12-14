@@ -38,7 +38,9 @@
 | `GET /api/camera.jpg` | 当前摄像头画面（保证是请求之后渲染的帧） |
 | `GET /api/detect` | 用 SD 卡里同一个 coco-ssd 模型识别当前画面 + 视野内物体真值 |
 | `POST /api/reset {"x":0,"z":0,"yawDeg":90,"scene":true}` | 摆放小车 / 复位场景 |
-| `POST /api/fault {...}` | 故障注入：丢串口字节、丢一个 `\n`、摄像头卡死 |
+| `POST /api/fault {...}` | 故障注入：串口丢字节/丢 `\n`、Wi‑Fi 延迟/抖动/重传/断开、相机卡死/延迟/丢帧、电池掉压、里程计中断、陀螺零偏、ToF 失效、STM32 掉电重启（见“仿真到真车”） |
+| `POST /api/randomize {seed}` | 域随机化：物理、网络、光照外观、布局，同一种子可复现；`{reset:true}` 恢复 |
+| `GET /api/capture` | 一帧相机图像 + 同一帧的物体标注（生成检测器训练数据） |
 | `POST /api/record/start` / `stop`，`POST /api/replay {"id":...}` | 录制与回放（比较轨迹偏差） |
 | `POST /api/proc/restart {"name":"stm32"}` | 给某个部件“断电重启” |
 | `POST /api/config {"motorSpread":0}` | 噪声/物理参数（默认 4 个电机有 ±3% 差异，所以直行会略微跑偏，跟真车一样） |
@@ -115,7 +117,7 @@ MCP 服务器新增 `execute_plan`（一次下发整段技能序列，最快）�
 MCP 客户端也可以直接当“远端大模型”来编排。
 
 **开真车**：`node agent/server.js --esp http://<小车IP> --no-sim`。真车没有编码器/IMU，此时没有闭环位姿，
-技能退化为按标定模型计时的开环（`config.json` 里的 `model.speed` / `model.spin` 用真车实测填），感知自动用 YOLOX
+技能退化为按标定模型计时的开环（先跑 `node tools/calibrate.js --esp http://<小车IP> --measure manual --write`，用卷尺量几次，结果写进 `config.json` 的 `model`），感知自动用 YOLOX
 跑在 ESP32 的 `/stream` 上（相机安装参数在 `config.json` 的 `camera` 里改）。接上 IMU/编码器后，在 `agent/car_io.js` 里提供位姿源即可恢复闭环。
 
 **注意**：仿真里的位姿和前向测距仍是“理想传感器”（物体识别不是，见下节）；主机 CPU 被占满时（例如再开一个软件渲染的 3D 页面）仿真自己的 1 kHz 时钟都会卡顿，动作会变慢变抖。
@@ -124,13 +126,15 @@ MCP 客户端也可以直接当“远端大模型”来编排。
 
 ```
 node tests/run_tests.js            # 全部用例（仿真没开会自动启动）
-node tests/run_tests.js motion     # 只跑名字含 motion 的
+node tests/run_tests.js motion     # 只跑名字含 motion 的（"a|b" 表示含 a 或 b）
 node tests/run_tests.js health --soak 30   # 30 分钟稳定性
 ```
 
 覆盖：所有按键/摇杆方向与引脚、速度档、加减速、微调、/stop、撞墙被挡、推轻箱/推不动重箱、延迟、
 视频流帧率与分辨率、摄像头卡死、物体识别、语音模块、丢字节故障复现、录制回放、网页点击端到端；
 Agent：转向/直行/go_to 精度、规则直达、找球并靠近、模型流式执行（`tests/mock_llm.js` 模拟模型，不需要 key）、反射停车后重新规划、停止打断。
+仿真到真车：域随机化可复现、6 辆随机车上的技能精度、弱网/断网/里程计中断/ToF 失效/电池掉压/相机延迟丢帧下的 Agent 行为、
+行驶日志回放与参数拟合、标定后的开环精度、微调检测器对比原版。
 结果写到 `tests/results.json`，详细数据见 [REPORT.md](REPORT.md)。
 
 ## 目录
@@ -141,7 +145,7 @@ Agent：转向/直行/go_to 精度、规则直达、找球并靠近、模型流�
 | `esp32_sim/` | ESP32 的“硬件”：Arduino 核心、Wi‑Fi/WebServer（Winsock）、LittleFS/SD 映射到目录、esp_camera |
 | `hub/` | 物理世界（`lib/world.js`、`lib/car_model.js`、`lib/scenes.js`）、进程管理、API、网页（`web/`） |
 | `agent/` | 大模型 Agent：`vision/`（检测器、单目测距、跟踪）、`car_io.js`（执行/位姿/相机流）、`skills.js`（原子能力）、`planner.js`（提示词、流式解析、规则直达）、`llm.js`（本地/云模型）、`agent.js`（循环）、`server.js`（:8002） |
-| `tools/` | 1 kHz 时钟、MCP 服务器 |
+| `tools/` | 1 kHz 时钟、MCP 服务器、`calibrate.js`（标定）、`drive_log.js`（行驶日志：录制/回放/拟合）、`dataset/`（自动标注 + YOLOX 微调） |
 | `tests/` | 自动化测试 |
 | `build.js` | 编译脚本（输出 `dist/bin/stm32_sim.exe`、`esp32_sim.exe`、`simclock.exe`） |
 
@@ -183,15 +187,134 @@ node tests/vision_eval.js --backend simcam      # 或 --backend yolox；随机 6
 
 YOLOX 在仿真画面上只稳定认得椅子和玩具熊（2.6 m 处测距误差 5–10%），球、沙发、电视、狗、植物等几乎都认不出或认错
 （球被认成钟、狗被认成飞机）——渲染出来的物体太“玩具”，这是仿真和真实之间的域差，不是测距的问题。真车拍到的是真实物体，
-YOLOX 会好得多。下一步可以：用仿真自动标注（剪影框就是标签）的图片微调 YOLOX，或换更写实的模型/贴图；测距可以加 ToF 融合。
+YOLOX 会好得多。用仿真自动标注的图片微调 YOLOX 见下面“仿真到真车”第 3 节；测距以后可以加 ToF 融合。
 
 模型文件不进仓库：`install.cmd` 会自动下载，或手动 `node agent/vision/get_model.js tiny`（校验 SHA-256，放到 `agent/models/`）。
 没有模型时仿真照常可用（simcam），相关 YOLOX 测试会跳过。
 
+## 仿真到真车：没有真车时能先做的准备
+
+页面右侧“仿真 → 真车”面板可以一键随机一辆车/一个房间、勾选各种故障，然后用上面的 Agent 面板下指令看它怎么应对。
+下面每一项都有自动化测试（`node tests/run_tests.js "randomize|robustness|fault|drive log|calibrate|vision"`）。
+
+### 1. 域随机化：不让 Agent 只适应一辆“标准车”
+
+`POST /api/randomize {seed, strength?, physics?, network?, appearance?, layout?}`（都不写 = 四项全随机；同一种子完全复现）：
+
+| 项 | 随机什么（strength 1 时的范围） |
+|---|---|
+| physics | 地面附着 μ 0.38–0.8、滚动阻力、电池 10.2–12.6 V、L298N 压降 1.5–2.8 V、电机间差异 0–8%、减速箱摩擦 ×0.6–1.8、电机强弱 ×0.85–1.12、整车质量 ×0.9–1.2 |
+| network | Wi‑Fi 单向延迟 1–25 ms、抖动 0–20 ms、重传 0–2% |
+| appearance | 天光/阳光强度、色温、方向，曝光，传感器噪声，地板/墙/物体颜色 |
+| layout | 可移动物体和小家具重新摆放（桌子、沙发、电视只小幅平移） |
+
+实测：6 辆随机车上闭环技能的最差误差：转 90° 2.4°，直行 1 m 6 cm，go_to 7.6 cm（全部通过）。
+
+### 2. 故障注入：链路、传感器、电源出问题时 Agent 怎么办
+
+`POST /api/fault {...}`（`{clear:true}` 全部清除，`GET` 查看当前）。Wi‑Fi 故障加在一个模拟无线链路上：ESP32 固件现在监听内部端口
+（9001 / 9080），对外的 8001 / 8080 由 hub 逐字节转发（`hub/lib/wifi.js`，在独立线程里跑，不加故障时每个请求约多 2.5 ms），所以网页、Agent、测试走的都是这条“无线”。
+不需要这层时 `hub.js --no-wifi-model` 让固件直接监听对外端口（Wi‑Fi 故障随之不可用）。
+
+| 故障 | 参数 | Agent 的应对（本次新增的处理加粗） | 测试结果 |
+|---|---|---|---|
+| 弱网 | `wifi:{latencyMs, jitterMs, lossProb}` | **2 s 一次链路心跳测往返时间；停车预测提前一个单程延迟；链路差时自动降速（p90 > 70 ms 最高 6 档，> 150 ms 最高 4 档），转向修正改用最低档；航向微调命令不再阻塞控制环**；弱网时不学习惯性参数 | 60±40 ms、2% 重传：转 90° 误差 1–4°，走 0.8 m 误差 1–9 cm |
+| Wi‑Fi 断开 | `wifi:{down:true}` | **命令 0.9 s 超时即报告；停车发不出去就在后台一直重发 `/stop`，恢复后再补发两次（断网期间积压的旧命令可能晚到）** | 断网 1.5 s 期间车继续跑（固件保活重发、没有失联停车，见 REPORT 第 3 节第 5 条）；恢复后 15–60 ms 停车 |
+| 里程计中断 | `odomDropout` | **闭环运动中位姿流停了就反射停车**；航位推算接着最后一个实测位姿 | 停在中断后约 0.5 s 处 |
+| ToF 失效 | `tof:"dead"`/`"stuck"`、`tofNoiseM` | 前向测距没了，靠“轮子在转、车不动”反射 | 撞墙后约 0.35 s 停车 |
+| 电池掉压 | `battery:{voltage, rInt}` | 闭环按距离停，只是变慢 | 9.6 V 带内阻：1.2 m 落点误差 4 cm，用时 1.3 → 1.5 s |
+| 相机延迟/丢帧/卡死 | `cameraDelayMs`、`cameraDropProb`、`cameraFrozen` | 检测结果带拍摄时刻，用当时的位姿换算；**1.5 s 没有画面就不再盲找/盲开** | 晚 250 ms + 丢 30% 帧仍能找到球并停在球前 |
+| 陀螺零偏 | `gyroBiasDegS` | （给以后接 IMU 用：航向随时间漂移） | — |
+| 串口丢字节 / STM32 掉电 | `uartDrop*`、`stm32Reset` | 固件问题复现（已有） | — |
+
+顺带修掉两个真车上同样会出现的问题：
+
+- **固件速度档是共享状态**：手机页面、复位键（select → `J`）、标定工具都会改它，Agent 却以为还是自己上次设的档，
+  于是“慢速原地扫描找物体”实际转得飞快、检测器来不及确认。现在 Agent 3 秒没发命令就认为档位未知，扫描前总是先归位
+  （连按 8 次减速到 1 档，固件在 1 档封顶，再升到目标档）。
+- **扫描转速跟着帧率走**：保证物体在约 55° 视野里停留 4 个处理帧（2 帧确认），相机慢、丢帧时自动转得更慢。
+
+### 3. 检测器：用仿真自动标注的图片微调 YOLOX
+
+```
+node tools/dataset/gen.js --train 2400 --val 300        # 约 10 分钟：每 8 张换一次随机布局 + 光照，标注来自渲染器
+python tools/dataset/finetune.py                         # CPU 上约 25 分钟：只训检测头，输出 agent/models/yolox_tiny_sim.onnx
+node tests/vision_eval.js --model agent/models/yolox_tiny_sim.onnx   # 在没参与训练的默认客厅上评测
+```
+
+- 训练依赖（只在训练时需要，CPU 版即可）：`pip install torch onnx onnx2torch onnxruntime opencv-python numpy`。
+- `gen.js` 用 `/api/capture` 取同一帧的图像和物体剪影框，40% 以上可见的 COCO 物体是正样本，被遮挡/太小的标成“忽略”
+  （训练时既不奖励也不惩罚）。默认客厅布局不进训练集，留作测试。
+- `finetune.py` 把 ONNX 转成 PyTorch（onnx2torch），冻结主干，按 YOLOX 的做法（SimOTA 分配、IoU 感知的分类目标、
+  objectness BCE、1 − IoU² 框损失）训练三个尺度的检测头，再导出成输入输出完全相同的 ONNX，`detector.js` 不用改。
+  真车上用手机/视频流拍的照片按同样的 JSON 格式标好，也能直接拿来训。
+- 用法：面板“感知”选“YOLOX 仿真微调版”，或 `POST /api/agent/perception {"backend":"yolox","model":"yolox_tiny_sim"}`。
+
+本次结果（2400 张训练 + 300 张验证，CPU 12 轮约 25 分钟；测试用没参与训练的默认客厅，随机 60 个位姿，`tests/vision_eval.js`）：
+
+| | 召回 | 精确率 | 测距相对误差 p50 / p90 | 方位误差 p50 |
+|---|---|---|---|---|
+| YOLOX-tiny 原版 | 0.14 | 0.46 | 7% / 19% | 0.4° |
+| YOLOX-tiny 仿真微调 | **0.89** | **0.89** | 8% / 40% | 1.5° |
+| simcam（仿真检测器模型，对照） | 0.63 | 0.93 | 12% / 41% | 0.7° |
+
+验证集 mAP50 0.34 → 0.88；原版几乎认不出的沙发、电视、餐桌、狗、球分别到 0.77、0.77、0.81、0.99、0.98。
+微调版认出的物体多了（大件家具、被画面截断的也算），测距 p90 和方位误差因此变大。
+
+**注意**：这个模型只在仿真画面上更好，它学的是玩具风格的渲染。真车请用原版模型，或者用真车照片再微调；
+这一步验证的是“数据 → 训练 → 部署 → 评测”这条流水线。
+
+### 4. 行驶日志：真车数据回到仿真里对比
+
+```
+node tools/drive_log.js run --script square --esp http://<小车IP> --measure manual   # 真车跑固定脚本，最后量终点位置
+node tools/drive_log.js replay recordings/drive-xxx.json                              # 仿真里同样的命令、同样的时序，比轨迹
+node tools/drive_log.js fit recordings/drive-xxx.json --params supplyVoltage:9.5:12.6,mu:0.35:0.8   # 反推仿真参数
+```
+
+日志格式（`agent/drive_log.js`）：发给 ESP32 的每条命令及时刻 + 起点坐标系下的轨迹（有里程计时）+ 手量的位姿 `marks`。
+Agent 的驾驶也能录：`POST /api/agent/record/start`、`/record/stop`。内置脚本：`square`（走方块）、`mecanum`（横移斜行）、`speeds`（变速）。
+
+自测（仿真里假装有一辆 10.4 V 的“真车”）：同一辆车回放误差 1.8 cm；换成标准 12 V 车，误差 18.6 cm、路程多 20%；
+`fit` 反推出 10.28 V，误差回到 1.6 cm。
+
+### 5. car_io 后端：同一套技能开仿真车和真车
+
+`agent/car_io.js` 拆成三块，每块都有仿真实现和真车实现：
+
+| 部分 | 仿真 | 真车 |
+|---|---|---|
+| 执行 `EspHttpActuator` | ESP32 固件 `/cmd`、`/stop` | 同一个接口，`--esp http://<小车IP>` |
+| 位姿 `WsOdometry` | hub 推的 100 Hz 位姿（`--odometry sim`） | 现在没有：开环 + 标定模型（`--odometry none`）。装上 IMU/编码器后，板子按同样的 JSON 推送 `{type:'odom', x, z, yaw, yawRate, vf, vr, speed, tof?}`，用 `--odometry ws://...` 接入，闭环技能直接可用 |
+| 相机 | ESP32 `:8080/stream` | 同一个 |
+
+`GET /api/agent/status` 的 `backend` 字段显示当前接的是什么，以及链路状态。
+
+### 6. 标定：把真车的速度、转速、惯性量出来
+
+```
+node tools/calibrate.js --esp http://<小车IP> --measure manual --write     # 真车：每次跑完输入量到的厘米数/角度
+node tools/calibrate.js --measure sim --write                               # 仿真：用真值量（验证方法）
+```
+
+每个动作跑两种时长，用 `距离 = 速度 × (时长 + 惯性)` 两式联立同时解出速度和惯性（启动滞后与滑行合在一起）。
+得到各档速度、各档原地转速、横移/斜行/后退系数、停车惯性和不动的低档（死区），写进 `agent/config.json` 的 `model`；
+开环技能会避开死区档。手动模式约 20 次测量。
+
+自测：仿真里把车改弱（10 V，桥压降 2.6 V），标定 46 s；开环“前进 1 m + 左转 90°”：默认模型 0.57 m / 49°，标定后 0.99 m / 85°。
+
+### 真车到手后的顺序
+
+1. `tools/calibrate.js --measure manual --write`，得到开环模型（约 15 分钟）。
+2. `tools/drive_log.js run --script square` 和 `mecanum` 各跑一次并量终点，`replay` + `fit` 把仿真参数对上真车。
+3. 用对齐后的仿真复跑 `node tests/run_tests.js robustness`，再上真车：`node agent/server.js --esp http://<小车IP> --no-sim`。
+4. 拍一些真车视频帧，按 `datasets/*/train.json` 格式标注，用 `finetune.py` 微调检测器。
+
 ## 和真车的差别（要知道的）
 
 - 物理是近似：轮子按麦克纳姆滚子方向出力，电机按 12 V/333 rpm 直流电机模型，地面摩擦系数 0.55；
-  没有建模电池掉电、地毯、轮子打滑的细节差异。速度与真车会有出入，建议后续用真车实测标定。
+  电池掉压只在故障注入里有（内阻模型），没有建模地毯和轮子打滑的细节差异。速度与真车会有出入，
+  用 `tools/calibrate.js` 标定，用 `tools/drive_log.js fit` 对齐。
 - 摄像头画面是程序化 3D 渲染，不是照片；车载相机离地 16 cm，coco-ssd 对“从地板仰视”的家具识别率有限
   （椅子、瓶子、玩具熊、球、电视能认出来）。
 - 时间：固件跑在 Windows 线程上（FreeRTOS Win32 移植），抖动在毫秒级，真车是微秒级。

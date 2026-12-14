@@ -35,8 +35,8 @@ function setupRenderer() {
   }
   renderer.setPixelRatio(1);
   renderer.setSize(cfg.w, cfg.h, true);
-  // sensor brightness setting (-2..2) ~ exposure
-  renderer.toneMappingExposure = 1.05 * Math.pow(1.35, cfg.brightness || 0);
+  // sensor brightness setting (-2..2) ~ exposure; domain randomization scales it
+  renderer.toneMappingExposure = 1.05 * Math.pow(1.35, cfg.brightness || 0) * (world.appearance?.exposure ?? 1);
   if (world.camera) { world.camera.aspect = cfg.w / cfg.h; world.camera.updateProjectionMatrix(); }
 }
 // esp32-camera jpeg_quality 0..63 (lower = better) -> browser JPEG quality
@@ -84,6 +84,12 @@ async function detect(req) {
     renderer.render(world.scene, world.camera);
     return { poseT, size: [cfg.w, cfg.h], ms: 0, detections: [], groundTruth: objectsInView(world, cfg.w, cfg.h) };
   }
+  if (req.model === 'capture') { // image + labels of the same render (dataset generation)
+    renderer.render(world.scene, world.camera);
+    const q = req.quality > 0 ? req.quality : jpegQ();
+    const url = sensorImage().toDataURL('image/jpeg', q);
+    return { poseT, size: [cfg.w, cfg.h], jpeg: url.slice(url.indexOf(',') + 1), groundTruth: objectsInView(world, cfg.w, cfg.h) };
+  }
   if (!model) {
     await loadScript('/sdcard/tf.min.js');
     await loadScript('/sdcard/coco-ssd.js');
@@ -102,13 +108,32 @@ async function detect(req) {
   };
 }
 
+// sensor noise (domain randomization): the rendered image plus per-pixel gaussian-ish noise,
+// drawn on a 2-D canvas; without noise the WebGL canvas is used directly
+let noiseCanvas = null;
+function sensorImage() {
+  const n = world.appearance?.noise || 0;
+  if (!n) return renderer.domElement;
+  if (!noiseCanvas) noiseCanvas = document.createElement('canvas');
+  noiseCanvas.width = cfg.w; noiseCanvas.height = cfg.h;
+  const g = noiseCanvas.getContext('2d', { willReadFrequently: true });
+  g.drawImage(renderer.domElement, 0, 0);
+  const img = g.getImageData(0, 0, cfg.w, cfg.h), d = img.data, amp = n * 255 * 1.7;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = (Math.random() + Math.random() + Math.random() - 1.5) * amp; // ~N(0, n*255)
+    d[i] += r; d[i + 1] += r * 0.8 + (Math.random() - 0.5) * amp * 0.4; d[i + 2] += r;
+  }
+  g.putImageData(img, 0, 0);
+  return noiseCanvas;
+}
+
 function frame() {
   const t0 = performance.now();
   if (renderer && world.camera && ws && ws.readyState === 1 && !busy && ws.bufferedAmount < 2e5) {
     renderer.render(world.scene, world.camera);
     const t = poseT;
     busy = true;
-    renderer.domElement.toBlob(async (blob) => {
+    sensorImage().toBlob(async (blob) => {
       busy = false;
       if (!blob || ws.readyState !== 1) return;
       const jpg = new Uint8Array(await blob.arrayBuffer());
