@@ -48,6 +48,11 @@ td,th{padding:1px 4px;text-align:right}th{color:var(--dim);font-weight:500}td:fi
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;background:var(--bad)}.dot.ok{background:var(--ok)}
 .row{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
 .hint{color:var(--dim);font-size:12px}
+#agent textarea{width:100%;height:46px;resize:vertical;background:#11151a;color:var(--fg);border:1px solid #3a424e;border-radius:6px;padding:5px;font:inherit}
+#agEx button{padding:1px 7px;font-size:12px}
+#agList{max-height:260px;overflow:auto;font:12px/1.45 ui-monospace,Consolas,monospace;margin-top:4px}
+.ag{padding:1px 0;word-break:break-all}.ag.ok{color:var(--ok)}.ag.bad{color:var(--bad)}.ag.dim,.ag .dim{color:var(--dim)}.agt{color:#6c7684;font-size:11px}
+.s-agent{color:#7ee0d0}
 @media (max-width:1100px){#app{grid-template-columns:auto 1fr;grid-template-rows:40px 1fr 260px}aside{grid-column:1/3;border-left:0;border-top:1px solid var(--line)}}
 </style>
 </head>
@@ -84,6 +89,7 @@ td,th{padding:1px 4px;text-align:right}th{color:var(--dim);font-weight:500}td:fi
         <label><input type="checkbox" data-src="esp32" checked>ESP32</label>
         <label><input type="checkbox" data-src="hub" checked>hub</label>
         <label><input type="checkbox" data-src="audio" checked>音频</label>
+        <label><input type="checkbox" data-src="agent" checked>Agent</label>
         <label><input type="checkbox" id="dbg">调试级</label>
         <span class="sp" style="flex:1"></span>
         <button id="clearLog">清空</button>
@@ -92,6 +98,14 @@ td,th{padding:1px 4px;text-align:right}th{color:var(--dim);font-weight:500}td:fi
     </div>
   </div>
   <aside>
+    <div id="agent">
+      <h3>大模型 Agent（本地原子能力 + 模型编排）</h3>
+      <select id="agProfile" style="width:100%" title="大模型：本地 / 云侧 / 仅规则"></select>
+      <textarea id="agInput" placeholder="用一句话指挥小车，例如：找到球并停在它前面；走一个边长半米的正方形（Enter 执行）"></textarea>
+      <div class="row"><button id="agRun" class="on">执行</button><button id="agStop">停止</button><span class="hint" id="agStat"></span></div>
+      <div class="row" id="agEx"><button>前进1米</button><button>左转90度</button><button>掉头</button><button>找球</button><button>去沙发</button><button>回原点</button><button>走一个边长半米的正方形</button><button>把球推到墙边</button></div>
+      <div id="agList"></div>
+    </div>
     <h3>小车</h3>
     <div class="kv" id="car"></div>
     <h3>轮子</h3>
@@ -109,5 +123,6 @@ td,th{padding:1px 4px;text-align:right}th{color:var(--dim);font-weight:500}td:fi
   </aside>
 </div>
 <script type="module" src="/viewer.js"></script>
+<script src="/agent_panel.js"></script>
 </body>
 </html>

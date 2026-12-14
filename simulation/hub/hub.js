@@ -35,6 +35,8 @@ const OPT = {
   binDir: path.resolve(arg('--bin', path.join(SIM_ROOT, 'dist', 'bin'))),
   noProcs: flag('--no-procs'),
   noRenderer: flag('--no-renderer'),
+  noAgent: flag('--no-agent'),
+  agentPort: +arg('--agent-port', 8002),
   edge: arg('--edge', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'),
   quiet: flag('--quiet'),
   open: flag('--open'),
@@ -340,6 +342,8 @@ function procSpec(name) {
       ...(espExtraArgs)],
   };
   if (name === 'clock') return { exe: path.join(bin, 'simclock.exe'), args: [] };
+  if (name === 'agent') return { exe: process.execPath, args: [path.join(SIM_ROOT, 'agent', 'server.js'), '--port', String(OPT.agentPort),
+    '--sim', `http://127.0.0.1:${OPT.httpPort}`, '--esp', `http://127.0.0.1:${OPT.espHttpPort}`] };
   if (name === 'camera') {
     const prof = path.join(os.tmpdir(), 'rushmog-sim-camera-profile');
     return {
@@ -364,11 +368,12 @@ function startProc(name) {
   p.pid = p.child.pid;
   if (name === 'clock') {
     p.child.stdout.on('data', onClockTick);
-  } else if (name === 'stm32' || name === 'esp32') {
+  } else if (name === 'stm32' || name === 'esp32' || name === 'agent') {
     let tail = '';
     const onOut = (d) => { tail = (tail + d.toString('utf8')).slice(-4000); };
     p.child.stdout.on('data', onOut);
     p.child.stderr.on('data', (d) => { onOut(d); log(name, `stderr: ${d.toString('utf8').trim()}`, 'warn'); });
+    if (name === 'agent') p.child.stdout.on('data', (d) => { for (const l of d.toString('utf8').split('\n')) if (l.trim()) log('agent', l.trim()); });
     p.tail = () => tail;
   } else {
     p.child.stdout.on('data', () => {});
@@ -403,7 +408,7 @@ async function restartProc(name) {
 
 // ------------------------------------------------------------- clock / loop
 let lastTick = 0;
-let lastPose = 0, lastHud = 0, lastPing = 0;
+let lastPose = 0, lastHud = 0, lastPing = 0, lastOdom = 0;
 function onClockTick() {
   const now = nowUs();
   if (lastTick) M.tickGapMs.add((now - lastTick) / 1000);
@@ -415,6 +420,7 @@ function loopOnce(now) {
   physicsTick();
   if (now - lastPose >= 16000) { lastPose = now; broadcastPose(); }
   if (now - lastHud >= 100000) { lastHud = now; broadcastHud(); }
+  if (now - lastOdom >= 10000) { lastOdom = now; broadcastOdom(); }
   if (now - lastPing >= 1000000) { lastPing = now; stm32.ping(); esp.ping(); }
   replay.tick(now);
 }
@@ -439,6 +445,26 @@ function broadcastPose() {
   if (!clients.size) return;
   const s = JSON.stringify(posePayload());
   for (const c of clients) if (c.readyState === 1 && c.bufferedAmount < 2e5) c.send(s);
+}
+// compact odometry for agent clients (ws ?role=agent), 100 Hz: the sim's stand-in for
+// wheel odometry + IMU + front ToF on a real car
+function odomPayload() {
+  const b = world.carBody, p = b.translation(), q = b.rotation(), v = b.linvel(), av = b.angvel();
+  const yaw = W.yawOf(q);
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const sen = world.sensors();
+  const cs = world.carState();
+  return { type: 'odom', t: physT, wall: Date.now(), x: p.x, z: p.z, yaw: yaw * 180 / Math.PI, yawRate: av.y * 180 / Math.PI,
+    vf: v.x * c - v.z * s, vr: v.x * s + v.z * c, speed: Math.hypot(v.x, v.z), blocked: cs.blocked, tilted: cs.tilted,
+    tof: sen.tofFront, contacts: sen.bumper, odometer: world.odometer };
+}
+function broadcastOdom() {
+  let s = null;
+  for (const c of clients) {
+    if (c.role !== 'agent' || c.readyState !== 1 || c.bufferedAmount > 1e5) continue;
+    s = s || JSON.stringify(odomPayload());
+    c.send(s);
+  }
 }
 function hudPayload() {
   return { type: 'hud', state: stateSnapshot(false) };
@@ -618,7 +644,9 @@ const API_DOC = {
   'GET /api/metrics': 'latency / fps / physics metrics',
   'GET /api/logs?since=<seq>&src=<stm32|esp32|uart|http|audio|hub>&level=<debug|info|warn|error>': 'log entries',
   'GET /api/camera.jpg': 'latest rendered camera frame (what the OV2640 "sees")',
-  'GET /api/detect[?minScore=0.4]': 'coco-ssd detections on the current camera frame (same model as the PS2 page) + ground-truth objects in view',
+  'GET /api/detect[?minScore=0.4][&model=none]': 'coco-ssd detections on the current camera frame (same model as the PS2 page) + ground-truth objects in view; model=none skips coco-ssd (fast)',
+  'GET /api/odom': 'compact pose/odometry (also pushed at 100 Hz on ws /ws?role=agent)',
+  '/api/agent/*': 'agent loop (LLM orchestrating local skills), proxied to agent/server.js: GET /api/agent for its API',
   'GET /api/scenes': 'scene list', 'GET /api/scene': 'current scene JSON',
   'POST /api/scene {name}': 'load scene', 'POST /api/reset {x,z,yawDeg}': 'reset car (default: scene start)',
   'POST /api/esp/cmd {msg}': 'send a control message through the ESP32 firmware (same path as the page), e.g. "button:up:down"',
@@ -627,7 +655,7 @@ const API_DOC = {
   'POST /api/pause | /api/resume': 'freeze / resume physics',
   'POST /api/config {motorSpread, seed, mu, supplyVoltage}': 'physics / noise parameters',
   'POST /api/fault {uartDrop, uartDropByte, uartDropNextNewline, cameraFrozen}': 'fault injection: drop whole ESP->STM32 writes / single bytes (probability) / the next \n byte once; freeze the camera',
-  'POST /api/proc/restart {name: stm32|esp32|camera}': 'restart (power-cycle) a component',
+  'POST /api/proc/restart {name: stm32|esp32|camera|agent}': 'restart (power-cycle) a component',
   'POST /api/record/start {note} | /api/record/stop': 'record UART input + trajectory to recordings/',
   'POST /api/replay {id} | GET /api/replay': 'replay a recording into the STM32 and compare trajectories',
   'POST /api/object {id, x, y, z}': 'move a dynamic object',
@@ -648,6 +676,7 @@ async function handleApi(req, res, u) {
       urls: { simulator: `http://${PUBLIC_HOST}:${OPT.httpPort}/`, ps2Page: `http://${PUBLIC_HOST}:${OPT.espHttpPort}/`, stream: `http://${PUBLIC_HOST}:${OPT.streamPort}/stream` } });
   }
   if (p === '/api/state') return json(res, 200, stateSnapshot(true));
+  if (p === '/api/odom') return json(res, 200, odomPayload());
   if (p === '/api/metrics') return json(res, 200, metricsSnapshot());
   if (p === '/api/logs') {
     const since = +(u.searchParams.get('since') || 0);
@@ -674,10 +703,11 @@ async function handleApi(req, res, u) {
     cameraDemand(5000);
     const id = ++detectSeq;
     const minScore = +(u.searchParams.get('minScore') || 0.4);
+    const model = u.searchParams.get('model') || 'coco'; // 'none': ground truth only (fast, ~1 frame)
     const r = await new Promise((resolve) => {
       const to = setTimeout(() => { detectWait.delete(id); resolve({ error: 'detector timeout (first call loads the model, ~10-30 s)' }); }, 60000);
       detectWait.set(id, (m) => { clearTimeout(to); resolve(m); });
-      cam.send(JSON.stringify({ type: 'detect', id, minScore }));
+      cam.send(JSON.stringify({ type: 'detect', id, minScore, model }));
     });
     return json(res, r.error ? 504 : 200, r);
   }
@@ -742,7 +772,7 @@ async function handleApi(req, res, u) {
   }
   if (p === '/api/proc/restart') {
     const name = b.name;
-    if (!['stm32', 'esp32', 'camera'].includes(name)) return json(res, 400, { error: 'name must be stm32|esp32|camera' });
+    if (!['stm32', 'esp32', 'camera', 'agent'].includes(name)) return json(res, 400, { error: 'name must be stm32|esp32|camera|agent' });
     await restartProc(name);
     return json(res, 200, { ok: true });
   }
@@ -771,9 +801,22 @@ async function handleApi(req, res, u) {
   return json(res, 404, { error: 'unknown endpoint', see: '/api' });
 }
 
+// /api/agent/* -> agent/server.js (streams, so SSE events pass through)
+function proxyAgent(req, res, u) {
+  const r = http.request({ host: '127.0.0.1', port: OPT.agentPort, method: req.method, path: (u.pathname.slice('/api/agent'.length) || '/') + u.search,
+    headers: { 'Content-Type': req.headers['content-type'] || 'application/json' } }, (pr) => {
+    res.writeHead(pr.statusCode, pr.headers);
+    pr.pipe(res);
+  });
+  r.on('error', (e) => { if (!res.headersSent) json(res, 502, { error: 'agent not running: ' + e.message }); else res.end(); });
+  req.pipe(r);
+  res.on('close', () => r.destroy());
+}
+
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   try {
+    if (u.pathname === '/api/agent' || u.pathname.startsWith('/api/agent/')) return proxyAgent(req, res, u);
     if (u.pathname.startsWith('/api')) return await handleApi(req, res, u);
     if (u.pathname === '/config.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'no-cache' });
@@ -832,6 +875,7 @@ async function main() {
   } else if (fs.existsSync(path.join(OPT.binDir, 'simclock.exe'))) {
     startProc('clock');
   }
+  if (!OPT.noAgent) startProc('agent');
   if (!OPT.noRenderer) {
     setTimeout(() => startProc('camera'), 500);
     // watchdog: renderer must stay connected

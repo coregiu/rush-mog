@@ -389,6 +389,113 @@ test('ui: viewer page + clicking the original page "up" button inside it drives 
   } finally { await b.close(); }
 });
 
+// ------------------------------------------------------------- agent loop
+// Local closed-loop skills + LLM orchestration (agent/), driven through /api/agent exactly as the
+// page does.  The LLM tests use tests/mock_llm.js (OpenAI-compatible, scripted, 300 ms to first
+// token, 25 ms per token) so they need no key and are deterministic.
+const agentRun = (instruction, profile) => post('/api/agent/run', { instruction, profile, wait: true });
+const agentSkill = (name, a) => post('/api/agent/skill', { name, args: a });
+const pose = async () => { const o = await get('/api/odom'); return o; };
+const yawErr = (a, b) => { let d = ((a - b) % 360 + 540) % 360 - 180; return Math.abs(d); };
+
+test('agent: closed-loop turn / move / go_to accuracy', async () => {
+  await reset(0, 0, 0);
+  await post('/api/agent/profile', { name: 'rules' });
+  const out = [];
+  for (const deg of [90, -135, 180, 30]) {
+    const p0 = await pose();
+    const r = await agentSkill('turn', { degrees: deg });
+    const p1 = await pose();
+    const e = yawErr(p1.yaw, p0.yaw + deg);
+    assert(r.ok && e <= 4, `turn ${deg}: error ${e.toFixed(1)}° (${r.text})`);
+    out.push(`turn ${deg}° err ${e.toFixed(1)}° ${r.ms} ms`);
+  }
+  await agentSkill('turn_to', { heading: 0 });
+  for (const [dir, d] of [['forward', 1], ['left', 0.5], ['backward', 0.6]]) {
+    const r = await agentSkill('move', { direction: dir, distance: d });
+    assert(r.ok && Math.abs(r.data.moved - d) <= 0.06, `move ${dir} ${d}: ${r.text}`);
+    out.push(`${dir} ${d} m -> ${r.data.moved} m ${r.ms} ms`);
+  }
+  const r = await agentSkill('go_to', { x: 1.2, z: 0.8, heading: -90 });
+  const p = await pose();
+  const e = Math.hypot(p.x - 1.2, p.z - 0.8);
+  assert(r.ok && e <= 0.12 && yawErr(p.yaw, -90) <= 5, `go_to: ${r.text}`);
+  out.push(`go_to err ${e.toFixed(2)} m ${r.ms} ms`);
+  return out.join('; ');
+});
+
+test('agent: rule fast path "前进1米然后左转90度" starts moving without an LLM', async () => {
+  await reset(0, 0, 0);
+  const p0 = await pose();
+  const r = await agentRun('前进1米然后左转90度', 'rules');
+  const p1 = await pose();
+  assert(r.ok && r.stats.llmCalls === 0, JSON.stringify(r));
+  assert(r.stats.firstActionMs < 30, `first action after ${r.stats.firstActionMs} ms`);
+  // the turn is relative to the heading after the drive (motors differ by ±3%, so the drive drifts a few degrees)
+  const turnErr = Math.abs(+((r.steps[1].text.match(/error (-?[\d.]+)/) || [])[1]));
+  assert(Math.abs(p1.x - p0.x - 1) < 0.08 && turnErr <= 4 && yawErr(p1.yaw, 90) < 12, `ended at x=${p1.x.toFixed(2)} yaw=${p1.yaw.toFixed(0)}, turn: ${r.steps[1].text}`);
+  return `first action ${r.stats.firstActionMs} ms, total ${r.stats.totalMs} ms, x +${(p1.x - p0.x).toFixed(2)} m, heading ${p1.yaw.toFixed(0)}°`;
+});
+
+test('agent: find + approach the ball (living room), reflex keeps the gap', async () => {
+  await reset(-2.2, 0, 0, 'living_room');
+  await post('/api/reset', { x: -2.2, z: 0, yawDeg: 120, scene: true }); // ball starts out of view
+  await sleep(300);
+  const r = await agentRun('去球那里', 'rules');
+  const s = await state();
+  const ball = s.objects.ball.pos, c = s.car.pos;
+  const d = Math.hypot(ball[0] - c[0], ball[2] - c[2]);
+  assert(r.ok, JSON.stringify(r.steps));
+  assert(d < 0.6 && s.sensors.tofFront != null && s.sensors.tofFront > 0.05, `car-ball centre distance ${d.toFixed(2)} m, tof ${s.sensors.tofFront}`);
+  return `${(r.stats.totalMs / 1000).toFixed(2)} s, car-ball centre ${d.toFixed(2)} m, front gap ${s.sensors.tofFront.toFixed(2)} m`;
+});
+
+async function withMockLLM(fn) {
+  const mock = await require('./mock_llm').start(18555, 300, 25);
+  try {
+    await post('/api/agent/profile', { name: 'mock', define: { provider: 'openai', title: 'mock (tests)', baseUrl: 'http://127.0.0.1:18555/v1', model: 'mock' } });
+    return await fn(mock);
+  } finally { mock.close(); await post('/api/agent/profile', { name: 'rules' }); }
+}
+
+test('agent: LLM plan is executed while it is still streaming', async () => withMockLLM(async () => {
+  await reset(0, 0, 0);
+  const r = await agentRun('走一个边长半米的正方形');
+  assert(r.ok && r.stats.llmCalls === 1 && r.steps.length === 8, JSON.stringify(r).slice(0, 400));
+  const llmMs = r.stats.llmMs[0];
+  assert(r.stats.firstActionMs < llmMs - 1000, `first action ${r.stats.firstActionMs} ms vs model finished after ${llmMs} ms: no streaming overlap`);
+  const p = await pose();
+  assert(Math.hypot(p.x, p.z) < 0.15, `square did not close: ended ${p.x.toFixed(2)}, ${p.z.toFixed(2)}`);
+  return `first action ${r.stats.firstActionMs} ms (TTFT ${r.stats.ttftMs[0]} ms), model done ${llmMs} ms, task ${r.stats.totalMs} ms, closure error ${Math.hypot(p.x, p.z).toFixed(2)} m`;
+}));
+
+test('agent: reflex stop cancels the plan and the LLM replans', async () => withMockLLM(async () => {
+  await reset(0, 0, 0);
+  const r = await agentRun('向前冲到墙');
+  assert(r.ok && r.stats.llmCalls === 2, JSON.stringify(r).slice(0, 500));
+  assert(!r.steps[0].ok && /REFLEX/.test(r.steps[0].text) && r.steps[1].name === 'move' && r.steps[1].ok, JSON.stringify(r.steps));
+  const s = await state();
+  assert(s.car.contacts.length === 0, 'car is touching ' + s.car.contacts.join(','));
+  return `${r.steps.map(x => `${x.name}:${x.ok ? 'ok' : 'stop'}`).join(' → ')}, ${r.stats.totalMs} ms: ${r.summary}`;
+}));
+
+test('agent: stop aborts a running task within 100 ms and cuts the motors', async () => {
+  await reset(0, 0, 0);
+  const job = agentRun('前进3米', 'rules');
+  await sleep(600);
+  const t0 = Date.now();
+  await post('/api/agent/stop');
+  const r = await job;
+  const abortMs = Date.now() - t0;
+  const s1 = await state();
+  await sleep(500); // motors are off; the car coasts ~0.25 m from full speed
+  const s = await state();
+  assert(!r.ok && abortMs < 100, `abort took ${abortMs} ms; ${JSON.stringify(r).slice(0, 200)}`);
+  assert(s1.car.wheels.every(w => w.mode !== 'fwd' && w.mode !== 'rev'), 'motors still driven after stop: ' + s1.car.wheels.map(w => w.mode).join(','));
+  assert(s.car.speed < 0.05, `still moving ${s.car.speed.toFixed(2)} m/s 0.5 s after stop`);
+  return `aborted in ${abortMs} ms, motors off, at rest after 0.5 s (${s.car.speed.toFixed(3)} m/s)`;
+});
+
 // ------------------------------------------------------------- soak test
 async function soak(minutes) {
   const t0 = Date.now();

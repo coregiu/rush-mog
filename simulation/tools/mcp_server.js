@@ -14,6 +14,19 @@
 const ESP = process.env.ESP_URL || 'http://127.0.0.1:8001';
 const STREAM = process.env.STREAM_URL || 'http://127.0.0.1:8080';
 const SIM = process.env.SIM_URL || 'http://127.0.0.1:8000';
+// agent service (agent/server.js): closed-loop local skills + plan executor.  The hub starts it
+// on :8002; next to a real car run it yourself: node agent/server.js --esp http://<car> --no-sim
+const AGENT = process.env.AGENT_URL || 'http://127.0.0.1:8002';
+async function agentPost(p, b) {
+  const r = await fetch(AGENT + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || `agent ${p} ${r.status}`);
+  return j;
+}
+function resultText(r) {
+  return `${r.ok ? 'DONE' : 'NOT DONE'}: ${r.summary}\n` + (r.steps || []).map((s, i) => `${i + 1}. ${s.name}(${JSON.stringify(s.args)}) ${s.ok ? 'ok' : 'FAILED'}: ${s.text}`).join('\n') +
+    `\n[first motion after ${r.stats.firstActionMs ?? '-'} ms, total ${r.stats.totalMs} ms]`;
+}
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 async function espCmd(msg) {
@@ -55,7 +68,26 @@ async function grabFrame() {
 
 const STICK = { forward: 'up', backward: 'down', left: 'left', right: 'right', forward_left: 'uple', forward_right: 'uprt', backward_left: 'dnle', backward_right: 'dnrt' };
 
+const SKILL_NAMES = ['move', 'turn', 'turn_to', 'go_to', 'find', 'approach', 'look', 'state', 'stop', 'wait', 'snapshot'];
 const TOOLS = [
+  {
+    name: 'execute_plan',
+    description: 'FASTEST way to drive: send a whole sequence of closed-loop skills in one call; they run on the car side at 100 Hz with reflexes (obstacle/blocked stop). A failing step cancels the rest and is reported. Skills (args): ' +
+      'move(direction forward|backward|left|right|forward_left|forward_right|backward_left|backward_right, distance m | seconds, speed? 1-9) translate without turning; ' +
+      'turn(degrees, + = left) ±3°; turn_to(heading deg, absolute, 0 = initial forward, + left); go_to(x, z, heading?) world metres, x = initial forward, z = initial right; ' +
+      'find(label, direction?) rotate until the object is in view and face it; approach(label, gap? m) drive up to it; look() objects in view with distance/bearing; state(); stop(); wait(seconds). ' +
+      'Example: [{"do":"approach","label":"ball","gap":0.1},{"do":"move","direction":"forward","distance":0.5,"ignoreObstacles":true}]',
+    inputSchema: { type: 'object', properties: {
+      steps: { type: 'array', minItems: 1, items: { type: 'object', properties: { do: { type: 'string', enum: SKILL_NAMES } }, required: ['do'] } },
+    }, required: ['steps'] },
+    async run(a) { return [{ type: 'text', text: resultText(await agentPost('/plan', { steps: a.steps, wait: true })) }]; },
+  },
+  {
+    name: 'car_task',
+    description: 'Give the car a natural-language task; its own agent (local or cloud LLM configured on the car side, or built-in rules for simple commands like "前进1米", "找球") plans and executes it.',
+    inputSchema: { type: 'object', properties: { instruction: { type: 'string' }, profile: { type: 'string', description: 'LLM profile on the car side, e.g. rules, ollama, deepseek, claude' } }, required: ['instruction'] },
+    async run(a) { return [{ type: 'text', text: resultText(await agentPost('/run', { instruction: a.instruction, profile: a.profile, wait: true })) }]; },
+  },
   {
     name: 'move',
     description: 'Drive the car for a given time (the car has no wheel encoders: distance ~ speed x time; at speed 9 it covers ~1.4 m/s on a smooth floor, less on carpet or when blocked). Mecanum wheels: it can also strafe sideways and diagonally without turning. Returns when the move is finished.',
@@ -148,7 +180,7 @@ async function handle(m) {
       protocolVersion: m.params?.protocolVersion || '2025-06-18',
       capabilities: { tools: {} },
       serverInfo: { name: 'rushmog-car', version: '0.1.0' },
-      instructions: 'Tools to drive the Rush-MOG mecanum car and look through its camera. Typical loop: snapshot -> decide -> move/turn -> snapshot. sim_* tools only exist in the simulator.',
+      instructions: 'Tools to drive the Rush-MOG mecanum car and look through its camera. Fast path: execute_plan with a whole sequence of skills (closed-loop on the car side), check the report, plan again only if needed. move/turn/stop/snapshot are the low-level open-loop controls. sim_* tools only exist in the simulator.',
     } });
   }
   if (m.method === 'tools/list') {

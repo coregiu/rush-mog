@@ -4,3 +4,6 @@ build/
 hub/node_modules/
 recordings/
 tests/results-*.json
+agent/node_modules/
+agent/config.json
+agent/learned.json

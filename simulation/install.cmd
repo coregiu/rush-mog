@@ -8,6 +8,10 @@ where gcc >/dev/null 2>/dev/null || (echo gcc not found - install MinGW-w64 / Wi
 pushd hub
 call npm install --no-audit --no-fund || (popd & pause & exit /b 1)
 popd
+rem agent: Anthropic SDK for the Claude profile (local / OpenAI-compatible models need nothing)
+pushd agent
+call npm install --no-audit --no-fund || (popd & pause & exit /b 1)
+popd
 node build.js || (pause & exit /b 1)
 echo.
 echo Done. Start the simulator with start_sim.cmd

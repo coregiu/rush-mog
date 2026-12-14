@@ -55,6 +55,72 @@
 claude mcp add rushmog -- node C:/path/to/rush-mog/simulation/tools/mcp_server.js
 ```
 
+## 大模型 Agent：本地原子能力 + 模型编排
+
+参照具身智能的分层做法：**快的闭环放在本地**（原子能力，100 Hz），**慢的推理交给大模型**（本地或云侧），
+大模型只负责“用哪几个能力、什么顺序、什么参数”，从不进入控制环。
+
+```
+ 一句话指令 ──▶ 规则直达（简单指令，0 ms）──────────────────────────────┐
+     │                                                                  ▼
+     └──▶ 大模型（本地 Ollama/vLLM/llama.cpp，或云 DeepSeek/千问/Claude…） 执行器 ──▶ 原子能力（闭环 100 Hz + 反射）──▶ ESP32 /cmd ──▶ 小车
+            一次写出整段计划，JSON 行流式输出：写完一行就开始执行一行        ▲              │
+            失败/需要观察时才再问一次（带上结果 + 位姿 + 视野物体 + 物体记忆） └── 结果 ◀────┘
+```
+
+**用法**：仿真页右上角“大模型 Agent”面板——选模型、输入一句话（例如“找到球并停在它前面”“走一个边长半米的正方形”），回车。
+面板逐条显示计划、每一步结果和耗时（首个动作、模型首字、全程）。随时按“停止”。不配模型也能用：规则能直接听懂
+“前进1米”“左转90度然后后退半米”“右移30厘米”“掉头”“找球”“去沙发”“回原点”这类指令（中英文都行），不经过大模型。
+
+**原子能力**（`agent/skills.js`，全部闭环 + 反射：前方障碍小于 0.18 m 或“轮子转车不动”立即停，并取消剩余计划）：
+
+| 能力 | 作用 | 仿真实测 |
+|---|---|---|
+| `move` | 前后/左右平移/斜向，按距离闭环；直行用固件左右微调（方块/圆）保持航向 | 1 m ±1 cm 约 1.2 s；2 m 航向漂移 8°→1.5° |
+| `turn` / `turn_to` | 原地转相对/绝对角度，先快转后慢修，按转速预测惯性提前停 | 90° 约 0.5 s，180° 约 0.7 s，±3° |
+| `go_to` | 麦轮不转身直接斜着开到坐标点，可指定到点朝向 | 1.7 m + 转 90°：约 2.7 s，±5 cm |
+| `find` | 45° 一步转着找物体，找到后正对它 | |
+| `approach` | 找到→对准→开过去，停在物体前 gap 米（远时中途重新瞄准） | 1.3 m 到球前约 2.2 s |
+| `look` / `state` / `snapshot` | 视野内物体（距离、方位）、位姿、相机图片（给多模态模型） | look 约 40 ms |
+| `stop` / `wait` | | |
+
+惯性（停车后滑行距离/角度）按每个速度档、每个方向在线学习，存在 `agent/learned.json`，换车/换地面会自动重新学。
+
+**为什么快**：
+1. 控制环在本地，模型不在环里；一句话通常只调用 1 次模型。
+2. **流式执行**：模型输出第一行（约 15 个 token）小车就开始动，后面的步骤边生成边执行。测试里模型 3.2 s 才写完，小车 0.77 s 就动了。
+3. 简单指令走规则直达，首个动作 < 10 ms。
+4. 观测用紧凑文本（位姿、视野物体、物体记忆坐标），不传图片；system prompt 固定不变（Claude 下开 prompt cache），temperature 0 / effort low，输出短。
+5. 某一步失败（反射停车）立即取消剩余计划和模型流，带着原因重新规划。
+6. Agent 记住看见过的物体的世界坐标（“物体记忆”），下次可以直接 `go_to`。
+
+**接哪个模型**：`agent/config.example.json` 复制成 `agent/config.json`，或用环境变量：
+
+| 方式 | 说明 |
+|---|---|
+| 本地 | Ollama（`http://127.0.0.1:11434/v1`）、llama.cpp / vLLM / LM Studio：任何 OpenAI 兼容接口，不需要 key |
+| 云侧 | DeepSeek（`DEEPSEEK_API_KEY`）、通义千问 DashScope（`DASHSCOPE_API_KEY`）、OpenAI 兼容（`OPENAI_API_KEY`）、Claude（官方 SDK，`ant auth login` 或 `ANTHROPIC_API_KEY`；默认 `claude-opus-5-5` + effort low，开启了服务端拒答回退） |
+| 临时 | `LLM_BASE_URL` + `LLM_MODEL` + `LLM_API_KEY` 环境变量；或 `POST /api/agent/profile {name, define:{provider:"openai", baseUrl, model}}` |
+
+**接口**（hub 代理在 `/api/agent/*`，Agent 进程本身在 :8002，由 hub 自动启动，`--no-agent` 可关）：
+
+| 接口 | 作用 |
+|---|---|
+| `POST /api/agent/run {"instruction":"找到球","wait":true}` | 一句话任务（新任务会打断正在执行的任务） |
+| `POST /api/agent/plan {"steps":[{"do":"turn","degrees":90},{"do":"move","direction":"forward","distance":1}],"wait":true}` | 外部规划器（别的大模型/程序）直接下发技能序列 |
+| `POST /api/agent/skill {"name":"approach","args":{"label":"ball"}}` | 单个原子能力 |
+| `POST /api/agent/stop`、`GET /api/agent/status`、`GET /api/agent/events`（SSE，每一步实时推送） | |
+
+MCP 服务器新增 `execute_plan`（一次下发整段技能序列，最快）和 `car_task`（交给车侧 Agent），所以 Claude Code 这类
+MCP 客户端也可以直接当“远端大模型”来编排。
+
+**开真车**：`node agent/server.js --esp http://<小车IP> --no-sim`。真车没有编码器/IMU，此时没有闭环位姿，
+技能退化为按标定模型计时的开环（`config.json` 里的 `model.speed` / `model.spin` 用真车实测填），`find`/`approach`
+需要检测器（可用 `snapshot` 交给多模态模型）。接上 IMU/编码器后，在 `agent/car_io.js` 里提供位姿源即可恢复闭环。
+
+**注意**：仿真里的位姿、前向测距、物体识别（`look` 用渲染器的真值，`look {"coco":true}` 才跑 coco-ssd）都是“理想传感器”；
+主机 CPU 被占满时（例如再开一个软件渲染的 3D 页面）仿真自己的 1 kHz 时钟都会卡顿，动作会变慢变抖。
+
 ## 自动化测试
 
 ```
@@ -64,7 +130,8 @@ node tests/run_tests.js health --soak 30   # 30 分钟稳定性
 ```
 
 覆盖：所有按键/摇杆方向与引脚、速度档、加减速、微调、/stop、撞墙被挡、推轻箱/推不动重箱、延迟、
-视频流帧率与分辨率、摄像头卡死、物体识别、语音模块、丢字节故障复现、录制回放、网页点击端到端。
+视频流帧率与分辨率、摄像头卡死、物体识别、语音模块、丢字节故障复现、录制回放、网页点击端到端；
+Agent：转向/直行/go_to 精度、规则直达、找球并靠近、模型流式执行（`tests/mock_llm.js` 模拟模型，不需要 key）、反射停车后重新规划、停止打断。
 结果写到 `tests/results.json`，详细数据见 [REPORT.md](REPORT.md)。
 
 ## 目录
@@ -74,6 +141,7 @@ node tests/run_tests.js health --soak 30   # 30 分钟稳定性
 | `stm32_sim/` | STM32 的“硬件”：外设寄存器映射到真实地址、StdPeriph 函数、USART/TIM/GPIO/RCC 模型、FreeRTOS Win32 移植 |
 | `esp32_sim/` | ESP32 的“硬件”：Arduino 核心、Wi‑Fi/WebServer（Winsock）、LittleFS/SD 映射到目录、esp_camera |
 | `hub/` | 物理世界（`lib/world.js`、`lib/car_model.js`、`lib/scenes.js`）、进程管理、API、网页（`web/`） |
+| `agent/` | 大模型 Agent：`car_io.js`（执行/位姿/感知）、`skills.js`（原子能力）、`planner.js`（提示词、流式解析、规则直达）、`llm.js`（本地/云模型）、`agent.js`（循环）、`server.js`（:8002） |
 | `tools/` | 1 kHz 时钟、MCP 服务器 |
 | `tests/` | 自动化测试 |
 | `build.js` | 编译脚本（输出 `dist/bin/stm32_sim.exe`、`esp32_sim.exe`、`simclock.exe`） |

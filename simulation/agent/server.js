@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+'use strict';
+// Agent service.  The hub starts it automatically (port 8002, proxied as /api/agent/*); it can
+// also run on its own next to a real car:
+//
+//   node agent/server.js [--port 8002] [--esp http://192.168.4.1] [--sim http://127.0.0.1:8000 | --no-sim]
+//
+// Endpoints (JSON):
+//   POST /run     {instruction, profile?, wait?}  natural-language task (preempts a running one)
+//   POST /stop                                     abort + stop motors
+//   POST /plan    {steps:[{do:"turn",degrees:90},...], wait?}  run a plan written by an outside
+//                 planner (e.g. Claude Code through tools/mcp_server.js)
+//   POST /skill   {name, args}                     run one skill, return its result
+//   POST /profile {name}                           choose the LLM profile
+//   GET  /status, /skills, /events (Server-Sent Events: every step as it happens)
+const http = require('http');
+const { CarIO } = require('./car_io');
+const { Agent } = require('./agent');
+const { SKILLS, runSkill, catalog, loadLearned, saveLearned } = require('./skills');
+loadLearned();
+const { loadConfig } = require('./llm');
+
+const argv = process.argv.slice(2);
+const arg = (n, d) => { const i = argv.indexOf(n); return i >= 0 && i + 1 < argv.length ? argv[i + 1] : d; };
+const PORT = +arg('--port', process.env.AGENT_PORT || 8002);
+const cfg = loadConfig();
+const io = new CarIO({ espUrl: arg('--esp'), simUrl: argv.includes('--no-sim') ? null : arg('--sim'), model: cfg.model });
+const agent = new Agent(io, { profile: arg('--profile') });
+
+const sse = new Set();
+const recent = [];
+agent.on('event', (e) => {
+  recent.push(e); if (recent.length > 300) recent.shift();
+  const s = `data: ${JSON.stringify(e)}\n\n`;
+  for (const r of sse) r.write(s);
+  if (e.type === 'start') console.log(`task "${e.instruction}" (${e.profile})`);
+  if (e.type === 'step_end') console.log(`  ${e.ok ? 'ok ' : 'ERR'} ${e.name}: ${e.text}`);
+  if (e.type === 'done') saveLearned();
+  if (e.type === 'done') console.log(`  => ${e.ok ? 'done' : 'failed'}: ${e.summary} [first action ${e.stats.firstActionMs ?? '-'} ms, total ${e.stats.totalMs} ms, llm calls ${e.stats.llmCalls}]`);
+});
+
+function json(res, code, o) {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+  res.end(JSON.stringify(o));
+}
+function body(req) {
+  return new Promise((r) => { let b = ''; req.on('data', d => { b += d; }); req.on('end', () => { try { r(b ? JSON.parse(b) : {}); } catch { r({ raw: b }); } }); });
+}
+function profiles() {
+  return Object.entries(agent.profiles()).map(([k, p]) => ({ name: k, title: p.title || k, provider: p.provider, model: p.model,
+    ready: p.provider === 'rules' || p.provider === 'anthropic' || !p.apiKeyEnv || !!process.env[p.apiKeyEnv] }));
+}
+
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const p = u.pathname.replace(/\/+$/, '') || '/';
+  try {
+    if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type' }); return res.end(); }
+    if (p === '/') return json(res, 200, { endpoints: ['POST /run {instruction, profile?, wait?}', 'POST /stop', 'POST /plan {steps, wait?}', 'POST /skill {name,args}', 'POST /profile {name}', 'GET /status', 'GET /skills', 'GET /events (SSE)'] });
+    if (p === '/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'Access-Control-Allow-Origin': '*' });
+      res.write(': hello\n\n');
+      sse.add(res);
+      const ka = setInterval(() => res.write(': ka\n\n'), 15000);
+      req.on('close', () => { sse.delete(res); clearInterval(ka); });
+      return;
+    }
+    if (p === '/status') {
+      return json(res, 200, { busy: agent.busy, instruction: agent.current && agent.current.instruction, profile: agent.profileName, profiles: profiles(),
+        odometry: io.hasPose ? 'simulator ground truth (100 Hz)' : 'none: open-loop model', pose: io.pose(), cmdLatencyMs: io.cmdLatency(),
+        memory: agent.memoryList(), recent: recent.slice(-50) });
+    }
+    if (p === '/skills') return json(res, 200, { catalog: catalog(), skills: Object.keys(SKILLS) });
+    if (req.method !== 'POST') return json(res, 404, { error: 'unknown' });
+    const b = await body(req);
+    if (p === '/stop') { await agent.stop(); return json(res, 200, { ok: true }); }
+    if (p === '/profile') { agent.setProfile(b.name, b.define); return json(res, 200, { ok: true, profile: agent.profileName }); }
+    if (p === '/run' || p === '/plan') {
+      let job;
+      if (p === '/run') {
+        if (!b.instruction) return json(res, 400, { error: 'instruction required' });
+        job = agent.run(b.instruction, { profile: b.profile });
+      } else {
+        if (!Array.isArray(b.steps) || !b.steps.length) return json(res, 400, { error: 'steps required' });
+        job = agent.runPlan(b.steps, b.note);
+      }
+      if (b.wait) return json(res, 200, await job);
+      job.catch(() => {});
+      return json(res, 202, { ok: true, started: true });
+    }
+    if (p === '/skill') {
+      if (!SKILLS[b.name]) return json(res, 400, { error: 'unknown skill' });
+      if (agent.busy) await agent.stop();
+      const ctl = new AbortController();
+      const r = await runSkill({ io, signal: ctl.signal, cfg: agent.cfg, emit() {} }, b.name, b.args || {});
+      const pose = io.pose();
+      if (r.data && r.data.objects) agent.remember(r.data.objects, pose);
+      if (r.data && r.data.object) agent.remember([r.data.object], pose);
+      return json(res, 200, r);
+    }
+    return json(res, 404, { error: 'unknown' });
+  } catch (e) {
+    json(res, 500, { error: e.message });
+  }
+});
+
+(async () => {
+  const ok = await io.connect();
+  console.log(`agent: odometry ${ok ? 'from simulator (100 Hz)' : 'not available, open-loop'}; LLM profile "${agent.profileName}"`);
+  server.listen(PORT, '127.0.0.1', () => console.log(`agent: http://127.0.0.1:${PORT}/`));
+})();
+process.on('SIGTERM', async () => { await io.stop().catch(() => {}); process.exit(0); });
+process.on('SIGINT', async () => { await io.stop().catch(() => {}); process.exit(0); });
