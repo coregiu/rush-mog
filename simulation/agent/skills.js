@@ -282,7 +282,7 @@ async function wait(ctx, a) {
 // ------------------------------------------------------------ perception
 // Everything below uses the onboard perception only (vision/perception.js: detector boxes ->
 // monocular range -> world-frame tracks).  Detections can be missing, late or wrong.
-function objLine(o) { return `${o.label} ${o.distance} m ${o.bearingDeg >= 0 ? 'left' : 'right'} ${Math.abs(o.bearingDeg)}°${o.confirmed === false ? ' (unconfirmed)' : ''}`; }
+function objLine(o) { return `${o.label} ${o.distance} m ${o.bearingDeg >= 0 ? 'left' : 'right'} ${Math.abs(o.bearingDeg)}°${o.confirmed === false ? ' (unconfirmed)' : ''}${o.fromTrack ? ' (out of view now: last tracked position)' : ''}`; }
 
 async function look(ctx, a = {}) {
   const P = ctx.io.perception;
@@ -322,11 +322,19 @@ async function find(ctx, a) {
       await io.spin(dir, level);
       try {
         const st = {};
+        // stall watchdog: on grass / gravel / sand the slowest spin level may not overcome rolling
+        // resistance; if the car turns at under a third of the model rate, step the level up
+        let wT = Date.now(), wTurned = 0;
         while (turned < 380) {
           await io.nextSample(); check(ctx);
           const p = io.pose();
           reflex(ctx, p, null, st);
           turned += sgn * wrapDeg(p.yaw - prev); prev = p.yaw;
+          if (Date.now() - wT > 800) {
+            const rate = (turned - wTurned) / ((Date.now() - wT) / 1000);
+            if (rate < io.model.spin[level] / 3 && level < 5) { level++; await io.spin(dir, level); ctx.emit && ctx.emit({ type: 'spin_stall', rate: Math.round(rate), level }); }
+            wT = Date.now(); wTurned = turned;
+          }
           if ((v = P.best(m, { maxAgeMs: 500 }))) break;
           // the camera can also die in the middle of the scan: turning on blind proves nothing
           if (performance.now() - P.last.t > 1500) throw new Reflex('camera: no frames for 1.5 s during the scan (stream frozen or disconnected): stopped');
@@ -352,6 +360,16 @@ async function find(ctx, a) {
 // drive up to an object and stop `gap` metres in front of it: aim at the tracked object, drive
 // while the detector keeps updating its position, re-aim when it drifts sideways; the last
 // centimetres use the front ToF (the camera loses the object's bottom edge below ~0.35 m)
+const camF = (P) => (P.cam && P.cam.forward) || 0.13;
+// an object that dropped out of the detector's view: distance / bearing from its last tracked
+// world position and the current pose (instead of the frozen values of its last sighting)
+function fromTrack(io, P, o) {
+  if (!o || o.x == null) return o;
+  const p = io.pose(), y = p.yaw * Math.PI / 180, cf = camF(P);
+  const dx = o.x - (p.x + cf * Math.cos(y)), dz = o.z - (p.z - cf * Math.sin(y));
+  const depth = Math.max(0, (o.centerDistance || 0) - (o.distance || 0));
+  return { ...o, distance: +Math.max(0.05, Math.hypot(dx, dz) - depth).toFixed(2), bearingDeg: +wrapDeg(Math.atan2(-dz, dx) * 180 / Math.PI - p.yaw).toFixed(1), fromTrack: true };
+}
 async function approach(ctx, a) {
   const io = ctx.io, P = io.perception;
   const label = a.label || a.object || a.target;
@@ -367,14 +385,15 @@ async function approach(ctx, a) {
     if (!v) { const f = await find(ctx, { label }); if (!f.ok) return f; v = f.data.object; }
     let why = '';
     for (let leg = 0; leg < 6 && !why; leg++) {
-      v = P.best(m, { maxAgeMs: 4000 }) || v;
+      v = P.best(m, { maxAgeMs: 4000 }) || fromTrack(io, P, v);
       if (Math.abs(v.bearingDeg) > tolFor(v.distance)) await turnToHeading(ctx, io.pose().yaw + v.bearingDeg, tolFor(v.distance));
-      v = P.best(m, { maxAgeMs: 4000 }) || v;
+      v = P.best(m, { maxAgeMs: 4000 }) || fromTrack(io, P, v);
       const p0 = io.pose();
       if (v.distance - gap < 0.04 || (p0.tof != null && p0.tof <= gap + 0.03)) { why = 'arrived'; break; }
       const level = Math.min(io.maxLevelForLink(), autoLevel(v.distance - gap));
       const st = {};
       let reaim = false;
+      const legD = v.distance, legP = { x: p0.x, z: p0.z };
       await io.drive('forward', level);
       try {
         for (;;) {
@@ -385,8 +404,12 @@ async function approach(ctx, a) {
           if (p.tof != null && p.tof <= gap + coast) { why = 'tof'; break; }
           if (p.blocked) { st.b = st.b || Date.now(); if (Date.now() - st.b > 300) { why = 'blocked'; break; } } else st.b = 0;
           const cur = P.best(m, { maxAgeMs: 4000 });
-          if (cur) v = cur;
+          // out of view: the remaining distance from the tracked position and odometry, so a stale
+          // sighting cannot let the car drive on past the object
+          v = cur || fromTrack(io, P, v);
           if (v.distance - gap <= coast) { why = 'arrived'; break; }
+          // a wrong range (occluded or cut-off box) must not send the car far past where it should be
+          if (Math.hypot(p.x - legP.x, p.z - legP.z) > legD * 1.3 + 0.5) { why = 'overshoot'; break; }
           if (cur && cur.distance > 0.5 && Math.abs(cur.bearingDeg) > Math.max(8, 2 * tolFor(cur.distance))) { reaim = true; break; }
           if (Date.now() - t0 > 20000) { why = 'timeout'; break; }
         }
@@ -395,13 +418,13 @@ async function approach(ctx, a) {
       if (!reaim && !why) why = 'arrived';
     }
     // end facing it (the last legs may stop a few degrees off-axis)
-    let last = P.best(m, { maxAgeMs: 4000 });
+    let last = P.best(m, { maxAgeMs: 4000 }) || fromTrack(io, P, v);
     if (last && why !== 'blocked' && Math.abs(last.bearingDeg) > 5) {
       await turnToHeading(ctx, io.pose().yaw + last.bearingDeg, 3);
-      await P.nextFrame(); last = P.best(m, { maxAgeMs: 4000 }) || last;
+      await P.nextFrame(); last = P.best(m, { maxAgeMs: 4000 }) || fromTrack(io, P, last);
     }
     const p = io.pose();
-    const ok = why !== 'timeout' && why !== 'blocked';
+    const ok = why !== 'timeout' && why !== 'blocked' && why !== 'overshoot';
     return { ok, text: `${ok ? 'at' : why.toUpperCase() + ' near'} ${label}: ${last ? objLine(last) : 'lost from view'}, front gap ${p.tof == null ? '?' : f2(p.tof) + ' m'} in ${((Date.now() - t0) / 1000).toFixed(2)} s. ${poseText(p)}`, data: last ? { object: last } : undefined };
   } finally { P.stop(); }
 }

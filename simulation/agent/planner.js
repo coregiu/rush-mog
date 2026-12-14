@@ -33,6 +33,7 @@ RULES
 - Mecanum: to shift sideways use move left/right, do not turn-move-turn.
 - If a step failed (REFLEX STOP / ERROR), the remaining steps were cancelled: plan around the cause (back off, sidestep, try another way) or report with "done".
 - Distances: "a bit" ~0.2 m, "a little further" ~0.5 m. Default turn for "turn left" is 90.
+- Report honestly: in "done", claim only what the step results show (distances, what the camera confirmed); say plainly which goals were not reached or not confirmed.
 - If the request is not about driving the car, answer with {"done":"<reply>"}.`;
 
 const f2 = (v) => (v == null ? '?' : (+v).toFixed(2));

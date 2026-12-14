@@ -114,7 +114,7 @@ const server = http.createServer(async (req, res) => {
       let job;
       if (p === '/run') {
         if (!b.instruction) return json(res, 400, { error: 'instruction required' });
-        job = agent.run(b.instruction, { profile: b.profile });
+        job = agent.run(b.instruction, { profile: b.profile, maxRounds: b.maxRounds });
       } else {
         if (!Array.isArray(b.steps) || !b.steps.length) return json(res, 400, { error: 'steps required' });
         job = agent.runPlan(b.steps, b.note);

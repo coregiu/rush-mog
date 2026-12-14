@@ -28,7 +28,7 @@ const PRIOR = {
   'potted plant': { h: 0.5, d: 0.3, floor: true }, 'teddy bear': { h: 0.35, d: 0.25, floor: true }, dog: { h: 0.5, d: 0.3, floor: true },
   cat: { h: 0.3, d: 0.3, floor: true }, person: { h: 1.65, d: 0.3, floor: true }, 'dining table': { h: 0.75, d: 0.8, floor: true },
   bed: { h: 0.5, d: 1.5, floor: true },
-  'fire hydrant': { h: 0.72, d: 0.3, floor: true }, 'stop sign': { h: 0.76, d: 0.05, floor: false }, bird: { h: 0.2, d: 0.3, floor: true }, suitcase: { h: 0.6, d: 0.25, floor: true }, backpack: { h: 0.45, d: 0.2, floor: true },
+  'fire hydrant': { h: 0.72, d: 0.3, floor: true }, 'stop sign': { h: 0.76, w: 0.76, d: 0.05, floor: false }, bird: { h: 0.2, d: 0.3, floor: true }, suitcase: { h: 0.6, d: 0.25, floor: true }, backpack: { h: 0.45, d: 0.2, floor: true },
   bench: { h: 0.8, d: 0.5, floor: true }, toilet: { h: 0.75, d: 0.6, floor: true }, refrigerator: { h: 1.7, d: 0.7, floor: true },
 };
 
@@ -139,6 +139,13 @@ function monoRange(label, box, w, h, cam = DEFAULT_CAMERA) {
     const fwd = Math.cos(pitch) - dy * Math.sin(pitch), down = Math.sin(pitch) + dy * Math.cos(pitch);
     if (down > 0.02 && cam.height / down * fwd < 8) { fwdH = cam.height / down * fwd; method = 'floor'; }
   }
+  // a box cut off at the top (a tall sign seen from close up) is too short for the height prior:
+  // use the width prior if the class has one (round signs), else flag it (no usable range)
+  let topClipped = false;
+  if (fwdH == null && box[1] <= 0.03 * h) {
+    if (prior.w && box[0] > 1 && box[2] < w - 1) { fwdH = prior.w * f / Math.max(1, box[2] - box[0]); method = 'width'; }
+    else topClipped = true;
+  }
   if (fwdH == null) {
     fwdH = prior.h * f / Math.max(1, box[3] - box[1]); // pinhole, along the optical axis
     if (clipped && prior.floor) { // bottom cut off: it is closer than the lowest visible floor point
@@ -151,7 +158,7 @@ function monoRange(label, box, w, h, cam = DEFAULT_CAMERA) {
   const bearingDeg = Math.atan2(-lateral, fwdH) * 180 / Math.PI; // + = left
   const atCentre = prior.round && method === 'floor';
   const near = atCentre ? dist - prior.d / 2 : dist, centre = atCentre ? dist : dist + prior.d / 2;
-  return { distance: +Math.max(0.05, near).toFixed(2), centerDistance: +centre.toFixed(2), bearingDeg: +bearingDeg.toFixed(1), method, clipped };
+  return { distance: +Math.max(0.05, near).toFixed(2), centerDistance: +centre.toFixed(2), bearingDeg: +bearingDeg.toFixed(1), method, clipped, topClipped };
 }
 
 function iou(a, b) {

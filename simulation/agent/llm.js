@@ -9,6 +9,8 @@
 //   openai     any OpenAI-compatible /chat/completions endpoint: local Ollama / vLLM / llama.cpp /
 //              LM Studio, or cloud DeepSeek / Qwen (DashScope) / Moonshot / OpenAI ...
 //   anthropic  Claude through the official @anthropic-ai/sdk (npm install in agent/)
+//   claude-cli Claude through the local Claude Code CLI (`claude -p`), for a subscription without an
+//              API key: one CLI process per planning call, tools off, streamed (~2 s per call)
 //   rules      no model: only the built-in fast-path parser (planner.js), works offline
 const fs = require('fs');
 const path = require('path');
@@ -21,6 +23,7 @@ const DEFAULT_PROFILES = {
   qwen: { provider: 'openai', title: '云 通义千问 (DashScope)', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-turbo', apiKeyEnv: 'DASHSCOPE_API_KEY' },
   openai: { provider: 'openai', title: '云 OpenAI 兼容', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKeyEnv: 'OPENAI_API_KEY' },
   claude: { provider: 'anthropic', title: '云 Claude', model: 'claude-opus-5-5', effort: 'low' },
+  'claude-cli': { provider: 'claude-cli', title: '本机 Claude Code CLI（订阅，无需 API key）', model: 'opus', effort: 'low' },
 };
 
 // agent/config.json (optional, not in git) can add/override profiles and pick the default:
@@ -129,7 +132,75 @@ class AnthropicLLM {
   }
 }
 
+// ------------------------------------------------------------------ Claude Code CLI
+// Runs `claude -p` with stream-json in and out: the whole conversation goes in as one user message
+// (the CLI has no way to pass an assistant turn), the system prompt replaces Claude Code's own, all
+// tools / MCP servers / settings are off, nothing is saved.  Text deltas are yielded as they arrive.
+const os = require('os');
+const { spawn } = require('child_process');
+class ClaudeCliLLM {
+  // bin / binArgs: another CLI path, or a stand-in (tests: node tests/fake_claude.js)
+  constructor(p) { this.p = p; this.bin = p.bin || process.env.CLAUDE_BIN || 'claude'; this.usage = null; }
+  flatten(messages) {
+    const blocks = [];
+    const text = (t) => blocks.push({ type: 'text', text: t });
+    if (messages.length > 1) text('Conversation so far (you are the assistant):');
+    messages.forEach((m, i) => {
+      const last = i === messages.length - 1;
+      const head = messages.length > 1 ? (m.role === 'assistant' ? '\n[assistant]\n' : last ? '\n[user, now]\n' : '\n[user]\n') : '';
+      if (typeof m.content === 'string') { text(head + m.content); return; }
+      m.content.forEach((c, k) => {
+        if (c.type === 'image') blocks.push({ type: 'image', source: { type: 'base64', media_type: c.mime || 'image/jpeg', data: c.data } });
+        else text((k === 0 ? head : '') + c.text);
+      });
+    });
+    return blocks;
+  }
+  async* stream({ system, messages, signal }) {
+    if (!this.sysFile || this.sysText !== system) {
+      this.sysFile = path.join(os.tmpdir(), `rushmog_agent_system_${process.pid}.txt`);
+      fs.writeFileSync(this.sysFile, system);
+      this.sysText = system;
+    }
+    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+      '--system-prompt-file', this.sysFile, '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence',
+      '--model', this.p.model || 'opus', '--effort', this.p.effort || 'low'];
+    const child = spawn(this.bin, [...(this.p.binArgs || []), ...args], { cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const kill = () => { try { child.kill(); } catch { /* gone */ } };
+    if (signal) { if (signal.aborted) kill(); else signal.addEventListener('abort', kill, { once: true }); }
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    const exited = new Promise((r) => child.on('close', r));
+    child.on('error', (e) => { err += e.message; });
+    child.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content: this.flatten(messages) } }) + '\n');
+    let buf = '', any = false, result = null;
+    try {
+      for await (const chunk of child.stdout) {
+        buf += chunk;
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+          if (!line) continue;
+          let e; try { e = JSON.parse(line); } catch { continue; }
+          if (e.type === 'stream_event' && e.event && e.event.type === 'content_block_delta' && e.event.delta.type === 'text_delta') { any = true; yield e.event.delta.text; }
+          else if (e.type === 'result') result = e;
+        }
+      }
+    } finally {
+      if (signal) signal.removeEventListener('abort', kill);
+      kill();
+    }
+    await exited;
+    if (result) {
+      const u = result.usage || {};
+      this.usage = { apiMs: result.duration_api_ms, totalMs: result.duration_ms, inTokens: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), outTokens: u.output_tokens, model: Object.keys(result.modelUsage || {})[0] };
+      if (result.is_error && !any) throw new Error('claude CLI: ' + String(result.result || result.subtype).slice(0, 200));
+    } else if (!any && !(signal && signal.aborted)) throw new Error('claude CLI produced no answer: ' + err.slice(0, 300));
+  }
+}
+
 function makeLLM(profile) {
+  if (profile && profile.provider === 'claude-cli') return new ClaudeCliLLM(profile);
   if (!profile || profile.provider === 'rules') return null;
   if (profile.provider === 'openai') return new OpenAICompat(profile);
   if (profile.provider === 'anthropic') return new AnthropicLLM(profile);

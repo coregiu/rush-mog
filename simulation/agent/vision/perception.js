@@ -126,6 +126,17 @@ class Perception {
     const now = performance.now();
     const used = new Set();
     for (const s of seen) {
+      if (s.topClipped) {
+        // no usable range: only confirms a track of that class in the same direction
+        let best = null, bd = 8;
+        for (const t of this.tracks) {
+          if (used.has(t) || t.label !== s.label) continue;
+          const e = Math.abs(wrapDeg(this.relative(t, pose).bearingDeg - s.bearingDeg));
+          if (e < bd) { bd = e; best = t; }
+        }
+        if (best) { best.hits++; best.misses = 0; best.lastSeen = now; used.add(best); }
+        continue;
+      }
       let best = null, bd = Infinity;
       for (const t of this.tracks) {
         if (used.has(t) || t.label !== s.label) continue;
@@ -149,7 +160,9 @@ class Perception {
     for (const t of this.tracks) {
       if (used.has(t)) continue;
       const rel = this.relative(t, pose);
-      if (Math.abs(rel.bearingDeg) < 24 && rel.distance > 0.4 && rel.distance < 5) t.misses++;
+      // (signs and other raised objects leave the top of the frame up close: not a miss)
+      const raised = PRIOR[t.label] && PRIOR[t.label].floor === false;
+      if (Math.abs(rel.bearingDeg) < 24 && rel.distance > (raised ? 6 : 0.4) && rel.distance < 5) t.misses++;
     }
     this.tracks = this.tracks.filter(t => (t.hits >= 2 ? t.misses < 6 : t.misses < 2) && now - t.lastSeen < (t.hits >= 2 ? 20000 : 1500));
   }

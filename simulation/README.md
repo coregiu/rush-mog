@@ -82,8 +82,8 @@ claude mcp add rushmog -- node C:/path/to/rush-mog/simulation/tools/mcp_server.j
 | `move` | 前后/左右平移/斜向，按距离闭环；直行用固件左右微调（方块/圆）保持航向 | 1 m ±1 cm 约 1.2 s；2 m 航向漂移 8°→1.5° |
 | `turn` / `turn_to` | 原地转相对/绝对角度，先快转后慢修，按转速预测惯性提前停 | 90° 约 0.5 s，180° 约 0.7 s，±3° |
 | `go_to` | 麦轮不转身直接斜着开到坐标点，可指定到点朝向 | 1.7 m + 转 90°：约 2.7 s，±5 cm |
-| `find` | 慢速原地转，检测器连续跑在视频流上，同一物体连续 2 帧确认后停、正对它 | 球约 0.3 s（已在视野内），椅子（YOLOX）约 2 s |
-| `approach` | 找到→对准→开过去，边开边更新目标位置，偏了重新瞄准；最后十几厘米交给前向 ToF，停在物体前 gap 米并正对 | 1.3 m 到球前 2–3 s，停距 ±2 cm |
+| `find` | 慢速原地转，检测器连续跑在视频流上，同一物体连续 2 帧确认后停、正对它；草地/碎石上转不动（滚阻）会自动升档 | 球约 0.3 s（已在视野内），椅子（YOLOX）约 2 s |
+| `approach` | 找到→对准→开过去，边开边更新目标位置，偏了重新瞄准；最后十几厘米交给前向 ToF，停在物体前 gap 米并正对；目标出画（高处的标志牌近处会出画）后按跟踪的世界坐标 + 里程计收尾，开过头（超过本段估计距离 1.3 倍）就停下报 OVERSHOOT | 1.3 m 到球前 2–3 s，停距 ±2 cm |
 | `look` / `state` / `snapshot` | 检测器当前认出的物体（估计距离、方位）、位姿、相机图片（给多模态模型） | look 约 15 ms（simcam）/ 80 ms（YOLOX） |
 | `stop` / `wait` | | |
 
@@ -103,6 +103,7 @@ claude mcp add rushmog -- node C:/path/to/rush-mog/simulation/tools/mcp_server.j
 |---|---|
 | 本地 | Ollama（`http://127.0.0.1:11434/v1`）、llama.cpp / vLLM / LM Studio：任何 OpenAI 兼容接口，不需要 key |
 | 云侧 | DeepSeek（`DEEPSEEK_API_KEY`）、通义千问 DashScope（`DASHSCOPE_API_KEY`）、OpenAI 兼容（`OPENAI_API_KEY`）、Claude（官方 SDK，`ant auth login` 或 `ANTHROPIC_API_KEY`；默认 `claude-opus-5-5` + effort low，开启了服务端拒答回退） |
+| 本机 Claude Code（订阅，无 API key） | 选“本机 Claude Code CLI”（profile `claude-cli`）：每次规划起一个 `claude -p` 进程，stream-json 进出，系统提示词换成 Agent 自己的、关掉所有工具 / MCP / 设置、不存会话；默认 `opus` + effort low，每次约 2 s（模型约 1 s + 进程启动约 1 s），首字约 1 s |
 | 临时 | `LLM_BASE_URL` + `LLM_MODEL` + `LLM_API_KEY` 环境变量；或 `POST /api/agent/profile {name, define:{provider:"openai", baseUrl, model}}` |
 
 **接口**（hub 代理在 `/api/agent/*`，Agent 进程本身在 :8002，由 hub 自动启动，`--no-agent` 可关）：
@@ -133,9 +134,9 @@ node tests/run_tests.js health --soak 30   # 30 分钟稳定性
 
 覆盖：所有按键/摇杆方向与引脚、速度档、加减速、微调、/stop、撞墙被挡、推轻箱/推不动重箱、延迟、
 视频流帧率与分辨率、摄像头卡死、物体识别、语音模块、丢字节故障复现、录制回放、网页点击端到端；
-Agent：转向/直行/go_to 精度、规则直达、找球并靠近、模型流式执行（`tests/mock_llm.js` 模拟模型，不需要 key）、反射停车后重新规划、停止打断。
+Agent：转向/直行/go_to 精度、规则直达、找球并靠近、模型流式执行（`tests/mock_llm.js` 模拟模型，不需要 key）、反射停车后重新规划、停止打断、本机 Claude Code CLI 后端（`tests/fake_claude.js` 代替 CLI，检查调用参数和 stream-json 协议）。
 户外公园：场景加载与物理步长预算、不同地面的附着与阻力、爬坡、陡坡爬不上、掉沟、坡上停车溜车、撞栅栏桩报物件名、
-Agent 闭环过桥、找停车标志。
+Agent 闭环过桥、找停车标志并停在它前面（标志牌近处出画、不开过头）。
 仿真到真车：域随机化可复现、6 辆随机车上的技能精度、弱网/断网/里程计中断/ToF 失效/电池掉压/相机延迟丢帧下的 Agent 行为、
 行驶日志回放与参数拟合、标定后的开环精度、微调检测器对比原版。
 结果写到 `tests/results.json`，详细数据见 [REPORT.md](REPORT.md)。
@@ -148,7 +149,7 @@ Agent 闭环过桥、找停车标志。
 | `esp32_sim/` | ESP32 的“硬件”：Arduino 核心、Wi‑Fi/WebServer（Winsock）、LittleFS/SD 映射到目录、esp_camera |
 | `hub/` | 物理世界（`lib/world.js`、`lib/car_model.js`、`lib/scenes.js`、户外公园 `lib/outdoor.js`）、进程管理、API、网页（`web/`，户外渲染 `web/outdoor3d.js`，Sculta 资产 `web/assets/`） |
 | `agent/` | 大模型 Agent：`vision/`（检测器、单目测距、跟踪）、`car_io.js`（执行/位姿/相机流）、`skills.js`（原子能力）、`planner.js`（提示词、流式解析、规则直达）、`llm.js`（本地/云模型）、`agent.js`（循环）、`server.js`（:8002） |
-| `tools/` | 1 kHz 时钟、MCP 服务器、`calibrate.js`（标定）、`drive_log.js`（行驶日志：录制/回放/拟合）、`dataset/`（自动标注 + YOLOX 微调）、`outdoor/`（用 Sculta 生成户外资产） |
+| `tools/` | 1 kHz 时钟、MCP 服务器、`calibrate.js`（标定）、`drive_log.js`（行驶日志：录制/回放/拟合）、`dataset/`（自动标注 + YOLOX 微调）、`outdoor/`（用 Sculta 生成户外资产）、`mission/`（任务录像：录制 + 渲染第一视角视频） |
 | `tests/` | 自动化测试 |
 | `build.js` | 编译脚本（输出 `dist/bin/stm32_sim.exe`、`esp32_sim.exe`、`simclock.exe`） |
 
@@ -161,7 +162,8 @@ Agent 只能通过车载感知知道物体在哪（`agent/vision/`），跟真�
                                        │
                                        ▼
             单目测距 monoRange()：框底边中点的射线与地面求交（相机高 16.5 cm、俯 6°、焦距由视场角算）；
-            框底被画面截断时改用类别尺寸先验（框高 ↔ 物体实际高度）；方位 = 框中心的水平角
+            框底被画面截断时改用类别尺寸先验（框高 ↔ 物体实际高度）；框顶被截断时（近处的高标志牌）改用宽度先验，
+            没有宽度先验就只用来确认已有跟踪、不更新距离；方位 = 框中心的水平角
                                        │
                                        ▼
             用“拍摄时刻”的位姿把检测转成世界坐标 ──▶ 跟踪器：同类、距离门限内关联，平滑，
@@ -194,6 +196,29 @@ YOLOX 会好得多。用仿真自动标注的图片微调 YOLOX 见下面“仿�
 
 模型文件不进仓库：`install.cmd` 会自动下载，或手动 `node agent/vision/get_model.js tiny`（校验 SHA-256，放到 `agent/models/`）。
 没有模型时仿真照常可用（simcam），相关 YOLOX 测试会跳过。
+
+## 任务录像：大模型完成复杂任务的第一视角视频
+
+录下一次完整的 Agent 任务，再渲染成带叠加层的第一视角视频（1280×720，25 fps，MP4）：
+
+```
+node tools/mission/record.js --task tools/mission/tasks/park_patrol.json      # 用本机 Claude 跑任务并录制 → recordings/mission_<时间>/
+node tools/mission/render.js recordings/mission_<时间>                        # 渲染 → 同目录 mission.mp4
+```
+
+- **录制**（`record.js`）只旁听，不打扰 1 kHz 仿真：hub 的 viewer WebSocket（车和物体位姿 30 Hz、HUD 状态 10 Hz）、Agent 的
+  SSE 事件（每次规划的提示词、流式输出、首字/总耗时、token 数；每个原子能力的开始/结束/结果）、ESP32 真实 MJPEG 流
+  （小车真正发出的 320×240 画面）、`/api/metrics`（2 Hz）。任务文件给出场景、起点、模型和一句话指令。
+- **渲染**（`render.js` + `hub/web/mission.html`）：无头 Edge 按录下的位姿逐帧重放车载相机（全分辨率渲染，逐帧驱动，
+  渲染快慢不影响视频时间轴），再用 OpenCV 编码（`encode.py`，本机已装的 `opencv-python`）。画面布局：
+  - 左：第一视角大画面，左上任务，右上任务计时 / 仿真时间，左下当前原子能力和参数，规划时中央显示“Claude 规划中…”，结束时显示结果；
+  - 下：速度、航向、俯仰/横滚、地面材质、四轮转速、物理步长、指令→GPIO 时延、里程；
+  - 右：大模型每一轮的输出（按真实首字/结束时刻逐字出现，标出首字、总耗时、token），原子能力调用列表（运行中 / ✔ / ✘ + 结果），
+    累计调用统计，ESP32 实拍流小窗，俯视轨迹图。
+
+示例任务 `park_patrol.json`（户外公园巡检）：找到消防栓停在 0.5 m 处 → 找停车标志靠近到约 1 m → 到桥头对正、过 1 m 宽的木桥到对岸 →
+原路返回 → 回广场找足球停在 0.3 m 处 → 汇报。本机 Claude（Opus，订阅）完成实录：129 s，10 次规划，29 次原子能力调用；
+途中两次被溪岸卡住、一次在桥上偏到桥栏，都由大模型看结果后自己换路线 / 后退横移纠正，最后如实汇报（停车标志出画后“相机未再确认”）。
 
 ## 户外公园：80×80 m 自然地形 + Sculta 资产
 

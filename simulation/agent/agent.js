@@ -83,6 +83,7 @@ class Agent extends EventEmitter {
   async run(instruction, opt = {}) {
     if (this.current) { this.current.ctl.abort(); await this.current.promise.catch(() => {}); }
     if (opt.profile) this.setProfile(opt.profile);
+    this.roundLimit = Math.max(1, Math.min(20, opt.maxRounds || this.cfg.maxRounds));
     const ctl = new AbortController();
     const promise = this._run(String(instruction || '').trim(), ctl, opt.plan).finally(() => { if (this.current && this.current.ctl === ctl) this.current = null; });
     this.current = { ctl, promise, instruction };
@@ -175,7 +176,8 @@ class Agent extends EventEmitter {
   async llmLoop(instruction, llm, ctx, exec, ev, stats, ctl) {
     const hist = this.history.length ? `Earlier tasks: ${this.history.map(h => `"${h.instruction}" -> ${h.result}`).join(' | ')}\n` : '';
     const messages = [{ role: 'user', content: `${hist}Task: ${instruction}\n${await this.observe()}` }];
-    for (let round = 1; round <= this.cfg.maxRounds; round++) {
+    const maxRounds = this.roundLimit || this.cfg.maxRounds;
+    for (let round = 1; round <= maxRounds; round++) {
       const streamCtl = new AbortController();
       const onAbort = () => streamCtl.abort();
       ctl.signal.addEventListener('abort', onAbort);
@@ -188,7 +190,7 @@ class Agent extends EventEmitter {
       // producer: stream the model output, parse lines, enqueue actions
       const tReq = performance.now();
       stats.llmCalls++;
-      ev('llm_request', { round });
+      ev('llm_request', { round, prompt: typeof messages[messages.length - 1].content === 'string' ? messages[messages.length - 1].content : messages[messages.length - 1].content.filter(c => c.type === 'text').map(c => c.text).join('\n') });
       const producer = (async () => {
         let first = true;
         try {
@@ -203,7 +205,7 @@ class Agent extends EventEmitter {
         } finally {
           stats.llmMs.push(Math.round(performance.now() - tReq));
           streamDone = true; notify();
-          ev('llm_end', { round, ms: Math.round(performance.now() - tReq), text: raw });
+          ev('llm_end', { round, ms: Math.round(performance.now() - tReq), text: raw, usage: llm.usage || undefined });
         }
       })();
 
@@ -246,7 +248,7 @@ class Agent extends EventEmitter {
       messages.push({ role: 'user', content: content.length === 1 ? content[0].text : content });
       ev('round', { round, failed: !!failed, end: end && end.kind });
     }
-    return { ok: false, summary: `超过 ${this.cfg.maxRounds} 轮仍未完成` };
+    return { ok: false, summary: `超过 ${maxRounds} 轮仍未完成` };
   }
 }
 

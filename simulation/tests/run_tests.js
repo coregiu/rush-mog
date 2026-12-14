@@ -509,6 +509,19 @@ test('agent: reflex stop cancels the plan and the LLM replans', async () => with
   return `${r.steps.map(x => `${x.name}:${x.ok ? 'ok' : 'stop'}`).join(' → ')}, ${r.stats.totalMs} ms: ${r.summary}`;
 }));
 
+test('agent: claude-cli provider (Claude Code CLI, subscription) speaks stream-json and its plan runs', async () => {
+  // a stand-in CLI checks the flags (own system prompt, no tools / settings / MCP) and streams a plan
+  await post('/api/agent/profile', { name: 'cli-test', define: { provider: 'claude-cli', title: 'fake claude (tests)', bin: process.execPath, binArgs: [path.join(__dirname, 'fake_claude.js')] } });
+  try {
+    await reset(0, 0, 0);
+    const r = await agentRun('前后各走一段，看看能不能回到原处');
+    assert(r.ok && r.stats.llmCalls === 2 && r.steps.length === 2 && r.steps.every(s => s.ok), JSON.stringify(r).slice(0, 500));
+    const p = await pose();
+    assert(Math.hypot(p.x, p.z) < 0.08, `ended ${p.x.toFixed(2)}, ${p.z.toFixed(2)}`);
+    return `2 CLI calls (TTFT ${r.stats.ttftMs.join(' / ')} ms, ${r.stats.llmMs.join(' / ')} ms incl. process start), ${r.steps.map(s => s.name).join(' → ')}: ${r.summary}`;
+  } finally { await post('/api/agent/profile', { name: 'rules' }); }
+});
+
 test('agent: stop aborts a running task within 100 ms and cuts the motors', async () => {
   await reset(0, 0, 0);
   const job = agentRun('前进3米', 'rules');
@@ -593,7 +606,7 @@ test('outdoor: terrain physics - grip by ground, hill climb, steep mound, ditch,
   return out.join('; ');
 });
 
-test('outdoor: agent holds its heading across the footbridge and finds the stop sign', async () => {
+test('outdoor: agent holds its heading across the footbridge, finds the stop sign and stops in front of it', async () => {
   try {
     await reset(8, 0, 0, 'outdoor_park');
     await post('/api/agent/profile', { name: 'rules' });
@@ -605,7 +618,18 @@ test('outdoor: agent holds its heading across the footbridge and finds the stop 
     await reset(0, 0, 180, 'outdoor_park');
     const f = await agentSkill('find', { label: 'stop sign' });
     assert(f.ok, 'find stop sign: ' + f.text);
-    return `bridge: ${r.text.slice(0, 70)}… ended x=${s.car.pos[0].toFixed(2)} z=${s.car.pos[2].toFixed(2)}; ${f.text.slice(0, 80)}`;
+    // the plate (1.85 m up) leaves the 16 cm camera's view ~5 m out: approach must finish on the
+    // tracked position and stop in front of the sign, not drive on past it (towards the ditch)
+    const sign = (await get('/api/scene')).scene.objects.find(o => o.label === 'stop sign');
+    const ends = [];
+    for (const [x, z, yaw] of [[0, 0, 0], [1, 3, -20]]) {
+      await reset(x, z, yaw, 'outdoor_park');
+      const a = await agentSkill('approach', { label: 'stop sign', gap: 1 });
+      const c = (await state()).car.pos, d = Math.hypot(c[0] - sign.pos[0], c[2] - sign.pos[2]);
+      assert(d > 0.3 && d < 2.6 && c[0] < sign.pos[0], `approach from (${x}, ${z}): ${a.text.slice(0, 120)}; car ${d.toFixed(2)} m from the sign at x=${c[0].toFixed(2)}`);
+      ends.push(d.toFixed(2));
+    }
+    return `bridge: ${r.text.slice(0, 70)}… ended x=${s.car.pos[0].toFixed(2)} z=${s.car.pos[2].toFixed(2)}; ${f.text.slice(0, 60)}…; approach (gap 1 m) stopped ${ends.join(' / ')} m from the sign`;
   } finally { await post('/api/scene', { name: 'test_track' }); }
 });
 
