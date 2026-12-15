@@ -59,13 +59,23 @@
   #ctx button:hover { background: #f0ede7; }
   #ctx button:disabled { color: #adb5bd; cursor: default; background: none; }
   @media (max-width: 760px) { #app { grid-template-columns: 1fr; grid-template-rows: 62vh auto; } aside { border-left: 0; border-top: 1px solid var(--line); } }
+  #liveBtn { white-space:nowrap }
+  #road { position:absolute; inset:0; width:100%; height:100%; touch-action:none; cursor:grab }
+  #hud { position:absolute; bottom:16px; left:16px; background:#142331e8; color:white; padding:9px 14px; border-radius:8px; font:13px monospace; pointer-events:none }
+  #mini { width:100%; border-radius:10px; background:#e6e9ec; margin-top:14px }
+  #driving p { line-height:1.9 }
+  body.driving :is(#tip,#ctx,#readout,#profile,#fit,#rulerBtn,.flat),
+  body:not(.driving) :is(#road,#hud,#driving) { display:none!important }
 </style>
 </head>
 <body>
 <div id="app">
   <div id="stage">
     <canvas id="map"></canvas>
+    <canvas id="road"></canvas>
+    <div id="hud"></div>
     <div id="top">
+      <div class="tabs" id="views"><button data-mode="driver">第一人称</button><button data-mode="follow">跟车</button><button data-mode="flat">平面</button></div>
       <div class="tabs" id="tabs"></div>
       <button class="tool" id="fit" title="适配窗口 (F)">适配</button>
       <button class="tool" id="rulerBtn" title="测距 (R)：点两点">测距</button>
@@ -81,6 +91,16 @@
     <h1>Rush-MOG 仿真地图</h1>
     <div class="sub" id="sceneTitle"></div>
 
+    <div id="driving">
+      <canvas id="mini" width="512" height="512"></canvas>
+      <h2>自由驾驶</h2>
+      <p><kbd>W</kbd> <kbd>S</kbd> 前进 / 后退　<kbd>A</kbd> <kbd>D</kbd> 左转 / 右转<br>
+      方向键也可驾驶 · 按住 Shift 加速<br>拖动环顾 · 双击回正 · V 切换视角</p>
+      <button class="tool" id="restart">返回起点 (R)</button>
+      <p class="hint">自由驾驶使用本地小车，不改变仿真。切换至平面可测距和查看图层。</p>
+      <button class="tool" id="watch" disabled>跟随仿真小车</button>
+    </div>
+    <div class="flat">
     <h2>图层</h2>
     <div id="layers"></div>
     <div class="row" style="margin-top:6px" id="shadeRow"><span class="sub">地面着色</span>
@@ -98,6 +118,7 @@
     <div id="detail"></div>
     <div class="sub" id="noDetail">点击地图上的物体查看详情</div>
 
+    </div>
     <h2>连接仿真</h2>
     <div id="live">
       <div class="row"><input type="text" id="hubUrl"><button class="tool" id="liveBtn" style="padding:5px 10px">连接</button></div>
@@ -105,8 +126,8 @@
       <div class="hint">连上 hub 后显示小车实时位置和轨迹、可动物体的位置。右键地图可把小车放到该点或切换仿真场景。</div>
     </div>
 
-    <h2>操作</h2>
-    <div class="hint" style="margin-top:0">拖动平移 · 滚轮缩放 · <kbd>F</kbd> 适配 · <kbd>R</kbd> 测距 · <kbd>Esc</kbd> 取消<br>坐标：x 向右（东），z 向下（南），单位米；与仿真一致。</div>
+    <h2 class="flat">操作</h2>
+    <div class="hint flat" style="margin-top:0">拖动平移 · 滚轮缩放 · <kbd>F</kbd> 适配 · <kbd>R</kbd> 测距 · <kbd>Esc</kbd> 取消<br>坐标：x 向右（东），z 向下（南），单位米；与仿真一致。</div>
     <div class="hint" id="built"></div>
   </aside>
 </div>
@@ -249,6 +270,7 @@ function loadScene(name, keepView) {
   $('shadeRow').style.display = sc.terrain ? '' : 'none';
   buildTerrain(); buildLegend(); search(); showDetail(null);
   if (!keepView) fit();
+  window.dispatchEvent(new Event('mapscene'));
   draw();
 }
 function fit() {
@@ -535,7 +557,7 @@ $('rulerBtn').onclick = () => setRuler(!S.rulerMode);
 $('fit').onclick = fit;
 $('q').oninput = search;
 addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'INPUT') return;
+  if (e.target.tagName === 'INPUT' || document.body.classList.contains('driving')) return;
   if (e.key === 'f' || e.key === 'F') fit();
   if (e.key === 'r' || e.key === 'R') setRuler(!S.rulerMode);
   if (e.key === 'Escape') { hideCtx(); if (S.rulerMode) setRuler(false); else { S.sel = null; showDetail(null); draw(); } }
@@ -586,5 +608,6 @@ document.getElementById('fail').remove();
 // served by the hub: connect right away
 if (location.protocol.startsWith('http') && location.port) $('liveBtn').click();
 </script>
+<script>/*__DRIVE__*/</script>
 </body>
 </html>

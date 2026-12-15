@@ -1,5 +1,5 @@
 'use strict';
-// Builds hub/web/map.html: an interactive top-down map of every scene (self-contained, the scene
+// Builds hub/web/map.html: an interactive 3D map of every scene (self-contained, the scene
 // data is embedded).  Open it as a file, or from the hub at http://127.0.0.1:8000/map.html; with a
 // hub reachable it also shows the car live and can place it.
 //
@@ -60,7 +60,16 @@ const m = src.match(/chassis:\s*\{\s*length:\s*([\d.]+),\s*width:\s*([\d.]+)/);
 const data = { built: new Date().toISOString().slice(0, 10), scenes, assets, car: { length: m ? +m[1] : 0.3, width: m ? +m[2] : 0.19 } };
 
 const tpl = fs.readFileSync(path.join(__dirname, 'map_template.html'), 'utf8');
-const html = tpl.replace('/*__DATA__*/null', JSON.stringify(data));
+// Bundle the shared renderer and GLB so file:// needs neither a server nor a CDN.
+const hub = require('module').createRequire(path.join(ROOT, 'hub', 'package.json'));
+const glb = fs.readFileSync(path.join(ROOT, 'hub/web/assets/outdoor.glb'), 'base64');
+const bundle = hub('esbuild').buildSync({
+  entryPoints: [path.join(__dirname, 'drive.js')],
+  bundle: true, write: false, minify: true, supported: { 'template-literal': false }, format: 'iife',
+  define: { OUTDOOR_URL: JSON.stringify('data:model/gltf-binary;base64,' + glb) },
+}).outputFiles[0].text;
+const html = tpl.replace('/*__DATA__*/null', () => JSON.stringify(data))
+  .replace('/*__DRIVE__*/', () => bundle);
 const out = path.join(ROOT, 'hub', 'web', 'map.html');
 fs.writeFileSync(out, html);
 console.log(`wrote ${path.relative(ROOT, out)}  ${(html.length / 1024).toFixed(0)} KB, scenes: ${scenes.map(s => `${s.name}(${s.objects.length})`).join(', ')}`);

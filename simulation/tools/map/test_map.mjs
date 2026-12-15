@@ -21,7 +21,7 @@ const url = hubUp ? HUB + '/map.html' : pathToFileURL(path.join(ROOT, 'hub', 'we
 
 const port = 9300 + Math.floor(Math.random() * 500);
 const prof = fs.mkdtempSync(path.join(os.tmpdir(), 'mapt-'));
-const edge = spawn(EDGE, ['--headless=new', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, '--window-size=1400,900', 'about:blank'], { stdio: 'ignore' });
+const edge = spawn(EDGE, ['--headless=new', '--enable-unsafe-swiftshader', `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, '--window-size=1400,900', 'about:blank'], { stdio: 'ignore' });
 let ws, seq = 0; const pending = new Map();
 const send = (method, params = {}) => new Promise((res, rej) => { const id = ++seq; pending.set(id, { res, rej }); ws.send(JSON.stringify({ id, method, params })); });
 const ev = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
@@ -46,6 +46,18 @@ try {
   await sleep(2500);
   const st = await ev(`({ scene: S.scene.name, polys: S.polys.length, terrain: !!S.terrainImg, W: S.W })`);
   check('outdoor park loads with terrain', st.scene === 'outdoor_park' && st.terrain && st.polys > 300, JSON.stringify(st));
+  const hud = () => ev("document.getElementById('hud').textContent");
+  const key = (code, down) => send('Input.dispatchKeyEvent', { type: down ? 'keyDown' : 'keyUp', code });
+  const start = await hud();
+  check('first person starts in park', start.includes('X -2.00'), start);
+  await shot('0_driver');
+  await key('KeyW', true); await sleep(950); await key('KeyW', false); await sleep(350);
+  check('W drives forward', parseFloat((await hud()).split('X ')[1]) > -2, await hud());
+  await key('KeyV', true); await key('KeyV', false); await sleep(350);
+  check('follow camera', await ev("document.querySelector('#views .on').dataset.mode === 'follow'"));
+  await shot('0_follow');
+  await ev("document.querySelector('[data-mode=flat]').click()");
+  await sleep(200);
   await shot('1_outdoor');
 
   // hover over the stop sign: the tooltip names it
@@ -93,6 +105,22 @@ try {
   }
   await shot('5_living');
 
+  const view = async mode => {
+    await ev(`document.querySelector('[data-mode=${mode}]').click()`);
+    await sleep(250);
+  };
+  await view('driver');
+  await key('ShiftLeft', true); await key('KeyW', true); await sleep(1400);
+  await key('KeyW', false); await key('ShiftLeft', false); await sleep(250);
+  const wallX = parseFloat((await hud()).split('X ')[1]);
+  check('test track wall stops car', wallX > 1.7 && wallX <= 1.8, await hud());
+  await key('KeyR', true); await key('KeyR', false); await sleep(250);
+  check('reset returns to spawn', (await hud()).includes('X 0.00'));
+  await key('KeyA', true); await sleep(450); await key('KeyA', false);
+  await key('KeyW', true); await sleep(600); await key('KeyW', false); await sleep(200);
+  check('left turn points toward negative Z', parseFloat((await hud()).split('Z ')[1]) < 0, await hud());
+  await view('flat');
+
   if (hubUp) {
     // the map shows the test track now, the hub runs the park: "load this scene" from the context menu
     await click(300, 300, 'right'); await sleep(100);
@@ -111,12 +139,20 @@ try {
     await sleep(1500);
     const car = await ev(`S.live.car.pos`);
     check('live: "place car here" moves the car', Math.hypot(car[0] - 4, car[2] - 6) < 0.3, JSON.stringify(car.map(v => +v.toFixed(2))));
+    await view('driver');
+    await ev("document.getElementById('watch').click()");
+    await sleep(500);
+    check('3D follows the hub pose', (await hud()).includes('实时跟随') &&
+      Math.abs(parseFloat((await hud()).split('X ')[1])-4) < .3, await hud());
+    await view('flat');
     // drive it a little and see the trail grow
-    await fetch(HUB + '/api/esp/cmd', { method: 'POST', body: JSON.stringify({ msg: 'stick:left-analog:up:5' }) });
-    await sleep(2000);
-    await fetch(HUB + '/api/esp/cmd', { method: 'POST', body: JSON.stringify({ msg: 'stick:left-analog:stop:0' }) });
-    const trail = await ev(`S.live.trail.length`);
-    check('live: trail records the motion', trail > 3, `trail points ${trail}`);
+    if (!process.argv.includes('--no-firmware')) {
+      await fetch(HUB + '/api/esp/cmd', { method: 'POST', body: JSON.stringify({ msg: 'stick:left-analog:up:5' }) });
+      await sleep(2000);
+      await fetch(HUB + '/api/esp/cmd', { method: 'POST', body: JSON.stringify({ msg: 'stick:left-analog:stop:0' }) });
+      const trail = await ev(`S.live.trail.length`);
+      check('live: trail records the motion', trail > 3, `trail points ${trail}`);
+    }
     await shot('6_live');
     await fetch(HUB + '/api/scene', { method: 'POST', body: JSON.stringify({ name: 'living_room' }) });
   } else console.log('(no hub at ' + HUB + ': live checks skipped)');
