@@ -74,6 +74,8 @@
     <canvas id="profile"></canvas>
     <div id="tip"></div>
     <div id="ctx"></div>
+    <div id="fail" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:40px;text-align:center;color:#6b7178;font-size:15px;line-height:1.8"><div>
+      正在加载地图……<br>如果一直停在这里：请用新版 Edge / Chrome 打开 <b>hub/web/map.html</b>（不要用 IE 模式）。</div></div>
   </div>
   <aside>
     <h1>Rush-MOG 仿真地图</h1>
@@ -110,6 +112,11 @@
 </div>
 <script>
 const DATA = /*__DATA__*/null;
+if (!DATA) {
+  document.getElementById('fail').innerHTML = '<div>这是生成地图用的<b>模板</b>，里面没有场景数据。<br>请打开 <b>hub/web/map.html</b>'
+    + '（仿真运行时也可以打开 <a href="http://127.0.0.1:8000/map.html">http://127.0.0.1:8000/map.html</a>）。<br>重新生成：<code>node tools/map/build_map.js</code></div>';
+  throw new Error('map template opened without data');
+}
 
 // ---------------------------------------------------------------- names
 const LABEL_ZH = { 'chair': '椅子', 'dining table': '餐桌', 'couch': '沙发', 'tv': '电视', 'cardboard box (light)': '纸箱（轻）',
@@ -575,6 +582,7 @@ buildLayers();
 resize();
 const want = new URLSearchParams(location.search).get('scene');
 loadScene(DATA.scenes.some(s => s.name === want) ? want : (DATA.scenes.find(s => s.name === 'outdoor_park') || DATA.scenes[0]).name);
+document.getElementById('fail').remove();
 // served by the hub: connect right away
 if (location.protocol.startsWith('http') && location.port) $('liveBtn').click();
 </script>
