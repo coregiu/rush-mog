@@ -72,9 +72,7 @@ class FakeRuntime:
             "error": "",
         }
         self.mic_file = ""
-        self.voice_commands = []
-        self.scenario_commands = []
-        self.voice_status_payload = {
+        self.scenario_status_payload = {
             "ok": True,
             "scenario_online": True,
             "last_text": "帮我找拖鞋",
@@ -119,7 +117,6 @@ class FakeRuntime:
             "free_heap": 1000,
             "free_psram": 0,
             "camera": True,
-            "sdcard": False,
             "motion_active": False,
             "serial_connected": True,
             "ros_status": "ok",
@@ -133,7 +130,7 @@ class FakeRuntime:
             "ip": self.ip_address,
             "status": "ok",
             "summary": "serial=on, ros=ok",
-            "params": dict(self.params, camera=True, sdcard=False),
+            "params": dict(self.params, camera=True),
             "body": self.body_payload,
         }
 
@@ -211,41 +208,8 @@ class FakeRuntime:
             return "0"
         return "1"
 
-    def handle_voice(self, text):
-        text = str(text or "").strip()
-        if not text:
-            raise ValueError("语音文本为空")
-        self.voice_commands.append(text)
-        return {
-            "ok": True,
-            "accepted": True,
-            "text": text,
-            "message": "语音指令已发送",
-            "scenario_online": True,
-            "scenario": self.voice_status_payload["scenario"],
-        }
-
-    def handle_scenario_command(self, text, source="text"):
-        text = str(text or "").strip()
-        if not text:
-            raise ValueError("场景指令为空")
-        self.scenario_commands.append((text, source))
-        return {
-            "ok": True,
-            "accepted": True,
-            "text": text,
-            "source": source,
-            "interface": "scenario",
-            "message": "场景指令已发送",
-            "scenario_online": True,
-            "scenario": self.voice_status_payload["scenario"],
-        }
-
     def scenario_status(self):
-        return dict(self.voice_status_payload, interface="scenario")
-
-    def voice_status(self):
-        return dict(self.voice_status_payload)
+        return dict(self.scenario_status_payload, interface="scenario")
 
     def speaker_status(self):
         return dict(self.speaker_payload)
@@ -480,9 +444,12 @@ def test_body_and_modules(web_server):
     assert payload["edge"]["id"] == "edge"
     assert [item["id"] for item in payload["modules"]] == ["ros"]
 
-    status, _, body = request(port, "/api/modules/edge")
+    status, _, body = request(port, "/api/modules/edge/health")
     assert status == 200
     assert json.loads(body)["status"] == "ok"
+
+    status, _, _ = request(port, "/api/modules/edge")
+    assert status == 404
 
     status, _, body = request(port, "/api/modules/edge/params")
     assert status == 200
@@ -537,47 +504,22 @@ def test_commands_and_stop(web_server):
 
     status, _, _ = request(
         port,
-        "/cmd-button",
+        "/cmd",
         method="POST",
-        data="key=up&type=up",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
-    assert status == 200
-    assert runtime.commands[-1] == "button:up:up"
-
-    status, _, _ = request(
-        port,
-        "/cmd-stick",
-        method="POST",
-        data="stickId=left-analog&direct=up&stepValue=5",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        data="stick:left-analog:up:5",
+        headers={"Content-Type": "text/plain"},
     )
     assert status == 200
     assert runtime.commands[-1] == "stick:left-analog:up:5"
 
-    status, _, body = request(port, "/stop", method="POST")
-    assert status == 200
-    assert body == b"stopped"
-    assert runtime.commands[-1] == "button:stop:down"
-
-
-def test_legacy_get_controls(web_server):
-    port, runtime = web_server
-    status, _, _ = request(port, "/cmd-button?key=up&type=down")
-    assert status == 200
-    assert runtime.commands[-1] == "button:up:down"
-
-    status, _, _ = request(port, "/cmd-stick?stickId=left-analog&direct=left&stepValue=4")
-    assert status == 200
-    assert runtime.commands[-1] == "stick:left-analog:left:4"
-
-    status, _, body = request(port, "/stop")
-    assert status == 200
-    assert body == b"stopped"
-    assert runtime.commands[-1] == "button:stop:down"
-
-    status, _, _ = request(port, "/cmd-button?key=up")
-    assert status == 400
+    # 旧重复控制接口已删除：/cmd-button、/cmd-stick、/stop
+    for path in ("/cmd-button", "/cmd-stick", "/stop"):
+        status, _, _ = request(
+            port, path, method="POST", data="key=up&type=up"
+        )
+        assert status == 405
+        status, _, _ = request(port, path)
+        assert status == 404
 
 
 def test_edge_params_update(web_server):
@@ -686,112 +628,29 @@ def test_power_api(web_server):
     assert payload["warning"] is True
 
 
-def test_voice_api(web_server):
-    port, runtime = web_server
-
-    status, _, body = request(
-        port,
-        "/api/voice",
-        method="POST",
-        data="帮我找一下拖鞋",
-        headers={"Content-Type": "text/plain; charset=utf-8"},
-    )
-    assert status == 200
-    payload = json.loads(body)
-    assert payload["accepted"] is True
-    assert payload["text"] == "帮我找一下拖鞋"
-    assert runtime.voice_commands[-1] == "帮我找一下拖鞋"
-
-    status, _, body = request(
-        port,
-        "/api/voice",
-        method="POST",
-        data=json.dumps({"text": "别找了"}),
-        headers={"Content-Type": "application/json"},
-    )
-    assert status == 200
-    assert runtime.voice_commands[-1] == "别找了"
-
-    status, _, _ = request(
-        port,
-        "/api/voice",
-        method="POST",
-        data="text=找拖鞋",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
-    assert status == 200
-    assert runtime.voice_commands[-1] == "找拖鞋"
-
-    status, _, body = request(port, "/api/voice")
-    assert status == 200
-    payload = json.loads(body)
-    assert payload["scenario"]["state"] == "searching"
-    assert payload["scenario"]["display_name"] == "拖鞋"
-
-    status, _, body = request(port, "/api/voice", method="POST", data="")
-    assert status == 400
-    assert json.loads(body)["error"]["code"] == "empty_voice_command"
-
-    status, _, body = request(
-        port,
-        "/api/voice",
-        method="POST",
-        data="找" * 201,
-        headers={"Content-Type": "text/plain"},
-    )
-    assert status == 400
-    assert json.loads(body)["error"]["code"] == "voice_command_too_long"
-
-
-def test_scenario_api(web_server):
-    port, runtime = web_server
-
-    status, _, body = request(
-        port,
-        "/api/scenario/execute",
-        method="POST",
-        data="找拖鞋",
-        headers={"Content-Type": "text/plain; charset=utf-8"},
-    )
-    assert status == 200
-    payload = json.loads(body)
-    assert payload["accepted"] is True
-    assert payload["text"] == "找拖鞋"
-    assert runtime.scenario_commands[-1] == ("找拖鞋", "text")
-
-    status, _, body = request(
-        port,
-        "/api/scenario/execute",
-        method="POST",
-        data=json.dumps({"text": "去厨房", "source": "text"}),
-        headers={"Content-Type": "application/json"},
-    )
-    assert status == 200
-    assert runtime.scenario_commands[-1] == ("去厨房", "text")
+def test_scenario_status_api(web_server):
+    port, _ = web_server
 
     status, _, body = request(port, "/api/scenario")
     assert status == 200
-    assert json.loads(body)["interface"] == "scenario"
+    payload = json.loads(body)
+    assert payload["interface"] == "scenario"
+    assert payload["scenario"]["display_name"] == "拖鞋"
 
-    status, _, body = request(
-        port,
-        "/api/scenario/execute",
-        method="POST",
-        data="",
-        headers={"Content-Type": "text/plain"},
-    )
-    assert status == 400
-    assert json.loads(body)["error"]["code"] == "empty_scenario_command"
-
-    status, _, body = request(
-        port,
-        "/api/scenario/execute",
-        method="POST",
-        data="找" * 201,
-        headers={"Content-Type": "text/plain"},
-    )
-    assert status == 400
-    assert json.loads(body)["error"]["code"] == "scenario_command_too_long"
+    # 场景命令统一走 /api/command；旧 /api/voice 与 /api/scenario/execute 已删除
+    status, _, _ = request(port, "/api/voice")
+    assert status == 404
+    status, _, _ = request(port, "/api/scenario/execute")
+    assert status == 404
+    for path in ("/api/voice", "/api/scenario/execute", "/api/scenario"):
+        status, _, _ = request(
+            port,
+            path,
+            method="POST",
+            data=json.dumps({"text": "找拖鞋"}),
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 405
 
 
 def test_microphone_api(web_server, tmp_path):

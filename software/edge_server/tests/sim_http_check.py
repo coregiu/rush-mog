@@ -130,13 +130,13 @@ def main(argv=None) -> int:
     except Exception as exc:  # noqa: BLE001
         check("camera stream", False, str(exc))
 
-    # 5) 找物
-    post_json(f"{base}/api/scenario/execute", {"text": "帮我找一下杯子", "source": "text"})
+    # 5) 找物（统一走 /api/command）
+    post_json(f"{base}/api/command", {"text": "帮我找一下杯子", "source": "text"})
     found = wait_state(base, {"succeeded"}, options.timeout)
     check("find cup", found.get("state") == "succeeded", str(found.get("detail")))
 
     # 6) 取物：机械臂未接入应诚实失败（先做，避免跟随后贴障碍触发安全停车）
-    post_json(f"{base}/api/scenario/execute", {"text": "给我拿一下杯子", "source": "text"})
+    post_json(f"{base}/api/command", {"text": "给我拿一下杯子", "source": "text"})
     fetched = wait_state(base, {"failed"}, options.timeout)
     check(
         "fetch degraded",
@@ -146,10 +146,10 @@ def main(argv=None) -> int:
     )
 
     # 7) 跟随 -> 取消
-    post_json(f"{base}/api/scenario/execute", {"text": "跟着我", "source": "text"})
+    post_json(f"{base}/api/command", {"text": "跟着我", "source": "text"})
     following = wait_state(base, {"following"}, options.timeout)
     check("follow", following.get("state") == "following", str(following.get("detail")))
-    post_json(f"{base}/api/scenario/execute", {"text": "别跟了", "source": "text"})
+    post_json(f"{base}/api/command", {"text": "别跟了", "source": "text"})
     canceled = wait_state(base, {"canceled"}, 8.0)
     check("cancel follow", canceled.get("state") == "canceled")
 

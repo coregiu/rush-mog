@@ -314,23 +314,23 @@ ros2 topic pub --once /cmd_vel geometry_msgs/msg/Twist \
 ### 7.3 场景
 
 ```bash
-# 找物
+# 找物（统一走 /api/command）
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"text":"帮我找一下杯子","source":"text"}' \
-  http://127.0.0.1:8081/api/scenario/execute
+  http://127.0.0.1:8081/api/command
 
 # 跟随 / 取消
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"text":"跟着我","source":"text"}' \
-  http://127.0.0.1:8081/api/scenario/execute
+  http://127.0.0.1:8081/api/command
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"text":"别跟了","source":"text"}' \
-  http://127.0.0.1:8081/api/scenario/execute
+  http://127.0.0.1:8081/api/command
 
 # 取物（机械臂未接入，应 failed + arm.pick unavailable）
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"text":"给我拿一下杯子","source":"text"}' \
-  http://127.0.0.1:8081/api/scenario/execute
+  http://127.0.0.1:8081/api/command
 
 curl -s http://127.0.0.1:8081/api/scenario | python3 -m json.tool
 ```

@@ -3,7 +3,7 @@
 //   POST /api/command  {"text": "<指令>", "source": "text"}
 // 由 Edge Server 的 CommandParser/CommandRouter 统一解析成 atomic/scenario
 // 两层命令（前进/停止/按键/找物/跟随/导航等），页面不再维护本地指令表，
-// 也不再分别直连 /cmd 或 /api/voice。
+// 也不再分别直连 /cmd 或旧的场景/语音适配接口。
 
 const commandForm = document.getElementById('command-form');
 const commandInput = document.getElementById('command-input');
