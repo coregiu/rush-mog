@@ -319,7 +319,7 @@ endpoint 解析优先级：`scenario.*` 显式配置 > `skills.<id>.endpoint` > 
 
 | 能力 | 纯逻辑 | ROS/进程适配 | 对外契约 |
 |---|---|---|---|
-| 文字/语音输入 | 浏览器文字指令输入框（原 Web Speech 已移除）/ 外部 ASR | `command.js` → `POST /api/voice`；或外部节点发布 | `/edge/voice_command`、`/edge/scenario_command` |
+| 文字/语音输入 | 浏览器文字指令输入框（原 Web Speech 已移除）/ 外部 ASR | `command.js` → `POST /api/command`（与 dashboard 统一）；或外部节点发布 | `/edge/voice_command`、`/edge/scenario_command` |
 | 意图解析 | `instruction_parser.py`、`scenarios/framework.py` | `scenario_node` 内调用 | `Intent` / `MissionSpec` |
 | 语音播报/音箱 | `speaker.py` | `edge_server_node` | `/body/say`、`/api/speaker/*`、`/body/audio_status` |
 | 麦克风录音 | `microphone.py` | `edge_server_node` | `/api/microphone/*`、`/edge/audio`、`/body/mic_status` |
@@ -1756,7 +1756,7 @@ scenario_node（兼容名 voice_scenario_node）
 | `web/index.html` | 手柄页；按钮/摇杆事件、`/cmd` 发送、stop beacon、文字指令输入框 |
 | `web/ps2.js` / `ps2.css` | 手柄视觉与交互 |
 | `web/dashboard.html` / `dashboard.js` | 数字孪生：EDGE + ROS 2 合并节点、BOM 硬件矩阵、蓝牙音箱/语音播报/麦克风录音面板 |
-| `web/command.js` | 文字指令输入（`/cmd` 动作 + `/api/voice` 场景） |
+| `web/command.js` | 文字指令输入（与 dashboard 统一走 `/api/command`，状态轮询 `/api/scenario`） |
 | `web/yolo.html` / `yolo-page.js` / `yolo.css` | `/yolo` 识别页：图传 + 叠框 + 阈值/帧率/模型信息 |
 | `web/yolo-common.js` | 页面共用的 `/api/yolo` 客户端与画框（手柄页 🦞 也复用） |
 | `web/yolo.js` | 手柄页 🦞 快捷开关：调用服务端 ONNX 推理并叠框（不再依赖 tfjs/COCO-SSD） |
