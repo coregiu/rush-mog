@@ -1748,7 +1748,6 @@ scenario_node（兼容名 voice_scenario_node）
 | `web/ps2.js` / `ps2.css` | 手柄视觉与交互 |
 | `web/dashboard.html` / `dashboard.js` | 数字孪生：EDGE + ROS 2 合并节点、BOM 硬件矩阵、蓝牙音箱/语音播报/麦克风录音面板 |
 | `web/command.js` | 文字指令输入（与 dashboard 统一走 `/api/command`，状态轮询 `/api/scenario`） |
-| `web/command-feed.js` | dashboard 命令输入框下的执行过程与语音播报信息栏（仅任务执行期间轮询 `/api/events`；index 仅在 `command-status` 展示最新结果） |
 | `web/yolo.html` / `yolo-page.js` / `yolo.css` | `/yolo` 识别页：图传 + 叠框 + 阈值/帧率/模型信息 |
 | `web/yolo-common.js` | 页面共用的 `/api/yolo` 客户端与画框（手柄页 🦞 也复用） |
 | `web/yolo.js` | 手柄页 🦞 快捷开关：调用服务端 ONNX 推理并叠框（不再依赖 tfjs/COCO-SSD） |
