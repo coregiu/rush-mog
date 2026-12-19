@@ -214,6 +214,10 @@ function formatLatestEvent(event) {
         return `🔊 ${cleaned || raw}`;
     }
     if (kind === 'command') {
+        const source = String((event && event.source) || '').toLowerCase();
+        // ROS /cmd_vel 速度指令是导航内部遥测，不作为命令执行结果展示；
+        // 否则场景结束后残留的速度/停车指令会覆盖“找到人 + 距离”的播报。
+        if (source === 'ros') return '';
         return `▶ ${raw.replace(/^命令[:：]\s*/, '') || raw}`;
     }
     if (kind === 'voice' || kind === 'scenario') {
@@ -244,10 +248,15 @@ async function fetchLatestEventResult() {
             (b.ts - a.ts) || (a.index - b.index)
         ));
         const newest = candidates[0];
-        // 场景结束状态事件（如 succeeded/failed）可能比最后一句播报晚几百毫秒到达；
+        const newestKind = String((newest.event && newest.event.kind) || '').toLowerCase();
+        // 场景状态事件（如 succeeded/failed）可能比最后一句播报晚几百毫秒到达；
         // 此时优先展示紧邻的语音播报，保留“找到人 + 距离”的完整结果。
         const speech = candidates.find((item) => isSpeechEvent(item.event));
-        if (speech && Math.abs(newest.ts - speech.ts) <= 3000) {
+        if (
+            speech
+            && (newestKind === 'voice' || newestKind === 'scenario')
+            && Math.abs(newest.ts - speech.ts) <= 3000
+        ) {
             return speech.text;
         }
         return newest.text;
