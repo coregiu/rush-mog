@@ -80,12 +80,28 @@ install -m 0755 "$SRC_DIR/power_monitor.py" "$TOOLS_DIR/power_monitor.py"
 # 仓库在 Windows 上 checkout，单元/脚本可能是 CRLF；Linux 下必须转 LF
 sed -i 's/\r$//' "$TOOLS_DIR/edge_server_watchdog.sh" "$TOOLS_DIR/power_monitor.py"
 
+RUN_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
 # 关掉 WirePlumber 的 v4l2 监控：相机只给 ROS 用，音频栈 probe /dev/video*
 # 会挤掉 Astra 的帧（"音箱连上后图传变卡"）。
-AUDIO_CFG_DIR="$(getent passwd "$RUN_USER" | cut -d: -f6)/.config/wireplumber/main.lua.d"
+AUDIO_CFG_DIR="$RUN_HOME/.config/wireplumber/main.lua.d"
 install -d -o "$RUN_USER" -g "$RUN_USER" -m 755 "$AUDIO_CFG_DIR"
 install -m 0644 "$SRC_DIR/../audio/85-rush-mog-no-v4l2.lua" \
     "$AUDIO_CFG_DIR/85-rush-mog-no-v4l2.lua"
+# 无头机器禁用 WirePlumber BlueZ monitor 的 logind 门控：
+# 否则没有 SSH 会话时 A2DP MediaEndpoint 不注册，音箱连不上；SSH 一退出就断。
+AUDIO_BT_CFG_DIR="$RUN_HOME/.config/wireplumber/bluetooth.lua.d"
+install -d -o "$RUN_USER" -g "$RUN_USER" -m 755 "$AUDIO_BT_CFG_DIR"
+install -m 0644 "$SRC_DIR/../audio/30-bluez-monitor.lua" \
+    "$AUDIO_BT_CFG_DIR/30-bluez-monitor.lua"
+install -m 0644 "$SRC_DIR/../audio/51-rush-mog.lua" \
+    "$AUDIO_BT_CFG_DIR/51-rush-mog.lua"
+RUN_UID="$(id -u "$RUN_USER")"
+if [ -S "/run/user/$RUN_UID/bus" ]; then
+    runuser -u "$RUN_USER" -- env \
+        XDG_RUNTIME_DIR="/run/user/$RUN_UID" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$RUN_UID/bus" \
+        systemctl --user try-restart wireplumber >/dev/null 2>&1 || true
+fi
 
 echo "== 3/4 systemd 单元 → $UNIT_DIR =="
 for unit in edge_server.service power_monitor.service \

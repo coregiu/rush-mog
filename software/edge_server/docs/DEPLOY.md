@@ -969,6 +969,25 @@ curl -X POST http://$EDGE_SERVER_IP/api/speaker/connect
 - 现在：启动先暖机、冷启动只重启一次（`_audio_stack_warmup_done` 一次性标志）、重试 5 s、
   恢复冷却 120 s。实测音箱已开机时 **3~20 s** 内连上且 `audio_ready=true`。
 
+**为什么 dashboard 连不上，SSH 登录才连上、退出就断（2026-12-19 修复）**
+
+- Ubuntu 22.04 的 WirePlumber 0.4.8 的 `bluez_monitor.enable()` 会加载 `logind`
+  插件，`scripts/monitors/bluez.lua` 只在 logind seat 状态为 `active` 时才创建
+  蓝牙 monitor、向 BlueZ 注册 A2DP `MediaEndpoint`；
+- 树莓派无显示器/无登录会话时 seat 不是 active，endpoint 一直未注册：
+  `bluetoothctl connect` 报 `br-connection-profile-unavailable`，dashboard 连不上；
+  一旦 SSH 登录 seat 变为 active、endpoint 注册、音箱立刻连上；退出 SSH 后
+  endpoint 又被注销，音箱随之断开（日志还会看到 BlueZ `double free` 崩溃）；
+- 修复：在 `~/.config/wireplumber/bluetooth.lua.d/30-bluez-monitor.lua` 覆盖系统文件，
+  保留 monitor 但不再加载 `logind` 插件，无 SSH 会话也常驻注册 A2DP endpoint。
+  模板在 `software/tools/audio/30-bluez-monitor.lua`，`install-hardening.sh` 会自动安装；
+  同时安装 `51-rush-mog.lua`（A2DP sink 常驻）。安装后重启用户级 `wireplumber`：
+  ```bash
+  runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 \
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    systemctl --user restart wireplumber
+  ```
+
 **蓝牙与图传共存（"音箱连上后视频变卡"）**
 
 `WirePlumber` 自带 v4l2 监控，音频栈每次启动/重启都会去 probe Astra 的 `/dev/video*`
@@ -1026,7 +1045,7 @@ curl -X POST http://$EDGE_SERVER_IP/api/speaker/play \
 
 **常见问题**：
 - **`br-connection-page-timeout`**：音箱未响应经典蓝牙寻呼。多为被手机连着、休眠/关机、超出距离，或需按音箱配对键；手机端断开后，节点会在下一个 20s 周期自动连上。
-- **`br-connection-profile-unavailable`**：BlueZ 已连上但 A2DP endpoint 未注册。`speaker.py` 会带 180s 冷却重启用户级 WirePlumber 后重试，dashboard 事件显示“检测到 A2DP profile 不可用...”。若同时出现 `page-timeout`/设备不广播，优先检查音箱电源。
+- **`br-connection-profile-unavailable`**：BlueZ 已连上但 A2DP endpoint 未注册。先确认已安装 `~/.config/wireplumber/bluetooth.lua.d/30-bluez-monitor.lua`（无 SSH 会话时常驻注册 endpoint，见 §6.1）；`speaker.py` 也会带冷却重启用户级 WirePlumber 后重试。若同时出现 `page-timeout`/设备不广播，优先检查音箱电源。
 - **已连接但 `audio_ready=false`**：PipeWire/WirePlumber 没起来：
 ```bash
 systemctl --user is-active pipewire pipewire-pulse wireplumber
