@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import threading
 import time
 
@@ -24,7 +25,12 @@ from rclpy.node import Node
 
 from edge_server.core.object_search import SearchConfig, SearchCoordinator, SearchState
 from edge_server.core.occupancy_map import Frontier
-from edge_server.core.pose_utils import Pose2D, make_pose_stamped, pose_from_msg
+from edge_server.core.pose_utils import (
+    Pose2D,
+    make_pose_stamped,
+    pose_from_msg,
+    transform_point,
+)
 from edge_server.core.target_tracker import Track
 from edge_server.utils.clock import create_steady_clock
 from edge_server.utils.config import load_config
@@ -169,6 +175,13 @@ class ObjectSearchNode(Node):
 
     def on_targets(self, msg: TargetList):
         now = time.monotonic()
+        pose = (
+            self._pose
+            if self._pose is not None
+            and (now - self._pose_time) <= 1.0
+            and self._pose.frame_id in ("map", "odom")
+            else None
+        )
         for det in msg.detections:
             if det.confidence < self.cfg_search.min_confidence:
                 continue
@@ -177,6 +190,20 @@ class ObjectSearchNode(Node):
             if det.position_frame in ("map", "odom"):
                 position = (float(det.position.x), float(det.position.y))
                 frame = det.position_frame
+            elif det.position_frame == "base_link" and pose is not None:
+                # 目标检测节点若暂时没拿到位姿，会先给 base_link 坐标；
+                # 搜索节点用最新机器人位姿补算到 map/odom，避免直接丢弃目标。
+                x, y = transform_point(
+                    pose, float(det.position.x), float(det.position.y)
+                )
+                position = (x, y)
+                frame = pose.frame_id
+            if position is None and det.distance_m > 0.0 and pose is not None:
+                # 兼容只带 bearing + distance 的旧消息。
+                x = float(det.distance_m) * math.cos(float(det.bearing_rad))
+                y = float(det.distance_m) * math.sin(float(det.bearing_rad))
+                position = transform_point(pose, x, y)
+                frame = pose.frame_id
             prev = self._tracks.get(det.track_id)
             if prev is None:
                 track = Track(

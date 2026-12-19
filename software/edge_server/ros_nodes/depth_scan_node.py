@@ -136,13 +136,17 @@ class DepthScanNode(Node):
 
         valid = np.isfinite(band) & (band >= self.range_min) & (band <= self.range_max)
         band = np.where(valid, band, np.nan)
-        with np.errstate(all="ignore"):
-            import warnings
-
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)
-                ranges = np.nanpercentile(band, 20.0, axis=0)
-        ranges = np.where(np.isfinite(ranges), ranges, np.inf)
+        # 逐列取 20% 分位（偏近障碍物）。ARM 上 np.nanpercentile 单帧约 500ms，
+        # 会把 5Hz 伪激光拖到 <1Hz 并拖垮导航；24 行直接 sort 后取下标 <1ms，
+        # NaN 会排在末尾，不影响有效值下标。
+        counts = np.sum(np.isfinite(band), axis=0)
+        order = np.argsort(band, axis=0)
+        sorted_band = np.take_along_axis(band, order, axis=0)
+        idx = np.floor(np.maximum(counts - 1, 0) * 0.2).astype(np.int32)
+        cols = np.arange(band.shape[1], dtype=np.int32)
+        has_values = counts > 0
+        ranges = np.full(band.shape[1], np.inf, dtype=np.float32)
+        ranges[has_values] = sorted_band[idx[has_values], cols[has_values]]
 
         # 像素 u 的方位角：atan2(cx-u, fx)；u 增大 -> 角度变小（右负左正）
         angles = np.arctan2(self._cx - np.arange(self._width, dtype=np.float32), self._fx)

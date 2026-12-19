@@ -1,5 +1,6 @@
 // 手柄页的 YOLO 快捷开关：推理在树莓派 Edge Server 上（/api/yolo），
 // 页面只负责轮询检测框 + 在预览画面上叠框。详细参数/大画面见 /yolo。
+// 执行找东西指令时，command.js 会通过 window.RushYolo.enable() 自动打开识别。
 //
 // 相机画面左下角的 YOLO 状态文本（command.js 的文字指令状态显示在输入框下方，
 // 不再复用这个元素）。
@@ -16,6 +17,12 @@ const yoloStatusText = document.getElementById('yolo-status-text');
     const badge = document.getElementById('yolo-status');
 
     if (!Yolo || !btn || !canvas || !dot || !yoloStatusText) {
+        window.RushYolo = {
+            enable: () => Promise.resolve(false),
+            disable: () => Promise.resolve(false),
+            toggle: () => Promise.resolve(false),
+            isEnabled: () => false,
+        };
         return;
     }
 
@@ -110,18 +117,19 @@ const yoloStatusText = document.getElementById('yolo-status-text');
         }
     }
 
-    async function toggle() {
-        if (busy) {
-            return;
+    async function setEnabled(next) {
+        const target = Boolean(next);
+        if (busy || target === enabled) {
+            return enabled;
         }
         busy = true;
         try {
-            if (!enabled && typeof startCameraStream === 'function') {
+            if (target && typeof startCameraStream === 'function') {
                 if (typeof isStreaming === 'undefined' || !isStreaming) {
                     startCameraStream();
                 }
             }
-            const payload = await Yolo.api.update({ enabled: !enabled });
+            const payload = await Yolo.api.update({ enabled: target });
             apply(payload);
             if (typeof updateStatus === 'function') {
                 updateStatus(enabled ? '🦞 YOLO ON' : '🦞 YOLO OFF');
@@ -133,7 +141,20 @@ const yoloStatusText = document.getElementById('yolo-status-text');
         } finally {
             busy = false;
         }
+        return enabled;
     }
+
+    function toggle() {
+        return setEnabled(!enabled);
+    }
+
+    // 供 command.js 自动开启识别；与 🦞 按钮共用同一套状态/轮询/图传逻辑。
+    window.RushYolo = {
+        enable: () => setEnabled(true),
+        disable: () => setEnabled(false),
+        toggle,
+        isEnabled: () => enabled,
+    };
 
     btn.addEventListener('click', toggle);
     btn.addEventListener('touchstart', (event) => {

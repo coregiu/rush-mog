@@ -65,6 +65,8 @@ class NavigationNode(Node):
         self.default_tol_yaw = float(nav_cfg.get("tolerance_yaw", 0.30))
         self.min_quality = float(nav_cfg.get("min_localization_quality", 0.35))
         self.require_scan = bool(nav_cfg.get("require_scan", True))
+        # 深度伪激光在 Pi 负载高时帧间隔可能 >1s，给避障扫描留更宽的超时。
+        self.scan_timeout = max(0.5, float(nav_cfg.get("scan_timeout_sec", 3.0)))
         self.stuck_timeout = float(nav_cfg.get("stuck_timeout_sec", 6.0))
         self.progress_min = float(nav_cfg.get("progress_min_m", 0.05))
         self.pose_timeout = float(nav_cfg.get("pose_timeout_sec", 1.0))
@@ -347,7 +349,7 @@ class NavigationNode(Node):
                 self._publish_feedback(goal_handle, "succeeded", 0.0, pose, "goal reached")
                 return True, f"goal reached ({distance:.2f} m)", pose
 
-            if self.require_scan and self._scan_age() > 1.0:
+            if self.require_scan and self._scan_age() > self.scan_timeout:
                 self._publish_zero()
                 return False, "no laser data for obstacle avoidance", pose
 

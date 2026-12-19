@@ -33,6 +33,7 @@ function stopTimedMotion() {
 // ==================== 场景编排（找物 / 导航 / 探索） ====================
 const FIND_UTTERANCE_RE = /(找|寻找|搜索|look\s*for|find|where\s+is|在哪)/i;
 const SCENARIO_CANCEL_RE = /(别找|不要找|不用找|不找|停止寻找|停止搜索|取消寻找|取消搜索|stop\s+looking|cancel\s+search)/i;
+const FOLLOW_UTTERANCE_RE = /(跟着我|跟紧我|跟随我|跟住我|跟我走|follow\s*me)/i;
 // 非找物场景：建图/探索/导航/回家等，交给通用场景执行接口。
 const MISSION_UTTERANCE_RE = /(建图|建立地图|探索|巡检|去|前往|导航|回家|返回|厨房|客厅|充电桩|kitchen|living\s*room|charging)/i;
 
@@ -42,6 +43,35 @@ function isFindUtterance(text) {
 
 function isScenarioCancel(text) {
     return SCENARIO_CANCEL_RE.test(String(text || ''));
+}
+
+// 执行“找东西”命令时自动打开页面视频监控和 YOLO 识别；
+// 找人/跟随走机器人自身检测链路，不在这里抢 Edge 的 YOLO 算力。
+const PERSON_OR_FOLLOW_RE = /(人|person|follow|跟)/i;
+
+function shouldAutoEnableYolo(text) {
+    return isFindUtterance(text) && !PERSON_OR_FOLLOW_RE.test(String(text || ''));
+}
+
+function ensureYoloEnabled() {
+    const controller = window.RushYolo;
+    if (controller && typeof controller.enable === 'function') {
+        try {
+            const result = controller.enable();
+            if (result && typeof result.catch === 'function') {
+                result.catch(() => {});
+            }
+        } catch (error) {
+            console.warn('自动开启 YOLO 失败:', error);
+        }
+        return;
+    }
+    fetch('/api/yolo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+        cache: 'no-store'
+    }).catch(() => {});
 }
 
 // ==================== 文本 -> 动作/场景 ====================
@@ -58,6 +88,15 @@ function handleCommandText(plainText) {
         return true;
     }
     if (isFindUtterance(text)) {
+        stopTimedMotion();
+        sendButtonCommand('stop', 'down');
+        if (shouldAutoEnableYolo(text)) {
+            ensureYoloEnabled();
+        }
+        sendScenarioCommand(text);
+        return true;
+    }
+    if (FOLLOW_UTTERANCE_RE.test(text)) {
         stopTimedMotion();
         sendButtonCommand('stop', 'down');
         sendScenarioCommand(text);
