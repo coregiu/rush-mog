@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#050914">
   <title>RUSH-MOG · 数字孪生</title>
   <link rel="icon" type="image/x-icon" href="favicon.ico">
-  <link rel="stylesheet" href="dashboard.css?v=20261129a">
+  <link rel="stylesheet" href="dashboard.css?v=202612200005">
 </head>
 <body>
   <div class="ambient ambient-a"></div>
@@ -47,7 +47,7 @@
       <div class="panel-head">
         <div>
           <span class="eyebrow">LIVE DIGITAL TWIN</span>
-          <h2>RUSH-MOG 数字孪生</h2>
+          <h2>数字孪生</h2>
         </div>
         <div class="panel-meta">
           <span class="led" id="twin-led"></span>
@@ -495,7 +495,7 @@
       <div class="panel-head">
         <div>
           <span class="eyebrow">LIVE MONITOR · COMMAND / VIDEO / LIDAR</span>
-          <h2>实时监控信息</h2>
+          <h2>运行状态</h2>
         </div>
         <div class="panel-meta">
           <span class="led status-unknown" id="ops-led"></span>
@@ -589,6 +589,15 @@
                 <button type="button" class="scenario-chip" data-text="建图">建图</button>
               </div>
             </form>
+            <div class="command-feed" data-command-feed>
+              <div class="command-feed-head">
+                <span>命令执行过程 / 语音播报</span>
+                <span data-command-feed-count>0 条</span>
+              </div>
+              <ol class="command-feed-list" data-command-feed-list>
+                <li class="command-feed-empty">暂无命令过程或语音播报</li>
+              </ol>
+            </div>
           </div>
       </div>
     </section>
@@ -826,6 +835,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="dashboard.js?v=20261204a"></script>
+  <script src="command-feed.js?v=202612200030"></script>
+  <script src="dashboard.js?v=202612200030"></script>
 </body>
 </html>

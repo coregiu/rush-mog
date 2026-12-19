@@ -1952,6 +1952,23 @@ function renderScenarioStatus() {
   }
 }
 
+function scenarioTaskIsActive(payload) {
+  const scenario = payload && payload.scenario;
+  if (!scenario) return false;
+  if (scenario.active === true) return true;
+  return [
+    'waiting_map', 'exploring', 'confirming', 'approaching',
+    'searching', 'following', 'lost', 'at_object',
+    'picking', 'returning', 'placing',
+  ].includes(String(scenario.state || ''));
+}
+
+function setCommandFeedActive(active) {
+  if (window.CommandFeed && typeof window.CommandFeed.setActive === 'function') {
+    window.CommandFeed.setActive(Boolean(active));
+  }
+}
+
 async function pollScenarioStatus() {
   if (state.scenarioPolling) return;
   state.scenarioPolling = true;
@@ -1964,7 +1981,20 @@ async function pollScenarioStatus() {
   } finally {
     state.scenarioPolling = false;
     renderScenarioStatus();
+    setCommandFeedActive(scenarioTaskIsActive(state.scenario));
   }
+}
+
+function pushCommandFeed(type, text, status = 'info') {
+  if (window.CommandFeed && typeof window.CommandFeed.push === 'function') {
+    window.CommandFeed.push({ type, text, status });
+  }
+}
+
+function scenarioResultMessage(payload) {
+  const results = Array.isArray(payload && payload.results) ? payload.results : [];
+  const ok = results.find((item) => item && item.ok);
+  return (ok && ok.message) || (payload && payload.message) || '';
 }
 
 async function executeScenario(text) {
@@ -1974,21 +2004,40 @@ async function executeScenario(text) {
   if (input) input.value = command;
   state.scenarioSending = true;
   setScenarioResult('执行中…', 'warn');
+  pushCommandFeed('command', `发送指令：${command}`, 'info');
+  setCommandFeedActive(true);
   try {
     const payload = await fetchJson(API.scenario, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: command, source: 'text' }),
     }, 6000);
-    if (payload && payload.scenario_online === false) {
+    const parsed = String((payload && payload.parsed) || '');
+    const detail = scenarioResultMessage(payload);
+    const commands = Array.isArray(payload && payload.commands) ? payload.commands : [];
+    const hasScenario = parsed.startsWith('scenario.')
+      || commands.some((item) => item && String(item.command || '').startsWith('scenario.'));
+    if (payload && (payload.scenario_online === false || payload.accepted === false)) {
       setScenarioResult('节点未在线', 'warn');
+      pushCommandFeed('process', detail || '场景节点未在线', 'warn');
+      setCommandFeedActive(false);
     } else {
       setScenarioResult('已发送', 'ok');
       toast(`场景指令已发送：${command}`, 'ok');
+      pushCommandFeed(
+        'process',
+        `解析：${parsed || 'scenario'}${detail ? ` · ${detail}` : ''}`,
+        'ok',
+      );
+      if (!hasScenario) {
+        setCommandFeedActive(false);
+      }
     }
     window.setTimeout(() => { pollScenarioStatus(); }, 700);
   } catch (error) {
     setScenarioResult('执行失败', 'error');
+    pushCommandFeed('process', `执行失败：${(error && error.message) || '场景指令失败'}`, 'error');
+    setCommandFeedActive(false);
     toast(error.message || '场景指令失败', 'error');
   } finally {
     state.scenarioSending = false;

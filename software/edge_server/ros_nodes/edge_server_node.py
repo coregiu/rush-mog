@@ -865,7 +865,7 @@ class EdgeServerNode(Node):
             return
         self._record_event(
             "speaker",
-            f"ROS 语音播报: {text[:60]}",
+            f"ROS 语音播报: {text[:140]}",
             source="ros",
             status="ok",
         )
@@ -1270,6 +1270,12 @@ class EdgeServerNode(Node):
             raise CommandError("unavailable", str(exc)) from exc
         except ValueError as exc:
             raise CommandError("invalid_args", str(exc)) from exc
+        self._record_event(
+            "speaker",
+            f"语音播报: {text[:140]}",
+            source="api",
+            status="ok",
+        )
         return {"message": "已加入播报队列", "data": payload}
 
     def _command_system(self, request: CommandRequest) -> Mapping[str, Any]:
@@ -1391,9 +1397,13 @@ class EdgeServerNode(Node):
             with self._voice_lock:
                 self._voice_last_text = batch.text
         primary = batch.parsed or (batch.requests[0].command if batch.requests else "")
+        if batch.text:
+            command_text = f"命令: {batch.text[:60]} → {primary}"
+        else:
+            command_text = f"命令: {primary}"
         self._record_event(
             "command",
-            f"命令: {primary}",
+            command_text,
             source="api",
             status="ok" if result.get("accepted") else "warn",
         )
@@ -1556,7 +1566,7 @@ class EdgeServerNode(Node):
                 raise ValueError(str(exc))
             self._record_event(
                 "speaker",
-                f"语音播报已排队: {str(text)[:60]}",
+                f"语音播报: {str(text)[:140]}",
                 source="api",
                 status="ok",
             )
