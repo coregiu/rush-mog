@@ -1196,6 +1196,65 @@ body {
   font-size: 10px;
 }
 
+/* 命令执行过程 / 语音播报信息栏（index / dashboard 共用 command-feed.js） */
+.command-feed {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(5, 12, 22, 0.66);
+  overflow: hidden;
+}
+.command-feed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.05em;
+}
+.command-feed-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.command-feed-item { display: flex; align-items: flex-start; gap: 6px; }
+.command-feed-time {
+  flex: none;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+.command-feed-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(125, 211, 252, 0.12);
+  color: #a9c9df;
+  font-size: 10px;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+.command-feed-command .command-feed-badge { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+.command-feed-process .command-feed-badge { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
+.command-feed-speech .command-feed-badge { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+.command-feed-text { min-width: 0; word-break: break-word; color: #cfe0f2; }
+.command-feed-item[data-status="ok"] .command-feed-text { color: #bbf7d0; }
+.command-feed-item[data-status="warn"] .command-feed-text { color: #fde68a; }
+.command-feed-item[data-status="error"] .command-feed-text { color: #fca5a5; }
+.command-feed-empty { padding: 8px; color: var(--muted); text-align: center; font-size: 10px; }
+
 @media (max-width: 760px) {
   .monitor-current { padding: 8px 10px; }
   .monitor-scenario { padding: 8px 10px; }
