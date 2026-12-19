@@ -3,7 +3,7 @@
 设计要点
 --------
 - **所有控制入口都是 command**：网页手柄 ``/cmd``、``/api/command``、
-  ``/api/voice``、dashboard 文本、ROS ``/edge/command`` 都先归一化成
+  dashboard/index 文本 ``/api/command``、ROS ``/edge/command`` 都先归一化成
   :class:`CommandRequest`，再交给 :class:`CommandRouter`。
 - **两层命令**：
   - ``atomic``：单个能力（底盘移动、机械臂、物体识别、导航、图像监控、播报）；

@@ -197,7 +197,7 @@ emergency_stop / updated_ms`。
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │ L4 接入/交互层：统一命令层（Command）                                 │
-│  /cmd、/api/command、/api/voice、dashboard 文本、ROS /edge/command    │
+│  /cmd、/api/command、index/dashboard 文本、ROS /edge/command         │
 │  语音/自然语言先解析成 command，再路由；本地原子命令 or 转 L3          │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │ CommandRequest / 文本 / JSON / 状态
@@ -355,7 +355,7 @@ endpoint 解析优先级：`scenario.*` 显式配置 > `skills.<id>.endpoint` > 
 用户说“跟着我”
   │
   ▼
-POST /api/scenario/execute（L4，edge_server_node）
+POST /api/command（L4，edge_server_node）
   │  publish /edge/scenario_command JSON
   ▼
 scenario_node.on_scenario_command
@@ -513,7 +513,7 @@ IDLE ──“找拖鞋”──► SEARCHING ──found──► SUCCEEDED
 explore_if_not_found / save_map / announce_*`。
 
 **保持兼容：** 状态值仍为 `idle/searching/succeeded/failed/canceled`；
-`/body/say` 文案不变；`/api/voice`、`/api/scenario` 不变。
+`/body/say` 文案不变；`/api/command`、`/api/scenario` 不变。
 
 **SLAM 的关系：** 找物前如果地图未就绪，`search.object` 的
 `explore_if_not_found=true` 会先通过 map 能力启动建图/探索；建图本身仍由
@@ -653,7 +653,7 @@ pick/place Action 后，场景编排无需改动。
 ### 2.8 场景状态契约
 
 `/center/scenario_status` 是 `std_msgs/String`（JSON），1 Hz + 变化即发，
-TRANSIENT_LOCAL。`GET /api/voice` / `GET /api/scenario` 返回最近一帧。
+TRANSIENT_LOCAL。`GET /api/scenario` 返回最近一帧。
 
 ```json
 {
@@ -768,15 +768,14 @@ Pi 可用 hostapd/dnsmasq 提供 `RUSH-MOG` AP（`${EDGE_SERVER_IP}`），也可
 
 #### 2.11.1 一条原则：所有控制入口都是 command
 
-改造前有三条并行入口（手柄 `/cmd`、语音 `/api/voice`、场景
-`/api/scenario/execute`），各自解析、各自发布 topic，参数校验和错误码不统一。
-现在统一为一条链路：
+改造前有多条并行入口（手柄 `/cmd`、`/api/voice`、`/api/scenario/execute`），
+各自解析、各自发布 topic，参数校验和错误码不统一。现已收敛为 `/cmd` +
+`/api/command` 一条链路（旧 `/api/voice`、`/api/scenario/execute` 已删除）：
 
 ```text
 网页手柄 /cmd ─────┐
-POST /api/command ─┤
-POST /api/voice ───┼─> CommandRequest(command, args, source, request_id)
-dashboard 文本 ────┤            │
+POST /api/command ─┼─> CommandRequest(command, args, source, request_id)
+index/dashboard 文本 ┤            │
 ROS /edge/command ─┘            ▼
                         CommandRouter（本地 atomic / 转发 scenario）
                                 │
@@ -877,14 +876,12 @@ task_manager 发取消请求）。`/cmd` 的 `button:select:down` / `button:sele
 |---|---|
 | `POST /cmd`（button/stick/raw） | `legacy_request()` → `move.button/stick/raw`，仍走同一 router |
 | `POST /api/command` | 新规范入口（JSON/表单/纯文本均可） |
-| `POST /api/voice` | 文本 → command；响应保留 `accepted/text/source/scenario_online/scenario`，新增 `parsed/commands/results` |
-| `POST /api/scenario/execute` | 同上（source=text） |
-| dashboard 文本输入 | 改调 `/api/command`，body `{text,source}` |
+| index/dashboard 文本输入 | 统一走 `/api/command`，body `{text,source}` |
 | ROS `/edge/voice_command`、`/edge/scenario_command` | scenario_node 继续订阅（外部 ASR/旧脚本兼容） |
 | ROS `/edge/command` | 新规范入口（JSON 批量命令） |
 
 > 手柄页已改为常驻“文字指令”输入框（不再依赖 Web Speech / HTTPS）；
-> 需要语音时用手机键盘自带听写或外部 ASR 把文本发到 `/api/voice`，最终都归一化成 command（见 README §5.10）。
+> 需要语音时用手机键盘自带听写或外部 ASR 把文本发到 `/api/command`，最终都归一化成 command（见 README §5.10）。
 
 #### 2.11.5 为什么这样分层
 
@@ -1014,7 +1011,7 @@ software/
 | 11 | `target_detector_node` | 颜色/YOLO 检测、测距、map 投影、跟踪 | → `/center/target_detections` |
 | 12 | `object_search_node` | 前沿探索、目标确认、接近 | → `/center/search_status` |
 | 12a | `scenario_node` | 场景编排（L3）：意图路由 + 运行时，组合找物/跟随/取物；`voice_scenario_node` 为兼容别名 | ↔ `/edge/scenario_command`、`/center/scenario_status`、`/body/say`、`/center/{search_object,navigate_to,explore}` |
-| 13 | `edge_server_node` | Pi Edge Server：80 网页/API、8080 MJPEG、STM32 ASCII 串口、运动仲裁、悬崖遥测 | ↔ `/cmd_vel`、`/odom`、`/joint_states`、`/base/status`、`/body/cliff_status`、`/center/safety_state`、`/api/voice` |
+| 13 | `edge_server_node` | Pi Edge Server：80 网页/API、8080 MJPEG、STM32 ASCII 串口、运动仲裁、悬崖遥测 | ↔ `/cmd_vel`、`/odom`、`/joint_states`、`/base/status`、`/body/cliff_status`、`/center/safety_state`、`/api/command` |
 | 13a | `lidar_node` | LD19/D6 UART 驱动，47 字节帧解析/分箱 | → `/scan`、`/lidar/status`、`base_link→laser_link` TF |
 | 13b | `base_bridge_node` | 旧版二进制串口桥（legacy） | ↔ `/odom`、`/imu/data`、`/battery_state` |
 | 14 | `imu_node` | Pi I2C 直连 ICM-45686 | → `/imu/data` |
@@ -1441,8 +1438,8 @@ health_monitor_node
 
 **HTTP 与网页：**
 
-- `POST /api/voice` / `POST /api/scenario/execute` 行为不变；
-- `GET /api/voice` / `GET /api/scenario` 返回 `/center/scenario_status` 最近一帧；
+- `POST /api/command` 为统一命令入口（`/api/voice`、`/api/scenario/execute` 已删除）；
+- `GET /api/scenario` 返回 `/center/scenario_status` 最近一帧；
 - `web/command.js`、`web/dashboard.js` 已识别 `following/lost/at_object/picking/
   returning/placing` 等新状态；只改显示，不改接口。
 
@@ -1559,7 +1556,7 @@ safety_manager_node → /safety/cmd_vel_override → velocity_mux_node → /cmd_
 
 ```text
 手柄页文字输入（手机键盘 🎤 听写可选）
-  │ POST /api/voice  "帮我找一下拖鞋"
+  │ POST /api/command  "帮我找一下拖鞋"
   ▼
 edge_server_node ──publish──► /edge/voice_command
   │
@@ -1582,7 +1579,7 @@ object_search_node
         ▼
 scenario_node（兼容名 voice_scenario_node）
   ├─ publish /body/say "找到拖鞋了，就在前面大约0.6米"
-  └─ publish /center/scenario_status → Edge /api/voice → 网页状态
+  └─ publish /center/scenario_status → Edge /api/scenario → 网页状态
 ```
 
 ### 6.8 跟随端到端
@@ -1679,7 +1676,7 @@ scenario_node（兼容名 voice_scenario_node）
 | `/body/say` | `std_msgs/String` | 订阅 | 文本 → TTS → 蓝牙音箱 |
 | `/edge/scenario_command` | `std_msgs/String` | 订阅 | 通用场景指令 JSON `{text, source, request_id}`；文本/语音统一入口 |
 | `/edge/voice_command` | `std_msgs/String` | 订阅 | 兼容：语音文本 → 场景编排层；外部 ASR/旧接口 |
-| `/center/scenario_status` | `std_msgs/String` | 发布 | 场景状态 JSON（1 Hz，TRANSIENT_LOCAL）；`GET /api/voice` 数据源 |
+| `/center/scenario_status` | `std_msgs/String` | 发布 | 场景状态 JSON（1 Hz，TRANSIENT_LOCAL）；`GET /api/scenario` 数据源 |
 | `/body/audio_status` | `std_msgs/String` | 发布 | 音箱状态 JSON（1 Hz） |
 | `/body/mic_status` | `std_msgs/String` | 发布 | HFP 麦克风状态 JSON（1 Hz） |
 | `/body/power_status` | `std_msgs/String` | 发布 | 树莓派电源状态 JSON（1 Hz） |
@@ -1722,9 +1719,6 @@ scenario_node（兼容名 voice_scenario_node）
 | 方法 | 路径 | 作用 |
 |---|---|---|
 | POST | `/cmd` | 纯文本 `button:...` / `stick:...` / `raw:...` |
-| POST | `/cmd-button` | 表单 `key`/`type`（兼容旧页面） |
-| POST | `/cmd-stick` | 表单 `stickId`/`direct`/`stepValue` |
-| GET/POST | `/stop` | 无条件停车 |
 | GET | `/status` | 运行状态（含 `motion` 当前指令） |
 | GET | `/api/body` | 遥测详情 + `motion` 当前指令/来源/持续时长 |
 | GET | `/api/radar` | 雷达地图快照：降采样 `/map` + `/scan` + `/center/pose`（dashboard 实时监控） |
@@ -1735,12 +1729,9 @@ scenario_node（兼容名 voice_scenario_node）
 | POST | `/api/microphone/{start,stop,play,volume,list}` | 录音/回放/音量/列表 |
 | GET | `/api/microphone/recordings[/{name}]` | 录音列表/WAV 下载 |
 | GET | `/api/power` | 树莓派欠压/降频/温度/核心电压状态 |
-| POST | `/api/voice` | 语音输入适配器 → 通用场景接口（raw/form/JSON） |
-| GET | `/api/scenario` | 通用场景执行状态（含 `last_source`/`last_dispatch`） |
-| POST | `/api/scenario/execute` | 文本输入适配器 → `/edge/scenario_command`（JSON/form/raw） |
-| GET | `/api/voice` | 语音场景状态 + `/center/scenario_status` |
+| POST | `/api/command` | 统一命令入口（文本/结构化命令，含场景命令） |
+| GET | `/api/scenario` | 场景状态（只读）+ `/center/scenario_status` 最近一帧 |
 | GET | `/api/modules` | 模块注册表 |
-| GET | `/api/modules/edge` | Edge 模块详情 |
 | GET | `/api/modules/edge/params` | 可调参数（含 `speaker_volume`） |
 | POST | `/api/modules/edge/params` | 改参数（keepalive/fps/speaker_volume） |
 | GET | `/api/modules/ros/health` | 代理 8090 健康接口 |
@@ -1787,9 +1778,8 @@ scenario_node（兼容名 voice_scenario_node）
 | `/edge/scenario_command` | `std_msgs/String` | 通用场景文本；JSON `{text, source, request_id}` 或纯文本 |
 | `/edge/voice_command` | `std_msgs/String` | 兼容语音入口 |
 | `/center/scenario_status` | `std_msgs/String` | 场景状态 JSON，1 Hz + 变化即发，TRANSIENT_LOCAL |
-| `POST /api/voice` | HTTP | 语音文本适配器 |
-| `POST /api/scenario/execute` | HTTP | 文本场景适配器 |
-| `GET /api/voice` / `GET /api/scenario` | HTTP | 返回最近一帧场景状态 + `scenario_online` |
+| `POST /api/command` | HTTP | 统一命令入口（文本/结构化命令） |
+| `GET /api/scenario` | HTTP | 返回最近一帧场景状态 + `scenario_online` |
 
 状态值按场景区分：
 
@@ -2019,7 +2009,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | 场景节点未启动 | `GET /api/scenario` 返回 `scenario_online=false`，指令只入队不执行 |
 | TTS/音箱不可用 | 仍发布状态；网页显示结果，日志记录失败 |
 | 急停（任意场景） | 立即取消当前场景并播报该场景的 `emergency_speech`（找物为“已急停，停止寻找”） |
-| 需要语音输入 | 手柄页文字框 + 手机键盘听写，或外部 ASR 把文本 POST 到 `/api/voice` |
+| 需要语音输入 | 手柄页文字框 + 手机键盘听写，或外部 ASR 把文本 POST 到 `/api/command` |
 | 浏览器语音需要联网 | 可改用外部离线 ASR（Vosk/Whisper）发布 `/edge/voice_command`，场景层无需改动 |
 | 找不到 label | 使用支持该 label 的检测器（YOLO 自定义模型/YOLO-World），并保持 `instruction.object_labels` 的 canonical label 与检测输出一致 |
 
@@ -2123,7 +2113,7 @@ PYTHONPATH=.:$PYTHONPATH python3 -m pytest \
 - 状态机、安全校验、动作规划、预处理、VLA、反向操作（v1）；
 - 指令解析、栅格/前沿/存图、相机/激光定位、跟踪、搜索协调器、导航校验/直航、IMU 监控/航向、速度仲裁、麦轮里程计、串口协议 CRC/分帧、ICM-45686 驱动（v2）；
 - 远程 VLA 地址发现/握手、请求构造、`auto` 回退、`remote` 失败停车、degraded 窗口（v3）；
-- 语音场景解析/状态机/播报、`/api/voice` 请求体、音箱/麦克风/电源监控、雷达解析、底盘映射（v3）；
+- 语音场景解析/状态机/播报、`/api/command` 请求体、音箱/麦克风/电源监控、雷达解析、底盘映射（v3）；
 - v4 场景框架：能力目录、意图路由、运行时抢占/急停/缺能力、跟随重规划/跟丢/代际过滤、取物降级/完整流程、`/api/scenario`（v4）；
 - 仿真：body 协议/运动学/遥测、2D 世界射线/遮挡、sim.yaml 继承（v4）；
 - 设备健康状态机、启动宽限期、频率/超时/非法数据、节点缺失、急停、设备过滤、HTTP 存活/就绪/鉴权/单设备/metrics 开关（healthcheck）。
@@ -2170,7 +2160,7 @@ python3 tests/voice_scenario_check.py
 2. 语音“别找了” → 取消 Action → `/body/say` “好的，停止寻找”；
 3. `/center/scenario_status` 的 `searching/succeeded/canceled` 状态链。
 
-前置：`fake_slam_robot.py` + `edge_server.launch.py`（见 §12）。`tests/test_voice_scenario.py` 另有 9 项纯逻辑单测，覆盖解析、状态机、播报文案；`/api/voice` 的 raw/form/JSON 请求体在 `test_edge_web.py` 覆盖。
+前置：`fake_slam_robot.py` + `edge_server.launch.py`（见 §12）。`tests/test_voice_scenario.py` 另有 9 项纯逻辑单测，覆盖解析、状态机、播报文案；`/api/command` 的 raw/form/JSON 请求体在 `test_command_web.py` 覆盖。
 
 ### 13.5 场景链路无硬件检查
 
@@ -2272,8 +2262,8 @@ python3 tests/scenario_chain_check.py
 
 | 旧入口 | 现在 |
 |---|---|
-| `POST /api/voice` | ✅ 不变 |
-| `POST /api/scenario/execute` | ✅ 不变 |
+| `POST /api/voice` | ❌ 已删除，改用 `POST /api/command` |
+| `POST /api/scenario/execute` | ❌ 已删除，改用 `POST /api/command` |
 | `/edge/voice_command` | ✅ 仍然订阅 |
 | `/edge/scenario_command` | ✅ 仍然订阅 |
 | `/center/scenario_status` | ✅ 字段兼容，新增字段只增不改 |
@@ -2301,18 +2291,18 @@ ros2 launch edge_server robot_bringup.launch.py
 
 ```bash
 # 找拖鞋
-curl -X POST -d '帮我找一下拖鞋' http://${EDGE_SERVER_IP}/api/voice
+curl -X POST -H 'Content-Type: text/plain' -d '帮我找一下拖鞋' http://${EDGE_SERVER_IP}/api/command
 
 # 跟随
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"text":"跟着我","source":"text"}' \
-  http://${EDGE_SERVER_IP}/api/scenario/execute
+  http://${EDGE_SERVER_IP}/api/command
 
 # 看场景状态
 curl http://${EDGE_SERVER_IP}/api/scenario
 
 # 停止跟随
-curl -X POST -d '别跟了' http://${EDGE_SERVER_IP}/api/voice
+curl -X POST -H 'Content-Type: text/plain' -d '别跟了' http://${EDGE_SERVER_IP}/api/command
 ```
 
 无硬件联调（假 Action server，覆盖找物/跟随/急停/取物降级/mission）：
@@ -2429,7 +2419,7 @@ ros2 launch edge_server sim_stack.launch.py
 L4 接入
   web/dashboard.html / web/command.js
   edge_server/edge_web.py（HTTP 路由）
-  ros_nodes/edge_server_node.py（/api/voice、/api/scenario/execute）
+  ros_nodes/edge_server_node.py（/api/command、/api/scenario）
         │ /edge/scenario_command
 L3 场景
   ros_nodes/scenario_node.py

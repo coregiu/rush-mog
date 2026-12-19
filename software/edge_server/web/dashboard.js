@@ -382,7 +382,7 @@ async function fallbackRegistry() {
     version: 'legacy',
     ip: location.hostname,
     status: status.camera ? 'ok' : 'degraded',
-    summary: `camera=${status.camera ? 'on' : 'off'}, sdcard=${status.sdcard ? 'on' : 'off'}`,
+    summary: `camera=${status.camera ? 'on' : 'off'}`,
     stale: false,
     params: status,
   };
