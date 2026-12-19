@@ -275,6 +275,7 @@ edge_server:
     tolerance_yaw: 0.25
     min_localization_quality: 0.35
     require_scan: true
+    scan_timeout_sec: 3.0
     stuck_timeout_sec: 6.0
     progress_min_m: 0.05
     blocked_timeout_sec: 5.0
@@ -338,7 +339,7 @@ edge_server:
     lidar_window_deg: 6.0
     prefer_lidar: true
     position_frame: "map"
-    track_max_age_sec: 1.0
+    track_max_age_sec: 3.0
     camera:
       width: 640
       height: 480
@@ -364,6 +365,8 @@ edge_server:
       # real_height_m 用于没有深度/雷达时的 bbox 高度估距。
       slipper:
         real_height_m: 0.08
+      person:
+        real_height_m: 1.65
 
   # ---------------------------------------------------------------- 搜索
   search:

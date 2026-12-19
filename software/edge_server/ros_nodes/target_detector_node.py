@@ -14,7 +14,8 @@ import numpy as np
 import rclpy
 import cv_bridge
 from geometry_msgs.msg import PoseWithCovarianceStamped
-from rclpy.executors import ExternalShutdownException
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image, LaserScan
@@ -110,10 +111,18 @@ class TargetDetectorNode(Node):
             depth_min_pixels=int(self.perception_cfg.get("depth_min_pixels", 5)),
         )
         self.cv_bridge = cv_bridge.CvBridge()
+        # 图像 YOLO 推理耗时长，单独放一个回调组；否则单线程 executor 里
+        # 相机回调会持续饿死 /center/pose、搜索门控等轻量回调，导致目标只能
+        # 以 base_link 输出、搜索节点无法使用。
+        self._image_cb_group = MutuallyExclusiveCallbackGroup()
 
         image_topic = str(self.perception_cfg.get("image_topic", "/camera/image_raw"))
         self.create_subscription(
-            Image, image_topic, self.on_image, qos_profile_sensor_data
+            Image,
+            image_topic,
+            self.on_image,
+            qos_profile_sensor_data,
+            callback_group=self._image_cb_group,
         )
         if self.depth_topic:
             self.create_subscription(
@@ -323,12 +332,15 @@ class TargetDetectorNode(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = TargetDetectorNode()
+    executor = MultiThreadedExecutor(num_threads=3)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
+        executor.shutdown()
         if rclpy.ok():
             rclpy.shutdown()
 

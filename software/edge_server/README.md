@@ -953,9 +953,10 @@ ssh ubuntu@<pi> 'sudo python3 -m pip install --no-deps /tmp/onnxruntime-*.whl'
 metadata `names`，其次 `model/labels.txt`。模型许可证（COCO 权重 AGPL-3.0）与导出
 命令见 [`model/README.md`](model/README.md)。
 
-> 手柄页（`/`）右下角 🦞 是快捷开关：开启后在小画面上叠框；点 YOLO 状态徽标可
-> 打开 `/yolo` 完整页面。旧版依赖 `/sdcard/tf.min.js` + COCO-SSD 的浏览器推理
-> 已移除（ESP32 时代遗留），现在统一走服务端 ONNX。
+> 手柄页（`/`）右下角 🦞 是快捷开关：开启后在小画面上叠框；在页面执行“找东西”
+> 指令时会自动打开视频监控和 YOLO 识别（找人/跟随不自动开启）。点 YOLO 状态
+> 徽标可打开 `/yolo` 完整页面。旧版依赖 `/sdcard/tf.min.js` + COCO-SSD 的浏览器
+> 推理已移除（ESP32 时代遗留），现在统一走服务端 ONNX。
 
 ### 5.13 统一命令层（两层：atomic / scenario）
 
