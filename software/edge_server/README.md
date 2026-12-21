@@ -309,7 +309,7 @@ ros2 launch edge_server ekf.launch.py
 | `/body/power_status` | `std_msgs/String` | 发布（树莓派电源状态 JSON，1 Hz；健康检查 power） |
 | `/edge/scenario_command` | `std_msgs/String` | 订阅（通用场景指令 JSON `{text, source, request_id}`；文本/语音统一入口） |
 | `/edge/voice_command` | `std_msgs/String` | 订阅（兼容：语音文本 -> 场景编排层） |
-| `/center/scenario_status` | `std_msgs/String` | 发布（场景状态 JSON，1 Hz，TRANSIENT_LOCAL；`GET /api/voice` 数据源） |
+| `/center/scenario_status` | `std_msgs/String` | 发布（场景状态 JSON，1 Hz，TRANSIENT_LOCAL；`GET /api/scenario` 数据源） |
 | `/battery_state` | `sensor_msgs/BatteryState` | 订阅 |
 | `/base/status` | `std_msgs/String` | 发布/订阅（STM32 遥测 JSON） |
 | `/map` | `nav_msgs/OccupancyGrid` | 订阅/发布 |
@@ -433,8 +433,7 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 | 路径 | 说明 |
 |---|---|
 | `GET /`、`GET /dashboard.html` | 手柄页 / 数字孪生页面及静态资源 |
-| `POST /cmd` | 统一控制入口：`button:` / `stick:` / `raw:` |
-| `GET/POST /cmd-button`、`/cmd-stick`、`/stop` | 旧页面兼容接口 |
+| `POST /cmd` | 手柄底层控制：`button:` / `stick:` / `raw:` |
 | `GET /status` | Pi 运行状态、串口/ROS/相机/运动状态（含当前指令 `motion`） |
 | `GET /api/body` | STM32 编码器遥测快照 + 当前指令/来源/持续时长（轮询/兜底） |
 | `GET /api/body/stream` | SSE 实时推送 `/api/body` 同构数据（约 20Hz，`text/event-stream`）；dashboard 优先使用，失败自动回退 250ms 轮询 |
@@ -454,10 +453,7 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 | `GET /api/command` | 最近命令（`?limit=`，含回执状态） |
 | `GET /api/command/{id}` | 单条命令状态（本地结果 / 场景节点回执） |
 | `GET /api/command/catalog` | 两层命令目录（参数 schema、可用性） |
-| `POST /api/voice` | 语音/自然语言适配器：文本先解析成 command，再走统一路由 |
-| `GET /api/voice` | 场景状态快照 + `/center/scenario_status` 最近一帧 |
-| `POST /api/scenario/execute` | 文本适配器（兼容旧入口）：文本 → command → 统一路由 |
-| `GET /api/scenario` | 通用场景状态（含 `last_source`/`last_dispatch`） |
+| `GET /api/scenario` | 场景状态快照 + `/center/scenario_status` 最近一帧（只读） |
 | `GET /api/modules` | Edge + 同机 ROS 子系统 + 外部模块（CENTER） |
 | `GET/POST /api/modules/edge/params` | Edge 参数（运动保活、图传帧率） |
 | `GET /api/modules/{id}/health|params` | 代理 ROS（同机）/CENTER（外部） |
@@ -761,24 +757,23 @@ L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排只负责
 
 > **HTTP 页面的文字指令输入**：手柄页（`index.html`）不再调用浏览器麦克风，
 > 而是在手柄下方常驻一个文字输入框。直接打字（或点输入框后用手机键盘自带的 🎤
-> 系统听写）再发送即可：方向/停止/按键走 `/cmd`，找物/导航文本走
-> `/api/voice`，**不需要 HTTPS**。想做页面内的语音识别，可以给树莓派接离线 ASR、
-> 用机器人自己的蓝牙麦克风收音（需额外模型），再向 `/api/voice` 发文本。
+> 系统听写）再发送即可：与 dashboard 统一走 `POST /api/command`（`{text, source}`），
+> 由统一命令层解析成动作/场景命令，**不需要 HTTPS**。想做页面内的语音识别，可以给
+> 树莓派接离线 ASR、用机器人自己的蓝牙麦克风收音（需额外模型），再向
+> `/api/command` 发文本。
 >
 > **入口都归一化成 command（见 §5.13）：**
 
 ```bash
-# 1) 手柄页文字指令框：输入“帮我找一下拖鞋”（POST /api/voice）
+# 1) 手柄页文字指令框：输入“帮我找一下拖鞋”（POST /api/command）
 # 2) 任意 HTTP 客户端（自然语言 -> command）：
-curl -X POST -H 'Content-Type: text/plain; charset=utf-8' \
-  --data '帮我找一下拖鞋' http://$EDGE_SERVER_IP/api/voice
-
-# 3) 统一命令入口（推荐；text 会解析成 command）：
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"text":"帮我找一下拖鞋","source":"text"}' \
   http://$EDGE_SERVER_IP/api/command
+# 也兼容纯文本：curl -X POST -H 'Content-Type: text/plain' \
+#   --data '帮我找一下拖鞋' http://$EDGE_SERVER_IP/api/command
 
-# 4) 任意 ASR 节点/脚本（离线 ASR 也可）：
+# 3) 任意 ASR 节点/脚本（离线 ASR 也可，兼容 ROS 话题）：
 ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
   "{data: '帮我找一下拖鞋'}"
 ```
@@ -786,7 +781,7 @@ ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
 流程：
 
 ```text
-/api/command（或 /api/voice、/api/scenario/execute、/cmd 适配器）
+/api/command（dashboard / index / HTTP 客户端统一入口）
   -> core/command.py：文本/JSON -> CommandRequest（两层命令）
   -> 本地 atomic（move/vision/camera/speech/system）或 /edge/command
   -> scenario_node（IntentRouter + ScenarioRuntime）
@@ -795,7 +790,7 @@ ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
      ├─ 取物     -> FetchObjectScenario -> search.object + arm.pick/place + navigate_to
      └─ 建图/探索/导航/回家 -> /center/mission_request -> task_manager_node
   -> /body/say（TTS）
-  -> /center/scenario_status -> GET /api/voice 或 /api/scenario（网页状态）
+  -> /center/scenario_status -> GET /api/scenario（网页状态）
 ```
 
 **可用说法：**
@@ -879,7 +874,7 @@ ros2 topic echo /body/say
 ros2 topic echo /center/scenario_status
 ```
 
-`tests/test_voice_scenario.py` 覆盖解析/状态机/播报文案；`/api/voice` 在
+`tests/test_voice_scenario.py` 覆盖解析/状态机/播报文案；`/api/command` 在
 `tests/test_edge_web.py` 中覆盖 raw/form/JSON 三种请求体。
 
 ---
@@ -953,13 +948,14 @@ ssh ubuntu@<pi> 'sudo python3 -m pip install --no-deps /tmp/onnxruntime-*.whl'
 metadata `names`，其次 `model/labels.txt`。模型许可证（COCO 权重 AGPL-3.0）与导出
 命令见 [`model/README.md`](model/README.md)。
 
-> 手柄页（`/`）右下角 🦞 是快捷开关：开启后在小画面上叠框；点 YOLO 状态徽标可
-> 打开 `/yolo` 完整页面。旧版依赖 `/sdcard/tf.min.js` + COCO-SSD 的浏览器推理
-> 已移除（ESP32 时代遗留），现在统一走服务端 ONNX。
+> 手柄页（`/`）右下角 🦞 是快捷开关：开启后在小画面上叠框；在页面执行“找东西”
+> 指令时会自动打开视频监控和 YOLO 识别（找人/跟随不自动开启）。点 YOLO 状态
+> 徽标可打开 `/yolo` 完整页面。旧版依赖 `/sdcard/tf.min.js` + COCO-SSD 的浏览器
+> 推理已移除（ESP32 时代遗留），现在统一走服务端 ONNX。
 
 ### 5.13 统一命令层（两层：atomic / scenario）
 
-所有控制入口（手柄 `/cmd`、`/api/command`、`/api/voice`、dashboard 文本、
+所有控制入口（手柄 `/cmd`、index/dashboard 文本、`/api/command`、
 ROS `/edge/command`）都先变成 `CommandRequest`，再交给 `CommandRouter`：
 
 - **一层 atomic**：`move.*`（底盘）、`vision.*`（物体识别）、`camera.*`（图像监控）、
@@ -1270,7 +1266,7 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
    音箱/麦克风已接入 `/body/audio_status`、`/body/mic_status`，蓝牙未连接时显示
    `degraded`，连接并支持 HFP 后恢复 `ok`。
 10. **手柄页是文字指令**：页面不再调用 Web Speech / `getUserMedia`，没有 HTTPS 也能用；
-    需要语音时可由任意 ASR（Vosk/Whisper/手机键盘听写）把文本发到 `/api/voice`。
+    需要语音时可由任意 ASR（Vosk/Whisper/手机键盘听写）把文本发到 `/api/command`。
 
 ---
 

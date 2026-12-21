@@ -299,7 +299,7 @@ class EdgeServerNode(Node):
         self._cam_enc_ms = 0.0
         self._cam_stat_at = time.monotonic()
         # 语音场景（L3）：网页/外部 HTTP 文本 -> /edge/voice_command；
-        # 场景节点把 /center/scenario_status 发回来供 GET /api/voice 使用。
+        # 场景节点把 /center/scenario_status 发回来供 GET /api/scenario 使用。
         scenario_cfg = dict(self.cfg.get("scenario") or {})
         self.scenario_voice_topic = str(
             scenario_cfg.get("voice_topic", "/edge/voice_command")
@@ -537,10 +537,7 @@ class EdgeServerNode(Node):
 
         # 网页/API
         self._web_root = self._resolve_web_root(web_cfg)
-        self._sdcard_root = os.path.expanduser(
-            str(web_cfg.get("sdcard_dir", "") or "")
-        )
-        # 统一命令层：所有入口（/cmd、/api/command、/api/voice、ROS）都变成命令。
+        # 统一命令层：所有入口（/cmd、/api/command、ROS）都变成命令。
         command_cfg = dict(self.cfg.get("command") or {})
         self.command_parser = CommandParser(dict(self.cfg.get("instruction") or {}))
         self.command_router = CommandRouter(
@@ -557,7 +554,6 @@ class EdgeServerNode(Node):
         self.app = EdgeHttpApp(
             self,
             static_root=self._web_root,
-            sdcard_root=self._sdcard_root,
             # /model/* 只读下载；空 = share/edge_server/model（30 天缓存）。
             model_root=str(web_cfg.get("model_root", "") or ""),
             stream_port=int(web_cfg.get("stream_port", 8080)),
@@ -869,14 +865,14 @@ class EdgeServerNode(Node):
             return
         self._record_event(
             "speaker",
-            f"ROS 语音播报: {text[:60]}",
+            f"ROS 语音播报: {text[:140]}",
             source="ros",
             status="ok",
         )
 
-    # ------------------------------------------------------------- voice
+    # ------------------------------------------------------------ scenario
     def on_scenario_status(self, msg: String) -> None:
-        """``/center/scenario_status``：缓存场景状态供 ``GET /api/voice``。"""
+        """``/center/scenario_status``：缓存场景状态供 ``GET /api/scenario``。"""
         try:
             payload = json.loads(str(msg.data or "{}"))
         except (TypeError, ValueError):
@@ -903,16 +899,8 @@ class EdgeServerNode(Node):
                 status="info",
             )
 
-    def handle_voice(self, text: str) -> dict:
-        """``POST /api/voice``：语音/自然语言适配器 -> 统一 command。"""
-        return self._dispatch_text_commands(text, "voice")
-
-    def handle_scenario_command(self, text: str, source: str = "text") -> dict:
-        """``POST /api/scenario/execute``：文本适配器 -> 统一 command。"""
-        return self._dispatch_text_commands(text, source)
-
-    def voice_status(self) -> dict:
-        """``GET /api/voice``：最近一次场景状态 + 指令文本。"""
+    def scenario_status(self) -> dict:
+        """``GET /api/scenario``：最近一次场景状态 + 最近命令文本。"""
         with self._voice_lock:
             payload = dict(self._voice_status) if self._voice_status else None
             last_text = self._voice_last_text
@@ -927,8 +915,7 @@ class EdgeServerNode(Node):
         )
         return {
             "ok": True,
-            "interface": "voice",
-            "topic": self.scenario_voice_topic,
+            "interface": "scenario",
             "command_topic": self.scenario_command_topic,
             "status_topic": self.scenario_status_topic,
             "scenario_online": scenario_online,
@@ -937,13 +924,6 @@ class EdgeServerNode(Node):
             "age_ms": int(status_age * 1000.0) if status_age is not None else -1,
             "scenario": payload,
         }
-
-    def scenario_status(self) -> dict:
-        """``GET /api/scenario``：通用场景接口状态（含语音兼容 topic）。"""
-        payload = self.voice_status()
-        payload["interface"] = "scenario"
-        payload["voice_topic"] = self.scenario_voice_topic
-        return payload
 
     def on_speaker_timer(self) -> None:
         # 未启用时不必伪造在线状态；health monitor 会报 unknown（可选设备）。
@@ -1290,6 +1270,12 @@ class EdgeServerNode(Node):
             raise CommandError("unavailable", str(exc)) from exc
         except ValueError as exc:
             raise CommandError("invalid_args", str(exc)) from exc
+        self._record_event(
+            "speaker",
+            f"语音播报: {text[:140]}",
+            source="api",
+            status="ok",
+        )
         return {"message": "已加入播报队列", "data": payload}
 
     def _command_system(self, request: CommandRequest) -> Mapping[str, Any]:
@@ -1411,9 +1397,13 @@ class EdgeServerNode(Node):
             with self._voice_lock:
                 self._voice_last_text = batch.text
         primary = batch.parsed or (batch.requests[0].command if batch.requests else "")
+        if batch.text:
+            command_text = f"命令: {batch.text[:60]} → {primary}"
+        else:
+            command_text = f"命令: {primary}"
         self._record_event(
             "command",
-            f"命令: {primary}",
+            command_text,
             source="api",
             status="ok" if result.get("accepted") else "warn",
         )
@@ -1460,65 +1450,6 @@ class EdgeServerNode(Node):
             "count": len(items),
             "results": items,
             "scenario_online": self._command_online(),
-        }
-
-    def _dispatch_text_commands(self, text: str, source: str) -> dict:
-        cleaned = str(text or "").strip()
-        if not cleaned:
-            raise ValueError("场景指令为空")
-        if len(cleaned) > 200:
-            raise ValueError("场景指令过长（>200）")
-        normalized_source = (
-            "voice" if str(source or "").strip().lower() == "voice" else "text"
-        )
-        batch = self.command_parser.parse_text(
-            cleaned,
-            source=normalized_source,
-            has_active_scenario=self._scenario_active(),
-        )
-        result = self.command_router.dispatch(batch)
-        online = self._command_online()
-        with self._voice_lock:
-            self._voice_last_text = cleaned
-            status_payload = dict(self._voice_status) if self._voice_status else None
-        label = "语音指令" if normalized_source == "voice" else "场景指令"
-        accepted = bool(result.get("accepted"))
-        if not accepted:
-            message = (
-                f"{label}未执行：场景节点未在线"
-                if any(
-                    item.get("status") == "unavailable"
-                    for item in result.get("results") or []
-                )
-                else f"{label}未执行"
-            )
-        elif any(
-            item.get("status") == "forwarded"
-            for item in result.get("results") or []
-        ):
-            message = f"{label}已转交场景节点"
-        else:
-            message = f"{label}已执行"
-        self._record_event(
-            "voice" if normalized_source == "voice" else "scenario",
-            f"{label}: {cleaned[:60]}",
-            source="api",
-            status="ok" if accepted else "warn",
-        )
-        return {
-            "ok": True,
-            "accepted": accepted,
-            "text": cleaned,
-            "source": normalized_source,
-            "request_id": batch.request_id,
-            "interface": "voice" if normalized_source == "voice" else "scenario",
-            "message": message,
-            "scenario_online": online,
-            "subscribers": self._command_subscribers(),
-            "scenario": status_payload,
-            "parsed": result.get("parsed", ""),
-            "commands": result.get("commands", []),
-            "results": result.get("results", []),
         }
 
     # ---------------------------------------------------------------- yolo
@@ -1635,7 +1566,7 @@ class EdgeServerNode(Node):
                 raise ValueError(str(exc))
             self._record_event(
                 "speaker",
-                f"语音播报已排队: {str(text)[:60]}",
+                f"语音播报: {str(text)[:140]}",
                 source="api",
                 status="ok",
             )
@@ -2185,7 +2116,6 @@ class EdgeServerNode(Node):
             "free_heap": int(_free_memory_bytes()),
             "free_psram": 0,
             "camera": 1 if self.camera_available() else 0,
-            "sdcard": 1 if (self._sdcard_root and os.path.isdir(self._sdcard_root)) else 0,
             "motion_active": 1 if self.motion.snapshot(now)["active"] else 0,
             "motion": self.motion_snapshot(),
             "serial_connected": bool(self._serial_connected),
@@ -2302,7 +2232,6 @@ class EdgeServerNode(Node):
             "uptime_ms": int((now - self.started_monotonic) * 1000.0),
             "wifi_clients": 0,
             "camera": self.camera_available(),
-            "sdcard": bool(self._sdcard_root and os.path.isdir(self._sdcard_root)),
             "motion_active": bool(motion["active"]),
             "ap_ssid": "",
             "ap_ip": self.ip_address,
@@ -2421,8 +2350,6 @@ class EdgeServerNode(Node):
             _param("uptime_ms", "运行时长", values["uptime_ms"],
                    "int", "运行状态", False, "ms", "", "", ""),
             _param("camera", "摄像头", _bool_literal(values["camera"]),
-                   "bool", "运行状态", False, "", "", "", ""),
-            _param("sdcard", "SD 卡目录", _bool_literal(values["sdcard"]),
                    "bool", "运行状态", False, "", "", "", ""),
             _param("motion_active", "运动保活中", _bool_literal(values["motion_active"]),
                    "bool", "运行状态", False, "", "", "", ""),

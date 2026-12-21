@@ -136,7 +136,6 @@ const state = {
   events: [],
   eventTotal: 0,
   eventsPolling: false,
-  eventsTimer: null,
   speaker: null,
   speakerPolling: false,
   speakerTimer: null,
@@ -155,6 +154,7 @@ const state = {
   scenarioSending: false,
   scenarioPolling: false,
   scenarioTimer: null,
+  scenarioWasActive: false,
   videoReady: false,
   power: null,
   powerPolling: false,
@@ -382,7 +382,7 @@ async function fallbackRegistry() {
     version: 'legacy',
     ip: location.hostname,
     status: status.camera ? 'ok' : 'degraded',
-    summary: `camera=${status.camera ? 'on' : 'off'}, sdcard=${status.sdcard ? 'on' : 'off'}`,
+    summary: `camera=${status.camera ? 'on' : 'off'}`,
     stale: false,
     params: status,
   };
@@ -765,16 +765,6 @@ function renderBody() {
     source.className = `status-chip status-${data.hasOdom ? data.status : 'unknown'}`;
   }
 
-  const time = $('#body-time');
-  if (time) {
-    const bodyAge = data.body ? numberOrNull(data.body.age_ms) : null;
-    if (data.bodyLive && bodyAge !== null) {
-      time.textContent = fmtTime(new Date(Date.now() - bodyAge));
-    } else {
-      time.textContent = state.lastSync ? fmtTime(new Date(state.lastSync)) : '--:--:--';
-    }
-  }
-
   const speed = data.hasOdom ? data.speed : null;
   const speedEl = $('#body-speed');
   if (speedEl) speedEl.textContent = speed === null ? '--' : speed.toFixed(2);
@@ -899,7 +889,7 @@ function renderAll() {
   renderOpsEvents();
   renderScenarioStatus();
   renderRadar();
-  renderSyncTime();
+  updateSyncText();
 }
 
 function renderConnectionError() {
@@ -943,11 +933,7 @@ function renderOverall() {
   if (footer) footer.textContent = `LINK ${status.toUpperCase()}`;
 }
 
-function renderSyncTime() {
-  const el = $('#twin-time');
-  if (el) el.textContent = state.lastSync ? fmtTime(new Date(state.lastSync)) : '--:--:--';
-  updateSyncText();
-}
+
 
 function moduleMetrics(id, info) {
   const chips = [];
@@ -1432,8 +1418,6 @@ function renderTwin() {
     }
   }
 
-  const time = $('#twin-time');
-  if (time) time.textContent = state.lastSync ? fmtTime(new Date(state.lastSync)) : '--:--:--';
 }
 
 function renderHardware() {
@@ -1512,8 +1496,6 @@ function renderOpsCurrent() {
   }
   const led = $('#ops-led');
   if (led) led.className = `led status-${active ? 'ok' : 'unknown'}`;
-  const time = $('#ops-time');
-  if (time) time.textContent = fmtTime(new Date());
 
   const factSource = $('#ops-fact-source');
   if (factSource) factSource.textContent = sourceLabel;
@@ -1952,6 +1934,88 @@ function renderScenarioStatus() {
   }
 }
 
+function scenarioTaskIsActive(payload) {
+  const scenario = payload && payload.scenario;
+  if (!scenario) return false;
+  if (scenario.active === true) return true;
+  return [
+    'waiting_map', 'exploring', 'confirming', 'approaching',
+    'searching', 'following', 'lost', 'at_object',
+    'picking', 'returning', 'placing',
+  ].includes(String(scenario.state || ''));
+}
+
+const SPEECH_EVENT_RE = /(语音播报|语音播放失败|播报被拒绝)/;
+
+function isSpeechEvent(event) {
+  const kind = String((event && event.kind) || '').toLowerCase();
+  const raw = String((event && event.text) || '').trim();
+  return kind === 'speaker' && SPEECH_EVENT_RE.test(raw);
+}
+
+function formatLatestEvent(event) {
+  const kind = String((event && event.kind) || '').toLowerCase();
+  const raw = String((event && event.text) || '').trim();
+  if (!raw) return '';
+  if (isSpeechEvent(event)) {
+    const cleaned = raw
+      .replace(/^(?:ROS\s*)?语音播报(?:已排队)?[:：]\s*/, '')
+      .trim();
+    return `🔊 ${cleaned || raw}`;
+  }
+  if (kind === 'command') {
+    const source = String((event && event.source) || '').toLowerCase();
+    // ROS /cmd_vel 速度指令是导航内部遥测，不作为命令执行结果展示；
+    // 否则场景结束后残留的速度/停车指令会覆盖“找到人 + 距离”的播报。
+    if (source === 'ros') return '';
+    return `▶ ${raw.replace(/^命令[:：]\s*/, '') || raw}`;
+  }
+  if (kind === 'voice' || kind === 'scenario') {
+    return `🔎 ${raw}`;
+  }
+  return '';
+}
+
+function latestEventResult(events) {
+  const candidates = [];
+  (Array.isArray(events) ? events : []).forEach((event, index) => {
+    const text = formatLatestEvent(event);
+    if (!text) return;
+    candidates.push({
+      event,
+      index,
+      text,
+      ts: Number(event && event.ts_ms) || 0,
+    });
+  });
+  if (!candidates.length) return '';
+  candidates.sort((a, b) => ((b.ts - a.ts) || (a.index - b.index)));
+  const newest = candidates[0];
+  const newestKind = String((newest.event && newest.event.kind) || '').toLowerCase();
+  // 场景状态事件可能比最后一句播报晚几百毫秒到达，
+  // 优先显示紧邻的语音播报，保留“找到人 + 距离”的完整结果。
+  const speech = candidates.find((item) => isSpeechEvent(item.event));
+  if (
+    speech
+    && (newestKind === 'voice' || newestKind === 'scenario')
+    && Math.abs(newest.ts - speech.ts) <= 3000
+  ) {
+    return speech.text;
+  }
+  return newest.text;
+}
+
+function setScenarioLatest(text) {
+  const el = $('#scenario-latest');
+  if (!el) return;
+  el.textContent = String(text || '暂无命令过程或语音播报');
+}
+
+function renderScenarioLatest(events) {
+  const text = latestEventResult(events);
+  if (text) setScenarioLatest(text);
+}
+
 async function pollScenarioStatus() {
   if (state.scenarioPolling) return;
   state.scenarioPolling = true;
@@ -1964,7 +2028,25 @@ async function pollScenarioStatus() {
   } finally {
     state.scenarioPolling = false;
     renderScenarioStatus();
+    const active = scenarioTaskIsActive(state.scenario);
+    const wasActive = Boolean(state.scenarioWasActive);
+    state.scenarioWasActive = active;
+    if (active) {
+      pollEvents();
+    } else if (wasActive) {
+      // 任务结束时补抓最后一句播报，随后不再轮询 /api/events。
+      pollEvents();
+      window.setTimeout(() => {
+        if (!scenarioTaskIsActive(state.scenario)) pollEvents();
+      }, 700);
+    }
   }
+}
+
+function scenarioResultMessage(payload) {
+  const results = Array.isArray(payload && payload.results) ? payload.results : [];
+  const ok = results.find((item) => item && item.ok);
+  return (ok && ok.message) || (payload && payload.message) || '';
 }
 
 async function executeScenario(text) {
@@ -1974,22 +2056,30 @@ async function executeScenario(text) {
   if (input) input.value = command;
   state.scenarioSending = true;
   setScenarioResult('执行中…', 'warn');
+  setScenarioLatest(`⏳ ${command}`);
   try {
     const payload = await fetchJson(API.scenario, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: command, source: 'text' }),
     }, 6000);
-    if (payload && payload.scenario_online === false) {
+    const parsed = String((payload && payload.parsed) || '');
+    const detail = scenarioResultMessage(payload);
+    if (payload && (payload.scenario_online === false || payload.accepted === false)) {
       setScenarioResult('节点未在线', 'warn');
+      setScenarioLatest(`⚠️ ${detail || '场景节点未在线'}`);
     } else {
       setScenarioResult('已发送', 'ok');
       toast(`场景指令已发送：${command}`, 'ok');
+      setScenarioLatest(`▶ ${command} · ${detail || parsed || '已发送'}`);
     }
+    pollEvents();
     window.setTimeout(() => { pollScenarioStatus(); }, 700);
   } catch (error) {
     setScenarioResult('执行失败', 'error');
-    toast(error.message || '场景指令失败', 'error');
+    const message = (error && error.message) || '场景指令失败';
+    setScenarioLatest(`执行失败：${message}`);
+    toast(message, 'error');
   } finally {
     state.scenarioSending = false;
   }
@@ -2079,10 +2169,8 @@ function updateDrawerHeader() {
   const id = state.activeModule;
   const meta = id ? MODULE_META[id] : null;
   const info = id ? moduleInfo(id) : null;
-  const kicker = $('#drawer-kicker');
   const title = $('#drawer-title');
   const subtitle = $('#drawer-subtitle');
-  if (kicker) kicker.textContent = id ? (id === 'edge' ? 'EDGE MODULE' : 'MODULE') : 'MODULE';
   if (title) {
     title.innerHTML = meta ? `${escapeHtml(meta.name)} ${info ? drawerStatus(info.status) : ''}` : '模块参数';
   }
@@ -2484,6 +2572,7 @@ async function pollEvents() {
     state.events = (data && Array.isArray(data.events)) ? data.events : [];
     state.eventTotal = data && data.count != null ? Number(data.count) : state.events.length;
     renderOpsEvents();
+    renderScenarioLatest(state.events);
   } catch (error) {
     // 旧版服务没有 /api/events：保留已有记录，不影响其他面板。
   } finally {
@@ -2912,9 +3001,6 @@ function startPolling() {
   state.bodyPollTimer = setInterval(() => {
     if (!document.hidden) pollBody();
   }, 1000);
-  state.eventsTimer = setInterval(() => {
-    if (!document.hidden) pollEvents();
-  }, 3000);
   state.speakerTimer = setInterval(() => {
     if (!document.hidden) pollSpeaker();
   }, 3000);
@@ -2946,8 +3032,6 @@ function stopPolling() {
   state.pollTimer = null;
   if (state.bodyPollTimer) clearInterval(state.bodyPollTimer);
   state.bodyPollTimer = null;
-  if (state.eventsTimer) clearInterval(state.eventsTimer);
-  state.eventsTimer = null;
   if (state.speakerTimer) clearInterval(state.speakerTimer);
   state.speakerTimer = null;
   if (state.microphoneTimer) clearInterval(state.microphoneTimer);

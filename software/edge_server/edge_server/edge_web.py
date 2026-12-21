@@ -2,7 +2,8 @@
 
 迁移自早期网页/API 实现，保留原接口契约：
 
-- 静态页面、``/cmd``、``/cmd-button``、``/cmd-stick``、``/stop``、``/status``；
+- 静态页面、手柄底层 ``/cmd``、``/status``；
+- 统一命令 ``/api/command``（含 catalog / 历史查询）与场景状态 ``/api/scenario``；
 - ``/api/body``、``/api/modules``、``/api/modules/report``、
   ``/api/modules/{id}/health|params``；
 - 80 端口 ``/stream`` 302 到 8080 MJPEG。
@@ -258,14 +259,12 @@ class EdgeHttpApp:
         runtime: Any,
         *,
         static_root: str = "",
-        sdcard_root: str = "",
         model_root: str = "",
         stream_port: int = 8080,
         proxy_timeout_sec: float = 2.5,
     ) -> None:
         self.runtime = runtime
         self.static_root = str(static_root or "")
-        self.sdcard_root = str(sdcard_root or "")
         self.model_root = str(model_root or "") or _default_model_root()
         self.stream_port = int(stream_port)
         self.proxy_timeout_sec = max(0.2, float(proxy_timeout_sec))
@@ -581,39 +580,12 @@ class EdgeHttpApp:
             raise RuntimeError("麦克风功能未启用")
         return str(handler(str(name or "")))
 
-    # ------------------------------------------------------------- voice
-    def voice_command(self, text: str) -> dict:
-        """``POST /api/voice``：文本语音指令 -> ROS 场景节点。"""
-        handler = getattr(self.runtime, "handle_voice", None)
-        if handler is None:
-            raise RuntimeError("语音场景未启用")
-        return handler(str(text or ""))
-
-    def voice_payload(self) -> dict:
-        """``GET /api/voice``：当前场景状态快照。"""
-        handler = getattr(self.runtime, "voice_status", None)
-        if handler is None:
-            raise RuntimeError("语音场景未启用")
-        return handler()
-
     # ------------------------------------------------------------ scenario
-    def scenario_command(self, text: str, source: str = "text") -> dict:
-        """``POST /api/scenario/execute``：通用场景指令 -> ROS 场景节点。"""
-        handler = getattr(self.runtime, "handle_scenario_command", None)
-        if handler is None:
-            handler = getattr(self.runtime, "handle_voice", None)
-            if handler is None:
-                raise RuntimeError("场景执行接口未启用")
-            return handler(str(text or ""))
-        return handler(str(text or ""), str(source or "text"))
-
     def scenario_payload(self) -> dict:
-        """``GET /api/scenario``：通用场景状态快照（兼容 /api/voice）。"""
+        """``GET /api/scenario``：当前场景状态与场景节点在线状态。"""
         handler = getattr(self.runtime, "scenario_status", None)
         if handler is None:
-            handler = getattr(self.runtime, "voice_status", None)
-        if handler is None:
-            raise RuntimeError("场景执行接口未启用")
+            raise RuntimeError("场景状态接口未启用")
         return handler()
 
     # ------------------------------------------------------------- power
@@ -707,10 +679,6 @@ class EdgeHttpApp:
         candidate = self._safe_path(self.static_root, path)
         if candidate and os.path.isfile(candidate):
             return candidate, _content_type(candidate)
-        if self.sdcard_root and request_path.startswith("/sdcard/"):
-            candidate = self._safe_path(self.sdcard_root, request_path[8:])
-            if candidate and os.path.isfile(candidate):
-                return candidate, _content_type(candidate)
         # /model/*：模型目录（yolov8n.onnx/labels.txt）只读下载，同样 30 天缓存。
         if request_path.startswith("/model/"):
             candidate = self._safe_path(self.model_root, request_path[len("/model/") :])
@@ -857,47 +825,12 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         app = self._app()
         path = self._path()
-        if path in {"/cmd", "/cmd-button", "/cmd-stick"}:
+        if path == "/cmd":
             body = self._read_body()
             if body is None:
                 return
-            if path == "/cmd":
-                text = self._command_text(body)
-            else:
-                fields = self._parse_fields(body)
-                if path == "/cmd-button":
-                    key = str(fields.get("key", "") or "")
-                    event = str(fields.get("type", "") or "")
-                    if not key or not event:
-                        self._send_json(
-                            400,
-                            app.error_payload(
-                                "bad_request", "Missing 'key' or 'type' parameter"
-                            ),
-                        )
-                        return
-                    text = f"button:{key}:{event}"
-                else:
-                    stick = str(fields.get("stickId", "") or "")
-                    direct = str(fields.get("direct", "") or "")
-                    step = str(fields.get("stepValue", "") or "")
-                    if not stick or not direct or not step:
-                        self._send_json(
-                            400,
-                            app.error_payload(
-                                "bad_request",
-                                "Missing 'stickId', 'direct' or 'stepValue' parameter",
-                            ),
-                        )
-                        return
-                    text = f"stick:{stick}:{direct}:{step}"
-            status, message = app.control(text)
+            status, message = app.control(self._command_text(body))
             self._send_text(status, message)
-            return
-
-        if path == "/stop":
-            app.control("button:stop:down")
-            self._send_text(200, "stopped")
             return
 
         if path.startswith("/api/speaker"):
@@ -965,101 +898,6 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
                 LOGGER.exception("microphone action failed")
                 self._send_json(
                     500, app.error_payload("microphone_failed", f"麦克风操作失败: {exc}")
-                )
-                return
-            self._send_json(200, payload)
-            return
-
-        if path == "/api/voice":
-            body = self._read_body()
-            if body is None:
-                return
-            fields = self._parse_fields(body)
-            text = str(fields.get("text") or fields.get("command") or "").strip()
-            if not text:
-                raw = body.decode("utf-8", "replace").strip()
-                if raw and not raw.startswith("{") and "=" not in raw:
-                    text = raw
-            if not text:
-                self._send_json(
-                    400,
-                    app.error_payload(
-                        "empty_voice_command", "缺少语音文本 text/command"
-                    ),
-                )
-                return
-            if len(text) > 200:
-                self._send_json(
-                    400,
-                    app.error_payload("voice_command_too_long", "语音文本过长（>200）"),
-                )
-                return
-            try:
-                payload = app.voice_command(text)
-            except ValueError as exc:
-                self._send_json(
-                    400, app.error_payload("invalid_voice_request", str(exc))
-                )
-                return
-            except RuntimeError as exc:
-                self._send_json(
-                    503, app.error_payload("voice_unavailable", str(exc))
-                )
-                return
-            except Exception as exc:  # noqa: BLE001
-                LOGGER.exception("voice command failed")
-                self._send_json(
-                    500, app.error_payload("voice_failed", f"语音指令失败: {exc}")
-                )
-                return
-            self._send_json(200, payload)
-            return
-
-        if path in {"/api/scenario", "/api/scenario/execute"}:
-            body = self._read_body()
-            if body is None:
-                return
-            fields = self._parse_fields(body)
-            text = str(fields.get("text") or fields.get("command") or "").strip()
-            if not text:
-                raw = body.decode("utf-8", "replace").strip()
-                if raw and not raw.startswith("{") and "=" not in raw:
-                    text = raw
-            source = str(fields.get("source") or "text").strip().lower()
-            if source not in {"text", "voice"}:
-                source = "text"
-            if not text:
-                self._send_json(
-                    400,
-                    app.error_payload(
-                        "empty_scenario_command", "缺少场景指令文本 text/command"
-                    ),
-                )
-                return
-            if len(text) > 200:
-                self._send_json(
-                    400,
-                    app.error_payload(
-                        "scenario_command_too_long", "场景指令过长（>200）"
-                    ),
-                )
-                return
-            try:
-                payload = app.scenario_command(text, source)
-            except ValueError as exc:
-                self._send_json(
-                    400, app.error_payload("invalid_scenario_request", str(exc))
-                )
-                return
-            except RuntimeError as exc:
-                self._send_json(
-                    503, app.error_payload("scenario_unavailable", str(exc))
-                )
-                return
-            except Exception as exc:  # noqa: BLE001
-                LOGGER.exception("scenario command failed")
-                self._send_json(
-                    500, app.error_payload("scenario_failed", f"场景指令失败: {exc}")
                 )
                 return
             self._send_json(200, payload)
@@ -1190,44 +1028,6 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
         app = self._app()
         path = self._path()
         parsed = urllib.parse.urlsplit(self.path or "/")
-
-        if path in {"/cmd-button", "/cmd-stick", "/stop"}:
-            if path == "/stop":
-                app.control("button:stop:down")
-                self._send_text(200, "stopped", head_only=head_only)
-                return
-            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-
-            def field(name: str) -> str:
-                values = query.get(name) or [""]
-                return values[-1]
-
-            if path == "/cmd-button":
-                key = field("key")
-                event = field("type")
-                if not key or not event:
-                    self._send_text(
-                        400,
-                        "400 Bad Request - Missing 'key' or 'type' parameter",
-                        head_only=head_only,
-                    )
-                    return
-                text = f"button:{key}:{event}"
-            else:
-                stick = field("stickId")
-                direct = field("direct")
-                step = field("stepValue")
-                if not stick or not direct or not step:
-                    self._send_text(
-                        400,
-                        "400 Bad Request - Missing 'stickId', 'direct' or 'stepValue' parameter",
-                        head_only=head_only,
-                    )
-                    return
-                text = f"stick:{stick}:{direct}:{step}"
-            status, message = app.control(text)
-            self._send_text(status, message, head_only=head_only)
-            return
 
         if path == "/status":
             self._send_json(200, app.runtime.status(), head_only=head_only)
@@ -1382,27 +1182,6 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, payload, head_only=head_only)
             return
 
-        if path == "/api/voice":
-            try:
-                payload = app.voice_payload()
-            except RuntimeError as exc:
-                self._send_json(
-                    503,
-                    app.error_payload("voice_unavailable", str(exc)),
-                    head_only=head_only,
-                )
-                return
-            except Exception as exc:  # noqa: BLE001
-                LOGGER.exception("voice status failed")
-                self._send_json(
-                    500,
-                    app.error_payload("voice_failed", f"语音状态不可用: {exc}"),
-                    head_only=head_only,
-                )
-                return
-            self._send_json(200, payload, head_only=head_only)
-            return
-
         if path == "/api/power":
             try:
                 payload = app.power_payload()
@@ -1514,7 +1293,7 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, center, head_only=head_only)
             return
 
-        if path in {"/api/modules/edge", "/api/modules/edge/health"}:
+        if path == "/api/modules/edge/health":
             self._send_json(200, app.runtime.edge_module(), head_only=head_only)
             return
 

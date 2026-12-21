@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#050914">
   <title>RUSH-MOG · 数字孪生</title>
   <link rel="icon" type="image/x-icon" href="favicon.ico">
-  <link rel="stylesheet" href="dashboard.css?v=20261129a">
+  <link rel="stylesheet" href="dashboard.css?v=202612200150">
 </head>
 <body>
   <div class="ambient ambient-a"></div>
@@ -17,7 +17,7 @@
     <div class="brand">
       <div class="brand-mark"><img src="favicon.ico?v=20261114h" alt="RUSH-MOG"></div>
       <div class="brand-copy">
-        <h1>RUSH-MOG <span> || DIGITAL TWIN</span></h1>
+        <h1>RUSH-MOG</h1>
         <p>上位机监控与配置 · EDGE + ROS 2 / CENTER</p>
       </div>
     </div>
@@ -46,12 +46,10 @@
     <section class="panel twin-panel">
       <div class="panel-head">
         <div>
-          <span class="eyebrow">LIVE DIGITAL TWIN</span>
-          <h2>RUSH-MOG 数字孪生</h2>
+          <h2>数字孪生</h2>
         </div>
         <div class="panel-meta">
           <span class="led" id="twin-led"></span>
-          <span id="twin-time">--:--:--</span>
         </div>
       </div>
 
@@ -494,12 +492,10 @@
     <section class="panel monitor-panel" id="ops-panel" data-source="idle">
       <div class="panel-head">
         <div>
-          <span class="eyebrow">LIVE MONITOR · COMMAND / VIDEO / LIDAR</span>
-          <h2>实时监控信息</h2>
+          <h2>运行状态</h2>
         </div>
         <div class="panel-meta">
           <span class="led status-unknown" id="ops-led"></span>
-          <span id="ops-time">--:--:--</span>
         </div>
       </div>
 
@@ -583,6 +579,7 @@
                 <button class="btn btn-primary" type="submit">执行</button>
               </div>
               <div class="scenario-quick" id="scenario-quick">
+                <span class="scenario-latest" id="scenario-latest" aria-live="polite">暂无命令过程或语音播报</span>
                 <button type="button" class="scenario-chip" data-text="找拖鞋">找拖鞋</button>
                 <button type="button" class="scenario-chip" data-text="别找了">别找了</button>
                 <button type="button" class="scenario-chip" data-text="去厨房">去厨房</button>
@@ -596,13 +593,11 @@
     <section class="panel body-panel is-empty" id="body-panel" data-source="unknown">
       <div class="panel-head">
         <div>
-          <span class="eyebrow">BODY CONTROL · DRIVE TELEMETRY</span>
           <h2>底盘电机与速度里程</h2>
         </div>
         <div class="panel-meta">
           <span class="status-chip status-unknown" id="body-source">等待 /odom</span>
           <span class="led" id="body-led"></span>
-          <span id="body-time">--:--:--</span>
         </div>
       </div>
 
@@ -687,7 +682,6 @@
     <section class="panel speaker-panel" id="speaker-panel" data-status="unknown">
       <div class="panel-head">
         <div>
-          <span class="eyebrow">AUDIO · BLUETOOTH SPEAKER</span>
           <h2>蓝牙音箱与语音播报</h2>
         </div>
         <div class="panel-meta">
@@ -741,7 +735,6 @@
 
           <div class="mic-block" id="mic-block" data-status="unknown">
             <div class="mic-head">
-              <span class="eyebrow">HFP MICROPHONE · BLUETOOTH</span>
               <span class="status-chip status-unknown" id="mic-state">未知</span>
             </div>
             <div class="mic-actions">
@@ -762,7 +755,6 @@
     <aside class="panel modules-panel">
       <div class="panel-head">
         <div>
-          <span class="eyebrow">MODULE REGISTRY</span>
           <h2>软件系统状态</h2>
         </div>
         <span class="muted" id="module-count">0 / 2</span>
@@ -773,7 +765,6 @@
     <section class="panel devices-panel">
       <div class="panel-head">
         <div>
-          <span class="eyebrow">HARDWARE BOM MATRIX · hardware/README.md</span>
           <h2>硬件模块状态</h2>
         </div>
         <span class="muted" id="device-count">0 / 10 正常</span>
@@ -784,7 +775,6 @@
     <section class="panel log-panel" id="ops-log-panel">
       <div class="panel-head">
         <div>
-          <span class="eyebrow">EVENT LOG · RING BUFFER 120</span>
           <h2>最近运行记录</h2>
         </div>
         <span class="muted" id="ops-event-count" title="内存环形缓冲，最多 120 条；服务重启后清空">0 条</span>
@@ -805,7 +795,6 @@
   <aside id="drawer" class="drawer" aria-hidden="true" aria-label="模块参数 drawer">
     <div class="drawer-head">
       <div>
-        <span class="eyebrow" id="drawer-kicker">MODULE</span>
         <h2 id="drawer-title">模块参数</h2>
         <p id="drawer-subtitle" class="muted">--</p>
       </div>
@@ -826,6 +815,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="dashboard.js?v=20261204a"></script>
+  <script src="dashboard.js?v=202612200150"></script>
 </body>
 </html>

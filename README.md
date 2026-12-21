@@ -117,7 +117,7 @@ Phone speech / HTTP text
 
 Type “stop looking” to cancel; if the target is not found, the robot keeps
 exploring or exits safely. Commands are entered as text on the handset page
-(or posted to `/api/voice` by any external ASR), so motor noise does not
+(or posted to `/api/command` by any external ASR), so motor noise does not
 degrade recognition; the Pi only receives text.
 
 ### 🧠 VLA inference center

@@ -170,8 +170,7 @@ body {
   padding: 18px 20px 12px;
   border-bottom: 1px solid rgba(125, 211, 252, 0.09);
 }
-.panel-head h2 { margin: 3px 0 0; font-size: 16px; letter-spacing: 0.04em; }
-.eyebrow { display: block; color: var(--cyan); font-family: var(--mono); font-size: 10px; letter-spacing: 0.22em; text-transform: uppercase; }
+.panel-head h2 { margin: 0; font-size: 16px; letter-spacing: 0.04em; }
 .panel-meta { display: flex; align-items: center; gap: 8px; color: var(--muted); font-family: var(--mono); font-size: 11px; }
 .muted { color: var(--muted); }
 .led { width: 7px; height: 7px; border-radius: 50%; background: var(--unknown); box-shadow: 0 0 10px currentColor; }
@@ -1000,7 +999,6 @@ body {
 .ops-event-code,
 .ops-live span,
 .speaker-fact span,
-.mic-block .eyebrow,
 .metric-chip,
 .module-stale,
 .param-unit,
@@ -1194,6 +1192,21 @@ body {
 .monitor-scenario .scenario-chip {
   padding: 2px 7px;
   font-size: 10px;
+}
+
+.monitor-scenario .scenario-latest {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(5, 12, 22, 0.55);
+  color: #cfe0f2;
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 @media (max-width: 760px) {

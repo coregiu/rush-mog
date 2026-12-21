@@ -124,7 +124,6 @@ edge_server:
       port: 80                     # 需要 root 或 CAP_NET_BIND_SERVICE
       stream_port: 8080
       root: ""                     # 空 = share/edge_server/web
-      sdcard_dir: ""               # /sdcard/* 映射目录，空则 404
       model_root: ""               # /model/* 映射目录，空 = share/edge_server/model
       # 静态页面/脚本/模型统一 Cache-Control: public, max-age=2592000（30 天）；
       # /api/*、/status、SSE、MJPEG 仍是 no-store。改页面后浏览器要 Ctrl-F5。
@@ -275,6 +274,7 @@ edge_server:
     tolerance_yaw: 0.25
     min_localization_quality: 0.35
     require_scan: true
+    scan_timeout_sec: 3.0
     stuck_timeout_sec: 6.0
     progress_min_m: 0.05
     blocked_timeout_sec: 5.0
@@ -338,7 +338,7 @@ edge_server:
     lidar_window_deg: 6.0
     prefer_lidar: true
     position_frame: "map"
-    track_max_age_sec: 1.0
+    track_max_age_sec: 3.0
     camera:
       width: 640
       height: 480
@@ -364,6 +364,8 @@ edge_server:
       # real_height_m 用于没有深度/雷达时的 bbox 高度估距。
       slipper:
         real_height_m: 0.08
+      person:
+        real_height_m: 1.65
 
   # ---------------------------------------------------------------- 搜索
   search:

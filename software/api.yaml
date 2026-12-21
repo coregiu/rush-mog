@@ -155,9 +155,11 @@ x-edge-network:
 x-edge-http:
   implementation: "edge_server/edge_server/edge_web.py（stdlib ThreadingHTTPServer）"
   method_filtering: |
-    `POST`：`/cmd`、`/cmd-button`、`/cmd-stick`、`/stop`、`/api/modules/report`、
-    `/api/modules/edge/params`、`/api/modules/{id}/params`。
-    `GET`：页面/静态资源、`/status`、`/api/body`、`/api/modules*`、`/stream`；
+    `POST`：`/cmd`、`/api/command`、`/api/modules/report`、`/api/modules/edge/params`、
+    `/api/modules/{id}/params`、`/api/speaker/*`、`/api/microphone/*`、`/api/yolo`、
+    `/api/center/handshake`。
+    `GET`：页面/静态资源、`/status`、`/api/body`、`/api/modules*`、`/api/command*`、
+    `/api/scenario`、`/stream`；
     以及 ROS 健康代理 `/api/modules/ros/health|params`。
   note: "控制类请求建议仍使用文档中的方法，避免中间代理/浏览器行为差异。"
 
@@ -619,64 +621,6 @@ paths:
               schema:
                 type: string
 
-  /sdcard/{path}:
-    get:
-      tags: [Edge Server]
-      summary: SD 卡静态资源（YOLO 模型/依赖）
-      description: |
-        从 SD 卡读取文件，例如：
-        - `/sdcard/tf.min.js`
-        - `/sdcard/coco-ssd.js`
-        - `/sdcard/models/coco-ssd/model.json`
-        - `/sdcard/models/coco-ssd/group1-shard1of1.bin`
-
-        `path` 是相对 SD 卡根目录的路径，允许包含 `/`；实际请求 URL 中
-        需要保留路径分隔符。SD 卡未挂载时返回 503。
-      operationId: edgeGetSdcardAsset
-      parameters:
-        - name: path
-          in: path
-          required: true
-          description: 相对 SD 卡根目录的文件路径，可包含子目录。
-          schema:
-            type: string
-          example: "models/coco-ssd/model.json"
-      responses:
-        '200':
-          description: 文件内容
-          content:
-            '*/*':
-              schema:
-                type: string
-                format: binary
-        '400':
-          description: 路径为空或包含 `..`
-          content:
-            text/plain:
-              schema:
-                type: string
-              example: "Bad Request"
-        '404':
-          description: 文件不存在
-          content:
-            text/plain:
-              schema:
-                type: string
-              example: "Sdcard Not Found The File"
-        '500':
-          description: 文件打开失败
-          content:
-            text/plain:
-              schema:
-                type: string
-        '503':
-          description: SD 卡未挂载
-          content:
-            text/plain:
-              schema:
-                type: string
-              example: "SD card not mounted"
-
   /stream:
     get:
       tags: [Edge Server]
@@ -840,130 +784,6 @@ paths:
                 too_long:
                   value: "command too long"
 
-  /cmd-button:
-    get:
-      tags: [Edge Server]
-      summary: 按钮命令（查询参数形式）
-      description: |
-        旧页面使用的按钮接口；与 `POST /cmd` 的 `button:` 消息共用
-        `edge_control.button_command()`。Pi Edge Server 同时接受 GET 查询参数
-        和 POST 表单，GET 是旧页面实际使用的方法。
-
-        有效 key：up/down/left/right/triangle/cross/square/circle/
-        l1/r1/l2/r2/start/select/stop。type 为 down/up（`stop` 为兼容写法）。
-        未知 key/type 会被忽略，但仍返回 200。
-      operationId: edgeCmdButton
-      deprecated: true
-      parameters:
-        - name: key
-          in: query
-          required: true
-          description: 按钮名称
-          schema:
-            type: string
-            enum:
-              - up
-              - down
-              - left
-              - right
-              - triangle
-              - cross
-              - square
-              - circle
-              - l1
-              - r1
-              - l2
-              - r2
-              - start
-              - select
-              - stop
-        - name: type
-          in: query
-          required: true
-          description: 按下/松开；`stop` 仅作为 `stop` 键的兼容写法
-          schema:
-            type: string
-            enum: [down, up, stop]
-      responses:
-        '200':
-          description: 已处理（未知 key/type 也会返回 200）
-        '400':
-          description: 缺少 key 或 type
-          content:
-            text/plain:
-              schema:
-                type: string
-              example: "400 Bad Request - Missing 'key' or 'type' parameter"
-
-  /cmd-stick:
-    get:
-      tags: [Edge Server]
-      summary: 左摇杆命令（查询参数形式）
-      description: |
-        旧页面使用的摇杆接口；与 `POST /cmd` 的 `stick:` 消息共用
-        `processCmdStick()`。仅接受 `stickId=left-analog`；
-        `stepValue` 必须是单个 0-9 数字。未知 stickId/direct 会静默忽略，
-        但仍返回 200。direct=stop 或 stepValue=0 时发送停止命令。
-      operationId: edgeCmdStick
-      deprecated: true
-      parameters:
-        - name: stickId
-          in: query
-          required: true
-          schema:
-            type: string
-            enum: [left-analog]
-        - name: direct
-          in: query
-          required: true
-          description: 摇杆方向；8 个斜向/直向 + stop
-          schema:
-            type: string
-            enum:
-              - stop
-              - up
-              - down
-              - left
-              - right
-              - uple
-              - uprt
-              - dnle
-              - dnrt
-        - name: stepValue
-          in: query
-          required: true
-          description: 速度/PWM 档位 0-9；0 等价停止
-          schema:
-            type: string
-            pattern: '^[0-9]$'
-      responses:
-        '200':
-          description: 已处理（未知方向也会返回 200）
-        '400':
-          description: 缺少 stickId/direct/stepValue
-          content:
-            text/plain:
-              schema:
-                type: string
-              example: "400 Bad Request - Missing 'stickId', 'direct' or 'stepValue' parameter"
-
-  /stop:
-    get:
-      tags: [Edge Server]
-      summary: 显式停车
-      description: |
-        清除 Edge Server 的持续运动状态，并向 STM32 发送 `0`。
-        页面 pagehide/断线兜底可调用；返回 `stopped`。
-      operationId: edgeStop
-      responses:
-        '200':
-          description: 已停车
-          content:
-            text/plain:
-              schema:
-                type: string
-              example: "stopped"
-
   /status:
     get:
       tags: [Edge Server]
@@ -985,7 +805,6 @@ paths:
                 free_heap: 734003200
                 free_psram: 0
                 camera: 1
-                sdcard: 1
                 motion_active: 0
                 serial_connected: true
                 encoder_ok: true
@@ -1484,7 +1303,7 @@ paths:
       tags: [Edge Server]
       summary: 统一命令入口（两层：atomic / scenario）
       description: |
-        所有控制入口统一成 command：手柄 `/cmd`、`/api/voice`、dashboard 文本、
+        所有控制入口统一成 command：index/dashboard 文本、手柄 `/cmd`、
         ROS `/edge/command` 都是它的适配器。请求支持单条、批量、自然语言三种：
 
         - `{command, args, source}`：结构化命令；
@@ -1588,90 +1407,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/CenterErrorResponse'
 
-  /api/voice:
-    get:
-      tags: [Edge Server]
-      summary: 语音找东西场景状态
-      description: |
-        返回 Edge Server 缓存的 `/center/scenario_status` 最近一帧，以及
-        `/edge/voice_command` 的在线/近一次文本。网页用它在语音寻找时显示
-        “正在找 / 找到了 / 没找到”。
-      operationId: edgeVoiceStatus
-      responses:
-        '200':
-          description: 语音场景状态
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EdgeVoiceStatus'
-        '503':
-          description: 语音场景功能未启用
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CenterErrorResponse'
-    post:
-      tags: [Edge Server]
-      summary: 发送语音文本（找东西 / 取消）
-      description: |
-        语音识别在手机/终端完成，这里只接收文本。支持 raw `text/plain`、
-        form `text=...`、JSON `{"text": "..."}` 三种请求体。文本会发布到
-        `/edge/voice_command`，由 `scenario_node` 解析并调用对应能力
-        （找物/跟随/取物），结果通过 `/body/say` 播报。
-
-        示例：
-        - `帮我找一下拖鞋` → 搜索 `slipper`
-        - `跟着我` → 跟随 `person`
-        - `把杯子拿给我` → 取物（机械臂未接入时降级）
-        - `别找了` / `别跟了` / `停止` → 取消当前场景
-      operationId: edgeVoiceCommand
-      requestBody:
-        required: true
-        content:
-          text/plain:
-            schema:
-              type: string
-              example: 帮我找一下拖鞋
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-              required: [text]
-              properties:
-                text: {type: string, example: 帮我找一下拖鞋}
-          application/json:
-            schema:
-              type: object
-              required: [text]
-              properties:
-                text: {type: string, example: 帮我找一下拖鞋}
-      responses:
-        '200':
-          description: 指令已发送
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EdgeVoiceCommandResponse'
-        '400':
-          description: 文本为空或过长
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CenterErrorResponse'
-        '503':
-          description: 语音场景功能未启用
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CenterErrorResponse'
-
   /api/scenario:
     get:
       tags: [Edge Server]
-      summary: 通用场景执行状态
+      summary: 场景执行状态
       description: |
-        返回 `/center/scenario_status` 最近一帧，以及通用场景输入的在线状态和
-        最近一次命令的 `last_source` / `last_dispatch`。与 `/api/voice` 返回同一份
-        场景状态，供 dashboard「实时监控信息」使用。
+        返回 `/center/scenario_status` 最近一帧，以及场景节点在线状态和
+        最近一次命令文本，供 index/dashboard 显示场景进度。场景指令统一通过
+        `POST /api/command` 提交。
       operationId: edgeScenarioStatus
       responses:
         '200':
@@ -1681,59 +1424,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/EdgeVoiceStatus'
         '503':
-          description: 场景执行接口未启用
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CenterErrorResponse'
-
-  /api/scenario/execute:
-    post:
-      tags: [Edge Server]
-      summary: 执行文本场景指令
-      description: |
-        通用场景执行接口的文本适配器。发布 `/edge/scenario_command`（JSON
-        `{text, source, request_id}`），由 `scenario_node` 统一解析：
-        找物/跟随/取物进入对应场景；建图/探索/导航/回家转交
-        `/center/mission_request`。支持 raw `text/plain`、form `text=...`、
-        JSON `{"text": "...", "source": "text"}`。
-      operationId: edgeScenarioExecute
-      requestBody:
-        required: true
-        content:
-          text/plain:
-            schema:
-              type: string
-              example: 找拖鞋
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-              required: [text]
-              properties:
-                text: {type: string, example: 找拖鞋}
-                source: {type: string, enum: [text, voice], default: text}
-          application/json:
-            schema:
-              type: object
-              required: [text]
-              properties:
-                text: {type: string, example: 找拖鞋}
-                source: {type: string, enum: [text, voice], default: text}
-      responses:
-        '200':
-          description: 指令已发送
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EdgeVoiceCommandResponse'
-        '400':
-          description: 文本为空或过长
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CenterErrorResponse'
-        '503':
-          description: 场景执行接口未启用
+          description: 场景状态接口未启用
           content:
             application/json:
               schema:
@@ -2842,7 +2533,6 @@ components:
         - free_heap
         - free_psram
         - camera
-        - sdcard
         - motion_active
       properties:
         uptime_ms:
@@ -2861,10 +2551,6 @@ components:
           type: integer
           enum: [0, 1]
           description: 最近 2s 内是否收到相机帧/生成 MJPEG
-        sdcard:
-          type: integer
-          enum: [0, 1]
-          description: Edge 配置的 /sdcard 映射目录是否存在
         motion_active:
           type: integer
           enum: [0, 1]
@@ -3156,21 +2842,6 @@ components:
         subscribers: {type: integer}
         last_text: {type: string, example: 帮我找一下拖鞋}
         age_ms: {type: integer, example: 120}
-        scenario:
-          allOf:
-            - $ref: '#/components/schemas/EdgeVoiceScenario'
-          nullable: true
-
-    EdgeVoiceCommandResponse:
-      type: object
-      required: [ok, accepted, text]
-      properties:
-        ok: {type: boolean, enum: [true]}
-        accepted: {type: boolean}
-        text: {type: string, example: 帮我找一下拖鞋}
-        message: {type: string, example: 语音指令已发送}
-        scenario_online: {type: boolean}
-        subscribers: {type: integer}
         scenario:
           allOf:
             - $ref: '#/components/schemas/EdgeVoiceScenario'
