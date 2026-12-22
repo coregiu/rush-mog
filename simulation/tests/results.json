@@ -1,0 +1,438 @@
+{
+  "at": "2026-12-22T06:24:46.026Z",
+  "results": [
+    {
+      "name": "health: firmware processes, links, clock, camera renderer",
+      "ok": true,
+      "skipped": false,
+      "info": "STM32 tick 2091, free heap 544 B, link RTT 252.79999999981374/158.20000000018626 µs",
+      "ms": 657
+    },
+    {
+      "name": "esp32: original web page, /status, LittleFS + SD card files",
+      "ok": true,
+      "skipped": false,
+      "info": "index 25595 B, /status {\"uptime_ms\":3953,\"free_heap\":236000,\"free_psram\":8257000,\"c",
+      "ms": 43
+    },
+    {
+      "name": "motion: up (1) forward",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd 1.44 m, right -0.06 m, yaw 6°",
+      "ms": 2135
+    },
+    {
+      "name": "motion: down (2) back",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd -1.44 m, right -0.05 m, yaw -6°",
+      "ms": 2125
+    },
+    {
+      "name": "motion: left (3) strafe left",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd 0.01 m, right -1.36 m, yaw -2°",
+      "ms": 2134
+    },
+    {
+      "name": "motion: right (4) strafe right",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd -0.00 m, right 1.36 m, yaw 2°",
+      "ms": 2090
+    },
+    {
+      "name": "motion: stick up-left (5) diagonal",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd 0.69 m, right -0.69 m, yaw 1°",
+      "ms": 2145
+    },
+    {
+      "name": "motion: stick up-right (6) diagonal",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd 0.69 m, right 0.65 m, yaw 2°",
+      "ms": 2093
+    },
+    {
+      "name": "motion: stick down-left (7) diagonal",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd -0.68 m, right -0.69 m, yaw -2°",
+      "ms": 2135
+    },
+    {
+      "name": "motion: stick down-right (8) diagonal",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd -0.70 m, right 0.67 m, yaw -1°",
+      "ms": 2121
+    },
+    {
+      "name": "motion: L1 (9) left turn",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd 0.21 m, right -0.11 m, yaw 66°",
+      "ms": 1426
+    },
+    {
+      "name": "motion: R1 (A) right turn",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd 0.19 m, right 0.08 m, yaw -58°",
+      "ms": 1387
+    },
+    {
+      "name": "motion: L2 (B) spin clockwise",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd -0.00 m, right -0.01 m, yaw -127°",
+      "ms": 1485
+    },
+    {
+      "name": "motion: R2 (C) spin counter-clockwise",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd 0.01 m, right -0.00 m, yaw 125°",
+      "ms": 1428
+    },
+    {
+      "name": "speed: stick step 3/6/9 -> PWM step/9 and increasing speed",
+      "ok": true,
+      "skipped": false,
+      "info": "3: 33% 0.43 m/s, 6: 67% 0.89 m/s, 9: 100% 1.36 m/s",
+      "ms": 6138
+    },
+    {
+      "name": "speed: triangle (E) faster / cross (F) slower",
+      "ok": true,
+      "skipped": false,
+      "info": "duty 55.5% -> E 66.6% -> F 55.5% (kept by keepalive)",
+      "ms": 2506
+    },
+    {
+      "name": "trim: square (G) slows left side -> curves left; release (I) restores",
+      "ok": true,
+      "skipped": false,
+      "info": "L 88.8% / R 99.9%, fwd 2.49 m, right -1.06 m, yaw 43°",
+      "ms": 3187
+    },
+    {
+      "name": "esp32 /stop endpoint stops a moving car",
+      "ok": true,
+      "skipped": false,
+      "info": "stopped, keepalive cleared",
+      "ms": 2295
+    },
+    {
+      "name": "collision: driving into a wall -> car stops, wheels spin, \"blocked\" flag",
+      "ok": true,
+      "skipped": false,
+      "info": "front x=1.951 m, speed 0.000 m/s, wheel surface 1.05/1.11/1.08/1.11 m/s",
+      "ms": 3073
+    },
+    {
+      "name": "collision: light box gets pushed, heavy crate does not move",
+      "ok": true,
+      "skipped": false,
+      "info": "light box pushed 1.28 m; heavy crate moved 2 mm, car blocked",
+      "ms": 5546
+    },
+    {
+      "name": "latency: button -> STM32 pins < 20 ms (p95)",
+      "ok": true,
+      "skipped": false,
+      "info": "UART->pins p50 3.31 / p95 5.91 ms; HTTP->pins p50 9.4 / p95 13.81 ms; physics step 295.8 µs",
+      "ms": 3624
+    },
+    {
+      "name": "camera: ESP32 MJPEG stream carries rendered frames (QVGA, >=15 fps, changes when moving)",
+      "ok": true,
+      "skipped": false,
+      "info": "20.0 fps over HTTP, 320x240, ~6 KB/frame, render 24.5 fps, pose->fb_get latency p50 59.52 ms",
+      "ms": 4815
+    },
+    {
+      "name": "camera: frozen-camera fault -> fb_get times out like the real driver",
+      "ok": true,
+      "skipped": false,
+      "info": "stream stalls while frozen, recovers after",
+      "ms": 22409
+    },
+    {
+      "name": "vision: coco-ssd (model from the SD card) finds the chair in the camera image",
+      "ok": true,
+      "skipped": false,
+      "info": "chair 93% at [92,2,125,129], ground truth bbox [103,0,114,128], 782 ms",
+      "ms": 11370
+    },
+    {
+      "name": "audio: motion command plays JQ6500 track 1 (firmware behaviour)",
+      "ok": true,
+      "skipped": false,
+      "info": "JQ6500 frames +4, track 1, volume 30",
+      "ms": 1200
+    },
+    {
+      "name": "fault: one lost \"\\n\" on the UART merges \"1\"+\"1\" into \"11\" -> 11 % speed (firmware has no resync)",
+      "ok": true,
+      "skipped": false,
+      "info": "duty after the lost byte: 11.1 % (should be 100 %) - reproduces the bug",
+      "ms": 1749
+    },
+    {
+      "name": "record / replay: same UART input reproduces the trajectory",
+      "ok": true,
+      "skipped": false,
+      "info": "32 UART writes, 3.2 s, max deviation 1.1 cm",
+      "ms": 7595
+    },
+    {
+      "name": "ui: viewer page + clicking the original page \"up\" button inside it drives the car",
+      "ok": true,
+      "skipped": false,
+      "info": "fwd 1.45 m, right -0.06 m, yaw 6°; HUD shows \"位置x -1.05  z -0.06 m朝向6°速度0.00 m/s（前 0.0…\"",
+      "ms": 6971
+    },
+    {
+      "name": "agent: closed-loop turn / move / go_to accuracy",
+      "ok": true,
+      "skipped": false,
+      "info": "turn 90° err 2.0° 562 ms; turn -135° err 1.0° 834 ms; turn 180° err 1.0° 991 ms; turn 30° err 1.8° 360 ms; forward 1 m -> 1.05 m 1202 ms; left 0.5 m -> 0.5 m 911 ms; backward 0.6 m -> 0.6 m 901 ms; go_to err 0.04 m 2706 ms",
+      "ms": 9881
+    },
+    {
+      "name": "agent: rule fast path \"前进1米然后左转90度\" starts moving without an LLM",
+      "ok": true,
+      "skipped": false,
+      "info": "first action 3 ms, total 1647 ms, x +1.03 m, heading 94°",
+      "ms": 2166
+    },
+    {
+      "name": "agent: find + approach the ball (living room), reflex keeps the gap",
+      "ok": true,
+      "skipped": false,
+      "info": "4.92 s, car-ball centre 0.50 m, front gap 0.24 m",
+      "ms": 5780
+    },
+    {
+      "name": "vision: detector + monocular ranging scored against ground truth (simcam, yolox)",
+      "ok": true,
+      "skipped": false,
+      "info": "simcam: recall 0.54 precision 0.95 range p50 11% bearing 0.5°; yolox_tiny: recall 0.27 precision 0.46 range p50 5% 92 ms/frame (rendered objects are toy-like: low recall)",
+      "ms": 24008
+    },
+    {
+      "name": "agent: YOLOX on the camera stream finds and faces the chair",
+      "ok": true,
+      "skipped": false,
+      "info": "found chair 2.51 m left 2° in 2.38 s (yolox_tiny). x=-2.2 z=0 heading=11°; truth: chair1 at 2.719 m, bearing 0.6°",
+      "ms": 3089
+    },
+    {
+      "name": "agent: LLM plan is executed while it is still streaming",
+      "ok": true,
+      "skipped": false,
+      "info": "first action 825 ms (TTFT 323 ms), model done 3348 ms, task 6544 ms, closure error 0.07 m",
+      "ms": 7106
+    },
+    {
+      "name": "agent: reflex stop cancels the plan and the LLM replans",
+      "ok": true,
+      "skipped": false,
+      "info": "move:stop → move:ok, 3572 ms: 前方有墙，已后退 0.3 米",
+      "ms": 4096
+    },
+    {
+      "name": "agent: claude-cli provider (Claude Code CLI, subscription) speaks stream-json and its plan runs",
+      "ok": true,
+      "skipped": false,
+      "info": "2 CLI calls (TTFT 114 / 144 ms, 418 / 204 ms incl. process start), move → move: 走完了两段，回到了起点附近",
+      "ms": 2589
+    },
+    {
+      "name": "agent: stop aborts a running task within 100 ms and cuts the motors",
+      "ok": true,
+      "skipped": false,
+      "info": "aborted in 49 ms, motors off, at rest after 0.5 s (0.001 m/s)",
+      "ms": 1672
+    },
+    {
+      "name": "outdoor: Sculta park loads (terrain + assets), physics stays in budget, the camera sees it",
+      "ok": true,
+      "skipped": false,
+      "info": "378 objects (375 Sculta), terrain 161² samples; physics step 547.2 µs; camera sees sports ball, cardboard box (light), stop sign",
+      "ms": 10248
+    },
+    {
+      "name": "outdoor: terrain physics - grip by ground, hill climb, steep mound, ditch, a stopped car creeps on a slope",
+      "ok": true,
+      "skipped": false,
+      "info": "2 s run: gravel 2.68 m, sand 2.36 m; hill +1.39 m in 7 s; mound: +0.28 m, deflected to x=-22.0; ditch: stuck at x=14.3 on mud/mud/mud/mud; stopped on the slope: crept 0.27 m in 3 s; fence post: contacts fence1, blocked",
+      "ms": 31670
+    },
+    {
+      "name": "outdoor: agent holds its heading across the footbridge, finds the stop sign and stops in front of it",
+      "ok": true,
+      "skipped": false,
+      "info": "bridge: moved forward 7.97 m (asked 8) in 6.47 s. x=15.97 z=-0.09 heading=-8°… ended x=15.97 z=-0.09; found stop sign 7.75 m left 0.7° in 5.35 s (simcam). x=-0.01…; approach (gap 1 m) stopped 1.34 / 1.36 m from the sign",
+      "ms": 28150
+    },
+    {
+      "name": "maps: layout check (nothing inside anything else, start and views free, every room reachable), also after random layouts",
+      "ok": true,
+      "skipped": false,
+      "info": "apartment 71 objects, 60 m² drivable; office 85 objects, 73 m² drivable; warehouse 52 objects, 246 m² drivable; supermarket 48 objects, 149 m² drivable; city_block 92 objects, 1719 m² drivable",
+      "ms": 3192
+    },
+    {
+      "name": "maps: apartment loads, physics in budget, camera >= 15 fps, labelled things in view",
+      "ok": true,
+      "skipped": false,
+      "info": "24.5 fps, physics step 69.7 µs, ground laminate; camera sees bed, cardboard box (light), chair, couch, dining table, potted plant, sports ball, suitcase, toilet",
+      "ms": 8655
+    },
+    {
+      "name": "maps: office loads, physics in budget, camera >= 15 fps, labelled things in view",
+      "ok": true,
+      "skipped": false,
+      "info": "25 fps, physics step 62.2 µs, ground carpet; camera sees bottle, cardboard box, chair, couch, cup, dining table, potted plant, sports ball",
+      "ms": 8347
+    },
+    {
+      "name": "maps: warehouse loads, physics in budget, camera >= 15 fps, labelled things in view",
+      "ok": true,
+      "skipped": false,
+      "info": "19 fps, physics step 66.4 µs, ground concrete; camera sees cardboard box, chair, sports ball, wooden crate",
+      "ms": 7862
+    },
+    {
+      "name": "maps: supermarket loads, physics in budget, camera >= 15 fps, labelled things in view",
+      "ok": true,
+      "skipped": false,
+      "info": "24.5 fps, physics step 55.1 µs, ground tile; camera sees apple, sports ball",
+      "ms": 6415
+    },
+    {
+      "name": "maps: city_block loads, physics in budget, camera >= 15 fps, labelled things in view",
+      "ok": true,
+      "skipped": false,
+      "info": "24.5 fps, physics step 58.4 µs, ground asphalt; camera sees bench, bird, bottle, car, cardboard box, dining table, fire hydrant, sports ball, stop sign",
+      "ms": 16521
+    },
+    {
+      "name": "maps: kerb stops the car, its ramp does not; the sofa is hit and named",
+      "ok": true,
+      "skipped": false,
+      "info": "kerb: z 3.35; ramp: up on the pavement at y 0.12; drove into the sofa",
+      "ms": 13974
+    },
+    {
+      "name": "old car: no pose, speed, \"blocked\" or distance reaches the agent; move / turn / go_to run on the model",
+      "ok": true,
+      "skipped": false,
+      "info": "1 m -> 0.98 m, 90° -> 80°, back at the start within 16 cm",
+      "ms": 4616
+    },
+    {
+      "name": "old car: without a detector model the switch is refused and nothing changes",
+      "ok": true,
+      "skipped": false,
+      "info": "refused, still full + simcam",
+      "ms": 90
+    },
+    {
+      "name": "old car: finds the ball with the camera alone and drives up to it",
+      "ok": true,
+      "skipped": false,
+      "info": "7.1 s, car-ball centre 0.30 m, no odometry, no distance sensor",
+      "ms": 8563
+    },
+    {
+      "name": "randomize: seeded domain randomization (physics, network, appearance, layout) is reproducible",
+      "ok": true,
+      "skipped": false,
+      "info": "seed 42: mu 0.437, 10.4549 V, spread ±3.2%, Wi-Fi 23+15 ms; reset restores nominal",
+      "ms": 620
+    },
+    {
+      "name": "robustness: closed-loop skills hold their accuracy on 6 randomized cars",
+      "ok": true,
+      "skipped": false,
+      "info": "worst turn 6.0°, move 3.0 cm, go_to 10.5 cm (turn°/move/go_to): #1 11.9V mu0.51: 6.0°/1/4cm; #2 12.4V mu0.54: 1.5°/2/4cm; #3 10.5V mu0.57: 0.5°/1/4cm; #4 11.0V mu0.60: 1.9°/1/4cm; #5 11.5V mu0.62: 2.0°/1/4cm; #6 12.0V mu0.65: 5.3°/3/11cm",
+      "ms": 38961
+    },
+    {
+      "name": "fault: poor Wi-Fi (60±40 ms, 2% retries) - skills still finish accurately",
+      "ok": true,
+      "skipped": false,
+      "info": "turn error 3.0° in 2901 ms, move 0.8 m in 1850 ms, command latency p50 69.4 / max 577.4 ms",
+      "ms": 9833
+    },
+    {
+      "name": "fault: Wi-Fi drops while driving - agent reports it, stop gets through as soon as the link is back",
+      "ok": true,
+      "skipped": false,
+      "info": "while the link was down the car drove on (0.58 m/s, firmware keep-alive, no failsafe); motors off 66 ms after the link returned; agent: \"ERROR: ESP /cmd timeout (900 ms): Wi-Fi link down?. x=-2.35 z=-0.04 heading=5°…\"; car ended at x=-2.27 (asked to stop at -2.4)",
+      "ms": 3101
+    },
+    {
+      "name": "fault: odometry stream dies mid-move - reflex stops the car",
+      "ok": true,
+      "skipped": false,
+      "info": "REFLEX STOP: odometry lost (no pose samples): stopped. x=-2.47 z=-0.01 heading=1…, stopped at x=-2.48 after 913 ms",
+      "ms": 1955
+    },
+    {
+      "name": "fault: dead front ToF - driving into the wall is caught by the \"blocked\" reflex",
+      "ok": true,
+      "skipped": false,
+      "info": "REFLEX STOP: blocked: wheels turn but the car does not move (touching block_wall). x=1.8 z… (with a working ToF it stops 0.18 m before the wall)",
+      "ms": 3377
+    },
+    {
+      "name": "fault: weak battery (9.6 V, 0.3 Ω sag) - closed loop still lands on the distance, just slower",
+      "ok": true,
+      "skipped": false,
+      "info": "12 V: 1.2 m in 2377 ms; 9.6 V sagging: 1.19 m in 1527 ms (terminal 9.56 V)",
+      "ms": 4952
+    },
+    {
+      "name": "fault: camera 250 ms late + 30% frames lost - still finds and reaches the ball",
+      "ok": true,
+      "skipped": false,
+      "info": "ball reached in 12.7 s (car-ball 0.55 m); frozen camera: \"camera: no frames for 1.5 s (stream frozen or disconnected),…\" after 1500 ms",
+      "ms": 15079
+    },
+    {
+      "name": "drive log: sim recording replays within 5 cm; a different car shows up; fit recovers its battery voltage",
+      "ok": false,
+      "error": "replay of the same car: ATE 0.0817 m",
+      "ms": 87272
+    },
+    {
+      "name": "calibrate: on a different car the calibrated open-loop model beats the default one (real-car mode, no odometry)",
+      "ok": true,
+      "skipped": false,
+      "info": "model: v9 1.009 m/s (nominal 1.34), spin9 254.3°/s, strafe x0.948, 47 s to calibrate; 1 m + 90° open loop: default model 0.71 m / 61°, calibrated 0.98 m / 90°",
+      "ms": 55756
+    },
+    {
+      "name": "vision: YOLOX fine-tuned on auto-labelled sim images vs the stock model (held-out living room)",
+      "ok": true,
+      "skipped": false,
+      "info": "stock yolox_tiny: recall 0.45 precision 0.67; fine-tuned: recall 0.77 precision 0.89, range p50 10%, 83 ms/frame",
+      "ms": 33847
+    },
+    {
+      "name": "agent: fine-tuned YOLOX on the camera stream finds and reaches the ball",
+      "ok": true,
+      "skipped": false,
+      "info": "6.9 s, car-ball centre 0.50 m (stock YOLOX does not recognise the ball)",
+      "ms": 7866
+    }
+  ]
+}

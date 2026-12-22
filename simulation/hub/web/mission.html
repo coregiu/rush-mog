@@ -1,0 +1,272 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Mission replay</title>
+<!-- Frame renderer for tools/mission/render.js: re-renders a recorded agent mission from the car's
+     onboard camera at full resolution and lays the planner / skill / metrics overlay over it.
+     Driven frame by frame: window.mission.init(rec) then window.mission.frame(tMs, sensorJpegB64). -->
+<script type="importmap">{ "imports": { "three": "/vendor/three.module.js", "three/addons/": "/vendor/jsm/" } }</script>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1280px; height: 720px; overflow: hidden; background: #0b0f14; color: #dfe7ef;
+    font: 13px/1.35 "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif; }
+  #fpv { position: absolute; left: 0; top: 0; width: 880px; height: 660px; }
+  #fpv canvas { display: block; }
+  .tag { position: absolute; background: rgba(8,12,18,.62); border-radius: 6px; padding: 5px 9px; }
+  #title { left: 10px; top: 10px; font-size: 14px; font-weight: 600; max-width: 640px; }
+  #title small { display: block; font-weight: 400; color: #b5c4d3; font-size: 11px; line-height: 1.3; margin-top: 2px; }
+  #clock { right: 410px; top: 10px; text-align: right; font: 600 15px Consolas, monospace; }
+  #clock small { display: block; font: 12px Consolas, monospace; color: #9fb3c8; }
+  #skill { left: 10px; bottom: 72px; font-size: 16px; font-weight: 600; display: none; }
+  #skill .args { font: 13px Consolas, monospace; color: #ffd479; font-weight: 400; }
+  #think { left: 50%; top: 46%; transform: translate(-50%,-50%); font-size: 18px; display: none; color: #fff; padding: 10px 18px;
+    border: 1px solid rgba(217,119,87,.7); }
+  #banner { left: 60px; width: 760px; bottom: 76px; font-size: 22px; font-weight: 700; display: none; padding: 10px 18px; background: rgba(8,12,18,.78); }
+  #hud { position: absolute; left: 0; top: 660px; width: 880px; height: 60px; background: #111821; border-top: 1px solid #22303f;
+    display: grid; grid-template-columns: repeat(8, 1fr); padding: 6px 8px; gap: 4px; }
+  #hud div { font: 11px Consolas, monospace; color: #8aa0b6; }
+  #hud b { display: block; font: 600 15px Consolas, monospace; color: #e8f0f7; white-space: nowrap; }
+  #side { position: absolute; left: 880px; top: 0; width: 400px; height: 720px; border-left: 1px solid #22303f; background: #0e141b; }
+  #side h3 { margin: 0; padding: 7px 10px 4px; font-size: 12px; color: #d97757; letter-spacing: .5px; font-weight: 600; }
+  #llm { height: 262px; overflow: hidden; padding: 0 10px; display: flex; flex-direction: column; justify-content: flex-end; }
+  .call { margin: 3px 0 6px; }
+  .call .hd { font: 11px Consolas, monospace; color: #8aa0b6; }
+  .call pre { margin: 2px 0 0; white-space: pre-wrap; word-break: break-all; font: 12px/1.35 Consolas, monospace; color: #e8f0f7;
+    background: #151e28; border-left: 3px solid #d97757; padding: 4px 6px; }
+  .call pre .say { color: #9fe0b0; }
+  .call pre .done { color: #ffd479; }
+  .call pre .cursor { background: #d97757; color: #d97757; }
+  #steps { height: 196px; overflow: hidden; padding: 0 10px; display: flex; flex-direction: column; justify-content: flex-end; }
+  .st { font: 12px/1.3 Consolas, monospace; margin: 1px 0; padding: 2px 4px; border-radius: 3px; }
+  .st .n { color: #8aa0b6; } .st .nm { color: #7cc4ff; font-weight: 600; } .st .r { color: #b7c6d4; }
+  .st.run { background: #1d2a1a; } .st.ok .ic { color: #6fd08c; } .st.bad .ic { color: #ff6b6b; } .st.run .ic { color: #ffd479; }
+  #bottom { display: grid; grid-template-columns: 200px 200px; height: 190px; border-top: 1px solid #22303f; }
+  #bottom > div { position: relative; }
+  #sensor { width: 186px; height: 140px; margin: 0 7px; background: #000; object-fit: cover; display: block; }
+  #map { margin: 0 7px; display: block; }
+  .cap { font: 10px Consolas, monospace; color: #8aa0b6; padding: 2px 8px; }
+  #stats { padding: 7px 10px 2px; font: 12px Consolas, "Microsoft YaHei", monospace; color: #b5c4d3; border-bottom: 1px solid #22303f; }
+  #stats b { color: #e8f0f7; }
+</style>
+</head>
+<body>
+<div id="fpv"></div>
+<div class="tag" id="title"></div>
+<div class="tag" id="clock"></div>
+<div class="tag" id="skill"></div>
+<div class="tag" id="think"></div>
+<div class="tag" id="banner"></div>
+<div id="hud"></div>
+<div id="side">
+  <div id="stats"></div>
+  <h3>大模型决策（本机 Claude Code CLI）</h3>
+  <div id="llm"></div>
+  <h3>原子能力调用（本地闭环技能）</h3>
+  <div id="steps"></div>
+  <div id="bottom">
+    <div><h3>ESP32 实拍流</h3><img id="sensor"><div class="cap" id="sensorCap"></div></div>
+    <div><h3>轨迹（俯视）</h3><canvas id="map" width="186" height="140"></canvas><div class="cap" id="mapCap"></div></div>
+  </div>
+</div>
+<script type="module">
+import { World3D, THREE } from '/world3d.js';
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const GROUND = { grass: '草地', dirt: '土路', gravel: '碎石', mud: '泥地', sand: '沙地', wood: '木板', floor: '地面' };
+const SKILL_ZH = { move: '平移', turn: '转向', turn_to: '转到朝向', go_to: '前往', find: '寻找', approach: '靠近', look: '观察', snapshot: '拍照', state: '状态', stop: '停车', wait: '等待' };
+let rec, world, renderer, W = 880, H = 660;
+
+// binary search: last element with .t <= t
+function at(arr, t) {
+  let lo = 0, hi = arr.length - 1, r = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (arr[m].t <= t) { r = m; lo = m + 1; } else hi = m - 1; }
+  return r;
+}
+const lerp = (a, b, k) => a + (b - a) * k;
+
+function init(r) {
+  rec = r;
+  world = new World3D({ shadows: true });
+  world.load(rec.scene, rec.car);
+  renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05 * (world.appearance?.exposure ?? 1);
+  $('fpv').appendChild(renderer.domElement);
+  world.camera.aspect = W / H;
+  world.camera.updateProjectionMatrix();
+  $('title').innerHTML = `${esc(rec.task.title)}<small>${esc(rec.task.instruction)}</small>`;
+  // object poses are stored only when they change: replay them cumulatively
+  rec.objState = {};
+  rec.objIdx = 0;
+  // map bounds from the car path
+  const ps = rec.poses.map(p => p.car.p);
+  const xs = ps.map(p => p[0]), zs = ps.map(p => p[2]);
+  const pad = 3, x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, z0 = Math.min(...zs) - pad, z1 = Math.max(...zs) + pad;
+  rec.map = { x0, x1, z0, z1, k: Math.min(186 / (z1 - z0), 140 / (x1 - x0)) };
+  rec.labelled = rec.scene.objects.filter(o => o.label && ['fire hydrant', 'stop sign', 'sports ball', 'bench', 'dining table'].includes(o.label));
+  // wait for the GLB asset library (outdoor scenes) to be placed
+  return Promise.resolve(world.ready).then(() => ({ ok: true, objects: rec.scene.objects.length }));
+}
+
+function poseAt(t) {
+  const i = at(rec.poses, t);
+  if (i < 0) return rec.poses[0];
+  const a = rec.poses[i], b = rec.poses[i + 1];
+  if (!b) return a;
+  const k = Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t)));
+  const qa = new THREE.Quaternion(...a.car.q), qb = new THREE.Quaternion(...b.car.q);
+  qa.slerp(qb, k);
+  return { simTime: lerp(a.simTime, b.simTime, k), car: { p: a.car.p.map((v, j) => lerp(v, b.car.p[j], k)), q: [qa.x, qa.y, qa.z, qa.w], wa: a.car.wa.map((v, j) => lerp(v, b.car.wa[j], k)) } };
+}
+
+function applyObjects(t) {
+  // poses are replayed forward only (frames are rendered in order)
+  const o = {};
+  while (rec.objIdx < rec.poses.length && rec.poses[rec.objIdx].t <= t) { Object.assign(o, rec.poses[rec.objIdx].o); rec.objIdx++; }
+  if (Object.keys(o).length) world.applyPose({ o });
+}
+
+function fmtS(ms) { return (ms / 1000).toFixed(1) + ' s'; }
+
+function renderLLM(t, ev) {
+  // one block per planning call; the answer is revealed between first token and end
+  const calls = [];
+  for (const e of ev) {
+    if (e.type === 'llm_request') calls.push({ round: e.round, t0: e.t, prompt: e.prompt });
+    const c = calls[calls.length - 1];
+    if (!c) continue;
+    if (e.type === 'llm_first_token') { c.tf = e.t; c.ttft = e.ms; }
+    if (e.type === 'llm_end') { c.te = e.t; c.ms = e.ms; c.text = e.text || ''; c.usage = e.usage; }
+  }
+  const full = rec.events.filter(e => e.type === 'llm_end');
+  const html = calls.slice(-3).map((c) => {
+    const end = full.find(e => e.round === c.round && e.t >= c.t0);
+    const text = (end && end.text || '').trim();
+    let shown = '', cursor = false;
+    if (c.te != null) shown = text;
+    else if (c.tf != null && end) { const k = (t - c.tf) / Math.max(1, end.t - c.tf); shown = text.slice(0, Math.floor(text.length * k)); cursor = true; }
+    const lines = shown.split('\n').map(l => {
+      const s = esc(l);
+      if (/"say"/.test(l)) return `<span class="say">${s}</span>`;
+      if (/"done"|"continue"/.test(l)) return `<span class="done">${s}</span>`;
+      return s;
+    }).join('\n');
+    const info = c.te != null ? `首字 ${c.ttft} ms · 总 ${c.ms} ms${c.usage ? ` · ${c.usage.inTokens}→${c.usage.outTokens} tok` : ''}` : c.tf != null ? `首字 ${c.ttft} ms · 输出中…` : `请求中 ${fmtS(t - c.t0)}`;
+    return `<div class="call"><div class="hd">第 ${c.round} 轮规划 · ${info}</div><pre>${lines || '…'}${cursor ? '<span class="cursor">▌</span>' : ''}</pre></div>`;
+  }).join('');
+  $('llm').innerHTML = html;
+  const pending = calls.length && calls[calls.length - 1].tf == null && calls[calls.length - 1].te == null ? calls[calls.length - 1] : null;
+  $('think').style.display = pending ? 'block' : 'none';
+  if (pending) $('think').textContent = `Claude 规划中（第 ${pending.round} 轮）… ${fmtS(t - pending.t0)}`;
+  return calls;
+}
+
+function renderSteps(t, ev) {
+  const st = [];
+  for (const e of ev) {
+    if (e.type === 'step_start') st.push({ idx: e.idx, name: e.name, args: e.args, t0: e.t });
+    if (e.type === 'step_end') { const s = st.find(x => x.idx === e.idx && x.ok == null); if (s) { s.ok = e.ok; s.text = e.text; s.ms = e.ms; } }
+    if (e.type === 'say') st.push({ say: e.text });
+  }
+  $('steps').innerHTML = st.slice(-9).map(s => {
+    if (s.say) return `<div class="st"><span class="r" style="color:#9fe0b0">💬 ${esc(s.say)}</span></div>`;
+    const cls = s.ok == null ? 'run' : s.ok ? 'ok' : 'bad';
+    const ic = s.ok == null ? '▶' : s.ok ? '✔' : '✘';
+    const args = Object.entries(s.args || {}).map(([k, v]) => `${k}=${typeof v === 'number' ? +v.toFixed(2) : v}`).join(', ');
+    const res = s.ok == null ? `运行中 ${fmtS(t - s.t0)}` : `${(s.ms / 1000).toFixed(1)} s · ${esc(String(s.text || '').slice(0, 70))}`;
+    return `<div class="st ${cls}"><span class="ic">${ic}</span> <span class="n">#${s.idx}</span> <span class="nm">${s.name}</span>(${esc(args)})<br><span class="r">　 ${res}</span></div>`;
+  }).join('');
+  const cur = [...st].reverse().find(s => !s.say && s.ok == null);
+  $('skill').style.display = cur ? 'block' : 'none';
+  if (cur) $('skill').innerHTML = `▶ ${SKILL_ZH[cur.name] || cur.name} <span class="args">${cur.name}(${esc(Object.entries(cur.args || {}).map(([k, v]) => `${k}=${v}`).join(', '))})</span>`;
+  return st.filter(s => !s.say);
+}
+
+function renderMap(t, pose) {
+  const c = $('map').getContext('2d'), m = rec.map;
+  // world x (forward) points up, z (right) points right
+  const P = (x, z) => [93 + (z - (m.z0 + m.z1) / 2) * m.k, 70 - (x - (m.x0 + m.x1) / 2) * m.k];
+  c.fillStyle = '#16212b'; c.fillRect(0, 0, 186, 140);
+  if (rec.scene.landmarks && rec.scene.landmarks.ditch) {
+    c.strokeStyle = '#2c5a7a'; c.lineWidth = 3; c.beginPath();
+    for (let z = m.z0; z <= m.z1; z += 0.5) { const [px, py] = P(13 + 1.5 * Math.sin(z / 7), z); z === m.z0 ? c.moveTo(px, py) : c.lineTo(px, py); }
+    c.stroke();
+  }
+  c.font = '9px Consolas'; c.fillStyle = '#8aa0b6';
+  for (const o of rec.labelled) {
+    const [px, py] = P(o.pos[0], o.pos[2]);
+    if (px < 0 || px > 186 || py < 0 || py > 140) continue;
+    c.fillStyle = '#ffd479'; c.fillRect(px - 2, py - 2, 4, 4);
+    c.fillStyle = '#8aa0b6'; c.fillText(o.label.replace('fire ', '').replace('sports ', ''), px + 3, py - 3);
+  }
+  const n = at(rec.poses, t);
+  c.strokeStyle = '#d97757'; c.lineWidth = 1.5; c.beginPath();
+  for (let i = 0; i <= n; i += 3) { const [px, py] = P(rec.poses[i].car.p[0], rec.poses[i].car.p[2]); i === 0 ? c.moveTo(px, py) : c.lineTo(px, py); }
+  c.stroke();
+  const q = new THREE.Quaternion(...pose.car.q), e = new THREE.Euler().setFromQuaternion(q, 'YXZ');
+  const [cx, cy] = P(pose.car.p[0], pose.car.p[2]);
+  c.save(); c.translate(cx, cy); c.rotate(-e.y);
+  c.fillStyle = '#fff'; c.beginPath(); c.moveTo(0, -6); c.lineTo(4, 4); c.lineTo(-4, 4); c.closePath(); c.fill();
+  c.restore();
+  $('mapCap').textContent = `x ${pose.car.p[0].toFixed(2)}  z ${pose.car.p[2].toFixed(2)}  y ${pose.car.p[1].toFixed(2)} m`;
+}
+
+function renderHud(t, pose, calls, steps) {
+  const h = rec.huds[Math.max(0, at(rec.huds, t))] || {};
+  const m = rec.metrics[Math.max(0, at(rec.metrics, t))] || {};
+  const car = h.car || {};
+  const rpm = (car.wheels || []).map(w => Math.round(Math.abs(w.rpm || 0)));
+  const items = [
+    ['速度', `${(car.speed || 0).toFixed(2)} m/s`],
+    ['航向', `${Math.round((car.yaw || 0) * 180 / Math.PI)}°`],
+    ['俯仰/横滚', `${(car.pitchDeg || 0).toFixed(1)}° / ${(car.rollDeg || 0).toFixed(1)}°`],
+    ['地面', `${car.ground ? [...new Set(car.ground.filter(Boolean))].map(g => GROUND[g] || g).join('/') || '离地' : '-'}`],
+    ['轮速 rpm', rpm.length ? rpm.join(' ') : '-'],
+    ['物理步长', `${m.physStepUs != null ? Math.round(m.physStepUs) : '-'} µs`],
+    ['指令→GPIO', `${m.cmdToGpioMs ? m.cmdToGpioMs.p50.toFixed(0) : '-'} ms`],
+    ['里程', `${(car.odometer || 0).toFixed(1)} m`],
+  ];
+  $('hud').innerHTML = items.map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join('');
+  const done = rec.events.find(e => e.type === 'done' && e.t <= t);
+  const started = rec.events.find(e => e.type === 'start');
+  const el = started ? Math.max(0, (done ? done.t : t) - started.t) : 0;
+  $('clock').innerHTML = `任务 ${fmtS(el)}<small>视频 ${fmtS(t)} · 仿真 ${pose.simTime.toFixed(1)} s</small>`;
+  const ended = calls.filter(c => c.te != null);
+  const llmMs = ended.reduce((a, c) => a + c.ms, 0);
+  const tok = ended.reduce((a, c) => [a[0] + (c.usage?.inTokens || 0), a[1] + (c.usage?.outTokens || 0)], [0, 0]);
+  const ok = steps.filter(s => s.ok === true).length, bad = steps.filter(s => s.ok === false).length;
+  $('stats').innerHTML = `大模型 <b>${calls.length}</b> 次 · 累计 <b>${fmtS(llmMs)}</b> · <b>${tok[0]}</b>→<b>${tok[1]}</b> tok<br>技能 <b>${steps.length}</b> 次（✔${ok} ✘${bad}） · 相机流 <b>${m.camStreamFps ?? '-'}</b> fps · 帧延迟 <b>${m.camFrameLatencyMs ? Math.round(m.camFrameLatencyMs.p50) : '-'}</b> ms`;
+  $('banner').style.display = done ? 'block' : 'none';
+  if (done) {
+    $('banner').style.color = done.ok ? '#6fd08c' : '#ff6b6b';
+    $('banner').innerHTML = `${done.ok ? '✔ 任务完成' : '✘ 任务未完成'}<div style="font-size:13px;font-weight:400;color:#dfe7ef;line-height:1.45;margin-top:4px">${esc(done.summary)}</div>`;
+  }
+}
+
+async function frame(t, sensorB64, sensorAgeMs) {
+  const pose = poseAt(t);
+  world.applyPose(pose);
+  applyObjects(t);
+  renderer.render(world.scene, world.camera);
+  const ev = rec.events.filter(e => e.t <= t);
+  const calls = renderLLM(t, ev);
+  const steps = renderSteps(t, ev);
+  renderHud(t, pose, calls, steps);
+  renderMap(t, pose);
+  if (sensorB64) $('sensor').src = 'data:image/jpeg;base64,' + sensorB64;
+  $('sensorCap').textContent = sensorB64 ? `320×240 MJPEG · 帧龄 ${sensorAgeMs} ms` : '无画面';
+  if (sensorB64) await $('sensor').decode().catch(() => {});
+  return true;
+}
+
+window.mission = { init, frame };
+window.missionReady = true;
+</script>
+</body>
+</html>

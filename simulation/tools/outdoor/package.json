@@ -1,0 +1,7 @@
+{
+  "name": "rushmog-outdoor-assets",
+  "private": true,
+  "description": "Builds the outdoor scene assets with Sculta (node build_assets.mjs)",
+  "type": "module",
+  "dependencies": { "sculta-3d": "0.4.6" }
+}

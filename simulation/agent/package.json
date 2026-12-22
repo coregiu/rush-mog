@@ -1,0 +1,16 @@
+{
+  "name": "rush-mog-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Rush-MOG agent loop: local closed-loop skills orchestrated by a local or cloud LLM",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
+    "jpeg-js": "^0.4.4",
+    "onnxruntime-node": "^1.31.1"
+  }
+}

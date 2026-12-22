@@ -1,0 +1,20 @@
+{
+  "name": "rush-mog-sim-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Rush-MOG simulator hub: physics world, process supervisor, sim API",
+  "main": "hub.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node --max-old-space-size=128 --max-semi-space-size=4 hub.js"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.14.0",
+    "three": "^0.170.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12",
+    "puppeteer-core": "^23.10.0"
+  }
+}

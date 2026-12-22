@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rush-MOG 仿真地图</title>
+<style>
+  :root { --bg:#f4f2ee; --panel:#ffffff; --ink:#22262b; --mute:#6b7178; --line:#dcd8d0; --acc:#d9480f; --acc2:#1c7ed6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px/1.45 system-ui, "Microsoft YaHei", sans-serif; }
+  #app { display: grid; grid-template-columns: 1fr 300px; height: 100vh; }
+  #stage { position: relative; overflow: hidden; }
+  canvas#map { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+  canvas#map.drag { cursor: grabbing; }
+  canvas#map.ruler { cursor: crosshair; }
+  #top { position: absolute; left: 12px; top: 12px; right: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; pointer-events: none; }
+  #top > * { pointer-events: auto; }
+  .tabs { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px #0001; }
+  .tabs button { border: 0; background: none; padding: 7px 12px; font: inherit; cursor: pointer; color: var(--ink); }
+  .tabs button + button { border-left: 1px solid var(--line); }
+  .tabs button.on { background: var(--ink); color: #fff; }
+  .tool { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 11px; font: inherit; cursor: pointer; box-shadow: 0 1px 3px #0001; color: var(--ink); }
+  .tool.on { background: var(--acc2); border-color: var(--acc2); color: #fff; }
+  #readout { position: absolute; left: 12px; bottom: 12px; background: #fffffff0; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-variant-numeric: tabular-nums; pointer-events: none; min-width: 230px; }
+  #readout b { font-weight: 600; }
+  #tip { position: absolute; pointer-events: none; background: #22262bee; color: #fff; padding: 6px 9px; border-radius: 6px; font-size: 12px; display: none; max-width: 260px; white-space: nowrap; }
+  #tip .k { color: #b9c0c8; }
+  #profile { position: absolute; right: 12px; bottom: 12px; width: 340px; height: 140px; background: #fffffff0; border: 1px solid var(--line); border-radius: 8px; display: none; }
+  aside { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 14px 14px 24px; }
+  aside h1 { font-size: 16px; margin: 0 0 2px; }
+  aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--mute); margin: 18px 0 6px; font-weight: 600; }
+  .sub { color: var(--mute); font-size: 12px; }
+  label.chk { display: flex; gap: 6px; align-items: center; padding: 2px 0; cursor: pointer; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; background: none; padding: 3px 9px; font: inherit; cursor: pointer; }
+  .seg button.on { background: var(--ink); color: #fff; }
+  .legend { display: grid; grid-template-columns: 14px 1fr auto; gap: 3px 7px; align-items: center; }
+  .sw { width: 14px; height: 14px; border-radius: 3px; border: 1px solid #0002; }
+  .legend .n { color: var(--mute); font-variant-numeric: tabular-nums; }
+  .cat { cursor: pointer; user-select: none; }
+  .cat.off { opacity: .35; }
+  input[type=search], input[type=text] { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  #results { margin-top: 6px; max-height: 180px; overflow-y: auto; }
+  #results div { padding: 3px 6px; border-radius: 4px; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; }
+  #results div:hover { background: #f0ede7; }
+  #results .n { color: var(--mute); font-size: 12px; }
+  #detail { background: #f7f5f1; border-radius: 8px; padding: 8px 10px; display: none; }
+  #detail table { border-collapse: collapse; width: 100%; }
+  #detail td { padding: 1px 0; vertical-align: top; }
+  #detail td:first-child { color: var(--mute); width: 64px; }
+  #live .status { font-size: 12px; margin-top: 4px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #adb5bd; margin-right: 4px; }
+  .dot.ok { background: #2f9e44; } .dot.err { background: #e03131; }
+  .hint { color: var(--mute); font-size: 12px; margin-top: 6px; }
+  kbd { font: 11px ui-monospace, monospace; background: #f0ede7; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
+  #ctx { position: absolute; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 14px #0002; display: none; padding: 4px; z-index: 5; }
+  #ctx button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 6px 10px; font: inherit; cursor: pointer; border-radius: 4px; }
+  #ctx button:hover { background: #f0ede7; }
+  #ctx button:disabled { color: #adb5bd; cursor: default; background: none; }
+  @media (max-width: 760px) { #app { grid-template-columns: 1fr; grid-template-rows: 62vh auto; } aside { border-left: 0; border-top: 1px solid var(--line); } }
+  #liveBtn { white-space:nowrap }
+  #road { position:absolute; inset:0; width:100%; height:100%; touch-action:none; cursor:grab }
+  #hud { position:absolute; bottom:16px; left:16px; background:#142331e8; color:white; padding:9px 14px; border-radius:8px; font:13px monospace; pointer-events:none }
+  #mini { width:100%; border-radius:10px; background:#e6e9ec; margin-top:14px }
+  #driving p { line-height:1.9 }
+  body.driving :is(#tip,#ctx,#readout,#profile,#fit,#rulerBtn,.flat),
+  body:not(.driving) :is(#road,#hud,#driving) { display:none!important }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <canvas id="map"></canvas>
+    <canvas id="road"></canvas>
+    <div id="hud"></div>
+    <div id="top">
+      <div class="tabs" id="views"><button data-mode="driver">第一人称</button><button data-mode="follow">跟车</button><button data-mode="flat">平面</button></div>
+      <div class="tabs" id="tabs"></div>
+      <button class="tool" id="fit" title="适配窗口 (F)">适配</button>
+      <button class="tool" id="rulerBtn" title="测距 (R)：点两点">测距</button>
+    </div>
+    <div id="readout">移动鼠标查看坐标</div>
+    <canvas id="profile"></canvas>
+    <div id="tip"></div>
+    <div id="ctx"></div>
+    <div id="fail" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:40px;text-align:center;color:#6b7178;font-size:15px;line-height:1.8"><div>
+      正在加载地图……<br>如果一直停在这里：请用新版 Edge / Chrome 打开 <b>hub/web/map.html</b>（不要用 IE 模式）。</div></div>
+  </div>
+  <aside>
+    <h1>Rush-MOG 仿真地图</h1>
+    <div class="sub" id="sceneTitle"></div>
+
+    <div id="driving">
+      <canvas id="mini" width="512" height="512"></canvas>
+      <h2>自由驾驶</h2>
+      <p><kbd>W</kbd> <kbd>S</kbd> 前进 / 后退　<kbd>A</kbd> <kbd>D</kbd> 左转 / 右转<br>
+      方向键也可驾驶 · 按住 Shift 加速<br>拖动环顾 · 双击回正 · V 切换视角</p>
+      <button class="tool" id="restart">返回起点 (R)</button>
+      <p class="hint">自由驾驶使用本地小车，不改变仿真。切换至平面可测距和查看图层。<span id="looks"></span></p>
+      <button class="tool" id="watch" disabled>跟随仿真小车</button>
+    </div>
+    <div class="flat">
+    <h2>图层</h2>
+    <div id="layers"></div>
+    <div class="row" style="margin-top:6px" id="shadeRow"><span class="sub">地面着色</span>
+      <span class="seg" id="shade"><button data-v="mat" class="on">材质</button><button data-v="elev">高程</button><button data-v="slope">坡度</button></span></div>
+
+    <h2>图例</h2>
+    <div class="legend" id="legend"></div>
+    <div class="hint">点击类别可隐藏 / 显示。虚线边框 = 可推动的物体。</div>
+
+    <h2>查找物体</h2>
+    <input type="search" id="q" placeholder="名称或 id，如 bench、松树、ball">
+    <div id="results"></div>
+
+    <h2>选中</h2>
+    <div id="detail"></div>
+    <div class="sub" id="noDetail">点击地图上的物体查看详情</div>
+
+    </div>
+    <h2>连接仿真</h2>
+    <div id="live">
+      <div class="row"><input type="text" id="hubUrl"><button class="tool" id="liveBtn" style="padding:5px 10px">连接</button></div>
+      <div class="status" id="liveStatus"><span class="dot"></span>未连接</div>
+      <div class="hint">连上 hub 后显示小车实时位置和轨迹、可动物体的位置。右键地图可把小车放到该点或切换仿真场景。</div>
+    </div>
+
+    <h2 class="flat">操作</h2>
+    <div class="hint flat" style="margin-top:0">拖动平移 · 滚轮缩放 · <kbd>F</kbd> 适配 · <kbd>R</kbd> 测距 · <kbd>Esc</kbd> 取消<br>坐标：x 向右（东），z 向下（南），单位米；与仿真一致。</div>
+    <div class="hint" id="built"></div>
+  </aside>
+</div>
+<script>
+const DATA = /*__DATA__*/null;
+if (!DATA) {
+  document.getElementById('fail').innerHTML = '<div>这是生成地图用的<b>模板</b>，里面没有场景数据。<br>请打开 <b>hub/web/map.html</b>'
+    + '（仿真运行时也可以打开 <a href="http://127.0.0.1:8000/map.html">http://127.0.0.1:8000/map.html</a>）。<br>重新生成：<code>node tools/map/build_map.js</code></div>';
+  throw new Error('map template opened without data');
+}
+
+// ---------------------------------------------------------------- names
+const LABEL_ZH = { 'chair': '椅子', 'dining table': '餐桌', 'couch': '沙发', 'tv': '电视', 'cardboard box (light)': '纸箱（轻）',
+  'wooden crate (heavy)': '木箱（重）', 'sports ball': '足球', 'bottle': '瓶子', 'cup': '杯子', 'potted plant': '盆栽', 'teddy bear': '玩具熊',
+  'dog': '狗', 'bench': '长椅', 'fire hydrant': '消防栓', 'stop sign': '停车标志', 'bird': '鸟' };
+const REAL_ZH = { sofa: '沙发', coffee_table: '茶几', cabinet: '柜子', cabinet_modern: '电视柜', cabinet_painted: '彩绘柜', armchair: '扶手椅', armchair_old: '旧扶手椅', plant: '盆栽', table_round: '圆桌', table_dining: '餐桌', table_long: '长桌',
+  chair_dining: '餐椅', chair_green: '绿椅', chair_school: '椅子', chair_plastic: '塑料椅', basket: '篮子', duck: '橡皮鸭', suitcase: '行李箱', stove: '灶台', stool: '凳子', trash_metal: '金属垃圾桶', desk_metal: '办公桌', bookshelf: '书架',
+  display_shelf: '展示架', boombox: '收录机', carton: '纸箱', books: '书', bed: '床', nightstand: '床头柜', drawers: '抽屉柜', clock_tall: '落地钟', ottoman: '脚凳', chalkboard: '黑板', coffee_cart: '咖啡车', shelf_steel: '钢架', extinguisher: '灭火器',
+  side_table: '边几', crate_plastic: '塑料筐', wet_floor: '小心地滑牌', hand_truck: '手推车', tool_cart: '工具车', storage_cart: '储物车', tool_chest: '工具柜', generator: '发电机', propane: '煤气罐', barrel_blue: '蓝桶', barrel_red: '红桶', crate_military: '军用箱',
+  ladder: '梯子', crate_wood: '木箱', container_plastic: '周转箱', tyre: '轮胎', cement_bag: '水泥袋', rack_worn: '旧货架', apple: '苹果', tree_broad: '阔叶树', tree_jacaranda: '蓝花楹', tree_fir: '冷杉', seating_street: '街道座椅', picnic_table: '野餐桌',
+  patio_set: '露天桌椅', car_covered: '盖车罩的汽车', street_lamp: '路灯', hydrant: '消防栓', utility_box: '配电箱', planter: '花箱', aircon: '空调外机', trash_bag: '垃圾袋', road_barrier: '路障', manhole: '井盖' };
+const PART_ZH = { door: '门', counter: '台面', fridge: '冰箱', bathtub: '浴缸', toilet: '马桶', screen: '工位隔断', cooler: '饮水机', copier: '复印机', rack: '货架', dock: '装卸平台', pallet_stack: '托盘堆', pallet: '托盘', shelf: '货架', chiller: '冷柜', produce: '果蔬台',
+  checkout: '收银台', display: '堆头', sidewalk: '人行道', building: '楼房', sill: '门槛', cable_cover: '线槽', ramp: '坡道', kerb_ramp: '路缘坡道' };
+const FLOOR_ZH = { laminate: '木地板', tile: '瓷砖', carpet: '地毯', concrete: '水泥地', asphalt: '沥青', pavement: '人行道砖' };
+const ID_ZH = { wall_n: '北墙', wall_s: '南墙', wall_w: '西墙', wall_e: '东墙', toilet: '马桶', tv_stand: '电视柜', block_wall: '挡墙', sofa: '沙发', table: '餐桌' };
+// categories for the outdoor assets (and the primitive visuals)
+const CATS = [
+  { key: 'tree', name: '树 / 灌木（写实）', color: '#4f8a3a', test: a => /^real\/(tree|bush)/.test(a) },
+  { key: 'build', name: '楼房 / 货架', color: '#9a8f83', test: (a, o) => /^(building|rack|shelf|chiller)/.test(o.id) && !!o.parts },
+  { key: 'floor', name: '坡道 / 门槛 / 人行道', color: '#c9b79a', test: (a, o) => !!o.ground || !!o.wedge },
+  { key: 'pine', name: '松树', color: '#2f5d3a', test: a => /^pine/.test(a) },
+  { key: 'oak', name: '阔叶树', color: '#4f8a3a', test: a => /^oak/.test(a) },
+  { key: 'bush', name: '灌木', color: '#7fae4e', test: a => /^bush/.test(a) },
+  { key: 'rockb', name: '大石头', color: '#7d8087', test: a => /^rock_big/.test(a) },
+  { key: 'rocks', name: '小石头', color: '#9da2a8', test: a => /^rock_small/.test(a) },
+  { key: 'wood', name: '树桩 / 原木 / 树枝', color: '#7a5532', test: a => /^(stump|log|branch)/.test(a) },
+  { key: 'struct', name: '桥 / 坡道 / 栅栏', color: '#a87d4f', test: a => /^(bridge|ramp|fence)/.test(a) },
+  { key: 'props', name: '设施', color: '#e8590c', test: a => /^(bench|picnic|hydrant|sign|stop|trash)/.test(a) },
+  { key: 'life', name: '动物', color: '#c2255c', test: (a, o) => /^bird/.test(a) || o.visual === 'dog' },
+  { key: 'wall', name: '墙', color: '#b8b0a2', test: (a, o) => o.visual === 'wall' },
+  { key: 'furn', name: '家具', color: '#8b5a2b', test: (a, o) => (!a || /^real/.test(a)) && !(o.mass > 0) },
+  { key: 'move', name: '小物件（可动）', color: '#1c7ed6', test: (a, o) => (!a || /^real/.test(a)) && o.mass > 0 },
+];
+const ASSET_ZH = { pine: '松树', oak: '阔叶树', bush: '灌木', rock_big: '大石头', rock_small: '小石头', stump: '树桩', log: '原木', branch: '树枝',
+  bridge: '小桥', ramp: '坡道', fence: '栅栏', bench: '长椅', picnic_table: '野餐桌', hydrant: '消防栓', sign_post: '标志杆', stop_sign: '停车标志',
+  trash_bin: '垃圾桶', bird: '鸟' };
+const MAT_ZH = { grass: '草地', dirt: '土路', gravel: '碎石', mud: '泥地', sand: '沙地' };
+const LANDMARK_ZH = { plaza: '碎石广场', bridge: '小桥', hill: '缓坡山丘（约 14°，可爬）', mound: '陡土丘（约 30°，爬不上）', sandpit: '沙坑', ramp: '坡道' };
+
+function zhName(o) {
+  if (/^real/.test(o.asset || '')) { const n = o.asset.slice(5), b = n.replace(/_[a-e]$/, ''); return REAL_ZH[n] || REAL_ZH[b] || ASSET_ZH[b] || LABEL_ZH[o.label] || n; }
+  if (o.parts || o.wedge) { const b = o.id.replace(/\d+$/, ''); return PART_ZH[b] || PART_ZH[b.replace(/_[a-z]$/, '')] || (o.wedge ? '坡道' : b); }
+  if (o.asset) { const base = o.asset.replace(/_[abc]$/, ''); return ASSET_ZH[base] || ASSET_ZH[o.asset] || o.asset; }
+  if (o.label && LABEL_ZH[o.label]) return LABEL_ZH[o.label];
+  if (o.visual === 'wall' && !ID_ZH[o.id]) return '隔墙';
+  const g = (o.group || o.id).replace(/\d+$/, '');
+  return ID_ZH[o.id] || ID_ZH[g] || LABEL_ZH[g] || o.label || o.id;
+}
+
+// ---------------------------------------------------------------- state
+const cv = document.getElementById('map'), ctx = cv.getContext('2d');
+const prof = document.getElementById('profile'), pctx = prof.getContext('2d');
+const $ = (id) => document.getElementById(id);
+const S = {
+  scene: null, polys: [], view: { cx: 0, cz: 0, s: 50 }, W: 0, H: 0, dpr: 1,
+  layers: { photo: true, ground: true, contour: true, objects: true, collide: false, labels: true, grid: true, start: true },
+  shade: 'mat', catOff: new Set(), hover: null, sel: null, ruler: null, rulerMode: false, mouse: null,
+  live: { on: false, url: '', car: null, trail: [], objects: {}, scene: null, timer: 0, err: '' },
+  terrainImg: null, photo: null,
+};
+const LAYER_NAMES = { photo: '实景俯视图', ground: '地面（材质 / 高程 / 坡度）', contour: '等高线（0.25 m）', grid: '网格与比例尺', objects: '物体', collide: '只显示碰撞轮廓', labels: '地标与名称', start: '小车起点' };
+
+// ---------------------------------------------------------------- geometry
+const rot = (x, z, yaw) => { const c = Math.cos(yaw), s = Math.sin(yaw); return [x * c + z * s, -x * s + z * c]; }; // three.js yaw about +y
+function footprint(o, which) {
+  const yaw = o.yaw || 0, [px, , pz] = o.pos;
+  if (o.asset) {
+    const a = DATA.assets[o.asset]; const sc = o.scale || 1;
+    const loc = which === 'collide' ? a.collide : a.outline;
+    if (!loc || loc.length < 3) return null;
+    return { kind: 'poly', pts: loc.map(([x, z]) => { const [rx, rz] = rot(x * sc, z * sc, yaw); return [px + rx, pz + rz]; }) };
+  }
+  if (o.outline || o.wedge) {
+    const loc = o.outline || [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [a * o.wedge[0] / 2, b * o.wedge[2] / 2]);
+    return { kind: 'poly', pts: loc.map(([x, z]) => { const [rx, rz] = rot(x, z, yaw); return [px + rx, pz + rz]; }) };
+  }
+  if (o.shape === 'box') {
+    const w = o.size[0] / 2, d = o.size[2] / 2;
+    return { kind: 'poly', pts: [[-w, -d], [w, -d], [w, d], [-w, d]].map(([x, z]) => { const [rx, rz] = rot(x, z, yaw); return [px + rx, pz + rz]; }) };
+  }
+  return { kind: 'circle', x: px, z: pz, r: o.size[0] };
+}
+function polyArea(p) { let a = 0; for (let i = 0; i < p.length; i++) { const [x1, z1] = p[i], [x2, z2] = p[(i + 1) % p.length]; a += x1 * z2 - x2 * z1; } return Math.abs(a) / 2; }
+function inPoly(x, z, p) { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) { const [xi, zi] = p[i], [xj, zj] = p[j]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; } return c; }
+function catOf(o) { const a = o.asset || ''; return CATS.find(c => c.test(a, o)) || CATS[CATS.length - 1]; }
+
+// terrain sampling (same layout as hub/lib/outdoor.js)
+function heightAt(t, x, z) {
+  const fx = (x + t.size / 2) / t.step, fz = (z + t.size / 2) / t.step;
+  const ix = Math.max(0, Math.min(t.n - 1, Math.floor(fx))), iz = Math.max(0, Math.min(t.n - 1, Math.floor(fz)));
+  const u = Math.min(1, Math.max(0, fx - ix)), v = Math.min(1, Math.max(0, fz - iz));
+  const H = (a, b) => t.heights[b + a * (t.n + 1)];
+  return H(ix, iz) * (1 - u) * (1 - v) + H(ix + 1, iz) * u * (1 - v) + H(ix, iz + 1) * (1 - u) * v + H(ix + 1, iz + 1) * u * v;
+}
+function materialAt(t, x, z) {
+  const M = t.size / t.cell, ix = Math.floor((x + t.size / 2) / t.cell), iz = Math.floor((z + t.size / 2) / t.cell);
+  if (ix < 0 || iz < 0 || ix >= M || iz >= M) return null;
+  return t.materialTable[t.materials[iz * M + ix]];
+}
+function slopeAt(t, x, z) { const e = 0.25; const gx = (heightAt(t, x + e, z) - heightAt(t, x - e, z)) / (2 * e), gz = (heightAt(t, x, z + e) - heightAt(t, x, z - e)) / (2 * e); return Math.atan(Math.hypot(gx, gz)) * 180 / Math.PI; }
+
+// ---------------------------------------------------------------- terrain image
+function hex(c) { const n = parseInt(c.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
+function ramp(stops, t) { t = Math.max(0, Math.min(1, t)); for (let i = 1; i < stops.length; i++) if (t <= stops[i][0]) { const [t0, c0] = stops[i - 1], [t1, c1] = stops[i]; const u = (t - t0) / (t1 - t0); return c0.map((v, k) => v + (c1[k] - v) * u); } return stops[stops.length - 1][1]; }
+const ELEV = [[0, [52, 101, 164]], [0.22, [96, 160, 110]], [0.5, [186, 196, 120]], [0.75, [176, 136, 92]], [1, [245, 240, 232]]];
+const SLOPE = [[0, [235, 245, 230]], [10 / 35, [168, 212, 140]], [14 / 35, [250, 210, 90]], [20 / 35, [240, 140, 60]], [1, [200, 40, 40]]];
+function buildTerrain() {
+  const t = S.scene.terrain; if (!t) { S.terrainImg = null; return; }
+  const PPM = 8, N = t.size * PPM;
+  const c = document.createElement('canvas'); c.width = c.height = N;
+  const g = c.getContext('2d'), img = g.createImageData(N, N), d = img.data;
+  let lo = Infinity, hi = -Infinity; for (const h of t.heights) { if (h < lo) lo = h; if (h > hi) hi = h; }
+  const hgt = new Float32Array((N + 1) * (N + 1));
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) hgt[j * (N + 1) + i] = heightAt(t, -t.size / 2 + i / PPM, -t.size / 2 + j / PPM);
+  const mats = Object.fromEntries(Object.entries(t.materialTable).map(([k, v]) => [k, hex(v.color)]));
+  const CI = 0.25, L = [-0.55, 0.65, -0.52]; // light from the north-west, high
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const h00 = hgt[j * (N + 1) + i], h10 = hgt[j * (N + 1) + i + 1], h01 = hgt[(j + 1) * (N + 1) + i];
+    const gx = (h10 - h00) * PPM, gz = (h01 - h00) * PPM;
+    const nl = Math.hypot(gx, 1, gz), nx = -gx / nl, ny = 1 / nl, nz = -gz / nl;
+    const shade = 0.62 + 0.55 * Math.max(0, nx * L[0] + ny * L[1] + nz * L[2]);
+    const x = -t.size / 2 + (i + 0.5) / PPM, z = -t.size / 2 + (j + 0.5) / PPM;
+    let col;
+    if (S.shade === 'elev') col = ramp(ELEV, (h00 - lo) / (hi - lo));
+    else if (S.shade === 'slope') col = ramp(SLOPE, Math.atan(Math.hypot(gx, gz)) * 180 / Math.PI / 35);
+    else { const M = t.size / t.cell; col = mats[t.materials[Math.floor((z + t.size / 2) / t.cell) * M + Math.floor((x + t.size / 2) / t.cell)]] || mats.g; }
+    let r = col[0] * shade, gg = col[1] * shade, b = col[2] * shade;
+    if (S.layers.contour) {
+      const k = Math.floor(h00 / CI);
+      if (k !== Math.floor(h10 / CI) || k !== Math.floor(h01 / CI)) { const major = (Math.floor(Math.max(h00, h10, h01) / CI) % 4) === 0; const a = major ? 0.55 : 0.28; r *= 1 - a; gg *= 1 - a; b *= 1 - a; }
+    }
+    const o = (j * N + i) * 4; d[o] = r; d[o + 1] = gg; d[o + 2] = b; d[o + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  S.terrainImg = c; S.terrainRange = [lo, hi];
+}
+
+// ---------------------------------------------------------------- scene
+function loadScene(name, keepView) {
+  const sc = DATA.scenes.find(s => s.name === name); if (!sc) return;
+  S.scene = sc; S.sel = null; S.hover = null; S.ruler = null; S.live.trail = [];
+  S.polys = sc.objects.map(o => {
+    const fp = footprint(o, 'outline'), cf = o.asset ? footprint(o, 'collide') : fp;
+    const area = !fp ? 0 : fp.kind === 'circle' ? Math.PI * fp.r * fp.r : polyArea(fp.pts);
+    return { o, fp, cf, area, cat: catOf(o) };
+  }).filter(p => p.fp).sort((a, b) => b.area - a.area); // big first, small on top
+  for (const b of $('tabs').children) b.classList.toggle('on', b.dataset.name === name);
+  $('sceneTitle').textContent = `${sc.title} · ${sc.room.w}×${sc.room.d} m · ${sc.objects.length} 个物体`;
+  $('shadeRow').style.display = sc.terrain ? '' : 'none';
+  S.photo = null;
+  const im = new Image(); im.onload = () => { if (S.scene === sc) { S.photo = im; window.dispatchEvent(new Event('mapphoto')); draw(); } }; im.src = `assets/map/${sc.name}.webp`;
+  buildTerrain(); buildLegend(); search(); showDetail(null);
+  if (!keepView) fit();
+  window.dispatchEvent(new Event('mapscene'));
+  draw();
+}
+function fit() {
+  const sc = S.scene, pad = 0.6;
+  const w = sc.room.w + pad * 2, d = sc.room.d + pad * 2;
+  S.view = { cx: 0, cz: 0, s: Math.min(S.W / w, (S.H - 60) / d) };
+  draw();
+}
+
+// ---------------------------------------------------------------- drawing
+let raf = 0;
+function draw() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); }
+const X = (x) => (x - S.view.cx) * S.view.s + S.W / 2, Z = (z) => (z - S.view.cz) * S.view.s + S.H / 2;
+const toWorld = (px, py) => [(px - S.W / 2) / S.view.s + S.view.cx, (py - S.H / 2) / S.view.s + S.view.cz];
+function pathPoly(pts) { ctx.beginPath(); pts.forEach(([x, z], i) => i ? ctx.lineTo(X(x), Z(z)) : ctx.moveTo(X(x), Z(z))); ctx.closePath(); }
+function shapePath(fp) { if (fp.kind === 'circle') { ctx.beginPath(); ctx.arc(X(fp.x), Z(fp.z), Math.max(1.5, fp.r * S.view.s), 0, Math.PI * 2); } else pathPoly(fp.pts); }
+
+function render() {
+  const { W, H, dpr } = S, sc = S.scene, s = S.view.s;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = sc.terrain ? '#cfd8dc' : '#ebe7df'; ctx.fillRect(0, 0, W, H);
+  // ground
+  const half = [sc.room.w / 2, sc.room.d / 2];
+  if (S.layers.ground) {
+    if (S.terrainImg) { ctx.imageSmoothingEnabled = true; ctx.drawImage(S.terrainImg, X(-sc.terrain.size / 2), Z(-sc.terrain.size / 2), sc.terrain.size * s, sc.terrain.size * s); }
+    else { ctx.fillStyle = sc.floor.visual === 'grid' ? '#f6f4ef' : '#d9b98c'; ctx.fillRect(X(-half[0]), Z(-half[1]), sc.room.w * s, sc.room.d * s);
+      if (sc.floor.visual === 'wood') { ctx.strokeStyle = '#c9a676'; ctx.lineWidth = 1; for (let z = -half[1]; z < half[1]; z += 0.2) { ctx.beginPath(); ctx.moveTo(X(-half[0]), Z(z)); ctx.lineTo(X(half[0]), Z(z)); ctx.stroke(); } } }
+  } else { ctx.fillStyle = '#fafaf8'; ctx.fillRect(X(-half[0]), Z(-half[1]), sc.room.w * s, sc.room.d * s); }
+  if (S.layers.ground && !sc.terrain) for (const r of [...(sc.slabs || []), ...(sc.zones || [])]) { ctx.fillStyle = r.color || { tile: '#dcdad4', carpet: '#cfc3b4', concrete: '#c9c9c5', asphalt: '#8b8d90', pavement: '#d2c9bb' }[r.mat] || '#e0cfae'; ctx.fillRect(X(r.x - r.w / 2), Z(r.z - r.d / 2), r.w * s, r.d * s); }
+  const photo = S.layers.photo && S.photo;
+  if (photo) ctx.drawImage(photo, X(-half[0]), Z(-half[1]), sc.room.w * s, sc.room.d * s);
+  // grid
+  if (S.layers.grid) {
+    const step = [0.1, 0.25, 0.5, 1, 2, 5, 10, 20].find(v => v * s >= 28) || 20;
+    const [x0, z0] = toWorld(0, 0), [x1, z1] = toWorld(W, H);
+    ctx.lineWidth = 1;
+    for (let x = Math.ceil(x0 / step) * step; x <= x1; x += step) { const major = Math.abs(Math.round(x / (step * 5)) * step * 5 - x) < 1e-6; ctx.strokeStyle = Math.abs(x) < 1e-6 ? '#0006' : major ? '#0002' : '#00000012'; ctx.beginPath(); ctx.moveTo(Math.round(X(x)) + .5, 0); ctx.lineTo(Math.round(X(x)) + .5, H); ctx.stroke(); }
+    for (let z = Math.ceil(z0 / step) * step; z <= z1; z += step) { const major = Math.abs(Math.round(z / (step * 5)) * step * 5 - z) < 1e-6; ctx.strokeStyle = Math.abs(z) < 1e-6 ? '#0006' : major ? '#0002' : '#00000012'; ctx.beginPath(); ctx.moveTo(0, Math.round(Z(z)) + .5); ctx.lineTo(W, Math.round(Z(z)) + .5); ctx.stroke(); }
+  }
+  // dirt ring path outline hint is in the material layer; landmarks labels later
+  // objects
+  if (S.layers.objects) {
+    const live = S.live.on && S.live.scene === sc.name ? S.live.objects : null;
+    for (const p of S.polys) {
+      if (S.catOff.has(p.cat.key)) continue;
+      let fp = S.layers.collide ? p.cf : p.fp; if (!fp) continue;
+      if (live && live[p.o.id]) fp = movedFp(p, live[p.o.id], S.layers.collide);
+      const hl = p === S.hover || p === S.sel;
+      shapePath(fp);
+      const color = p.o.asset ? p.cat.color : (p.o.visual === 'wall' ? '#b8b0a2' : p.o.color || p.cat.color);
+      const crown = /^(pine|oak|bush|real\/(tree|bush))/.test(p.o.asset || ''); // drawn on the picture too: straight from above the crowns do not show
+      const tree = /^(pine|oak|real\/tree)/.test(p.o.asset || '') && !S.layers.collide;
+      // over the picture only an outline; things that have moved since are filled
+      const bare = photo && !(live && live[p.o.id]) && !S.layers.collide;
+      if (bare && !hl && !(p.o.mass > 0) && !crown) continue;
+      ctx.globalAlpha = bare && !crown ? 0.12 : tree || p.o.ground ? 0.55 : 0.92; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1;
+      if (tree && p.cf) { shapePath(p.cf); ctx.fillStyle = '#4a3220'; ctx.fill(); }
+      ctx.lineWidth = hl ? 2.5 : 1; ctx.strokeStyle = hl ? (p === S.sel ? '#d9480f' : '#1c7ed6') : '#0000004d';
+      if (p.o.mass > 0) { ctx.setLineDash([4, 3]); ctx.strokeStyle = hl ? ctx.strokeStyle : '#fff'; ctx.lineWidth = hl ? 2.5 : 1.4; }
+      shapePath(fp); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+  // car start
+  if (S.layers.start && sc.car) { const [x, z, yaw] = sc.car.start; drawCar(x, z, yaw, '#ffffffcc', '#d9480f', true); }
+  // live car + trail
+  if (S.live.on && S.live.car && S.live.scene === sc.name) {
+    const tr = S.live.trail; if (tr.length > 1) { ctx.strokeStyle = '#d9480fb0'; ctx.lineWidth = 2; ctx.beginPath(); tr.forEach(([x, z], i) => i ? ctx.lineTo(X(x), Z(z)) : ctx.moveTo(X(x), Z(z))); ctx.stroke(); }
+    const c = S.live.car; drawCar(c.pos[0], c.pos[2], c.yaw, '#d9480f', '#7a1f00', false);
+  }
+  // labels
+  if (S.layers.labels) drawLabels();
+  // ruler
+  if (S.ruler) drawRuler();
+  // scale bar + north
+  if (S.layers.grid) drawScale();
+}
+function movedFp(p, pose, collide) {
+  const q = pose.quat, yaw = Math.atan2(2 * (q[3] * q[1] + q[0] * q[2]), 1 - 2 * (q[0] * q[0] + q[1] * q[1]));
+  return footprint({ ...p.o, pos: pose.pos, yaw }, collide ? 'collide' : 'outline');
+}
+function drawCar(x, z, yaw, fill, stroke, ghost) {
+  const L = DATA.car.length, Wd = DATA.car.width, s = S.view.s;
+  const k = Math.max(1, 14 / (L * s)); // never smaller than ~14 px
+  const pts = [[L / 2, 0], [L / 2 - Wd * 0.35, -Wd / 2], [-L / 2, -Wd / 2], [-L / 2, Wd / 2], [L / 2 - Wd * 0.35, Wd / 2]].map(([a, b]) => { const [rx, rz] = rot(a * k, b * k, yaw); return [x + rx, z + rz]; });
+  pathPoly(pts); ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = stroke; if (ghost) ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
+  if (ghost && S.layers.labels) { ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = '#7a1f00'; ctx.textAlign = 'center'; ctx.fillText('起点', X(x), Z(z) - L * k * s * 0.6 - 4); }
+}
+function textTag(str, px, py, opt = {}) {
+  ctx.font = `${opt.bold ? '600 ' : ''}${opt.size || 12}px system-ui, "Microsoft YaHei", sans-serif`;
+  const w = ctx.measureText(str).width + 10, h = (opt.size || 12) + 8;
+  ctx.fillStyle = opt.bg || '#ffffffd9'; ctx.beginPath(); ctx.roundRect(px - w / 2, py - h / 2, w, h, 4); ctx.fill();
+  ctx.fillStyle = opt.fg || '#22262b'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(str, px, py + 0.5); ctx.textBaseline = 'alphabetic';
+}
+function drawLabels() {
+  const sc = S.scene, s = S.view.s;
+  if (sc.landmarks) {
+    for (const [k, v] of Object.entries(sc.landmarks)) if (Array.isArray(v) && LANDMARK_ZH[k]) textTag(LANDMARK_ZH[k], X(v[0]), Z(v[1]) - (k === 'bridge' ? 22 : 0), { bold: true });
+    const r = sc.landmarks.pathRadius; if (r) textTag('环形土路', X(r * Math.cos(2.3)), Z(r * Math.sin(2.3)), { size: 11 });
+    textTag('树林', X(-27), Z(-27), { bold: true, bg: '#2f5d3acc', fg: '#fff' });
+    textTag('水沟 + 泥地', X(14.5 + 1.5 * Math.sin(-28 / 7)), Z(-28), { size: 11, bg: '#5a4632d0', fg: '#fff' });
+  }
+  for (const r of sc.rooms || []) textTag(r.name, X(r.x), Z(r.z), { bold: true });
+  // object names when there is room: indoor always, outdoor only named props when zoomed in
+  const seen = new Set();
+  for (const p of S.polys) {
+    if (S.catOff.has(p.cat.key) || p.o.visual === 'wall') continue;
+    if (p.o.ground || p.o.wedge) continue;
+    if (sc.realistic && s < (sc.room.w > 30 ? 26 : 70)) continue;
+    const named = !p.o.asset || /^real/.test(p.o.asset) || /^(bench|picnic|hydrant|stop_sign|trash|bird|ramp|bridge)/.test(p.o.asset);
+    if (!named || (sc.terrain && s < 18)) continue;
+    const key = p.o.group || p.o.id; if (seen.has(key)) continue; seen.add(key);
+    const [x, , z] = p.o.pos; if (sc.landmarks && /^(bridge|ramp)$/.test(p.o.asset)) continue; // named by the landmark
+    textTag(zhName(p.o), X(x), Z(z) - Math.max(10, Math.sqrt(p.area) * s * 0.5) - 6, { size: 11, bg: '#ffffffc0' });
+  }
+}
+function niceLen(px) { const m = px / S.view.s; const p = Math.pow(10, Math.floor(Math.log10(m))); for (const k of [5, 2, 1]) if (k * p <= m) return k * p; return p; }
+function drawScale() {
+  const len = niceLen(120), px = len * S.view.s, x0 = S.W - px - 24, y0 = S.H - 22;
+  ctx.fillStyle = '#ffffffd9'; ctx.beginPath(); ctx.roundRect(x0 - 8, y0 - 22, px + 16, 30, 5); ctx.fill();
+  ctx.strokeStyle = '#22262b'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x0, y0 - 5); ctx.lineTo(x0, y0); ctx.lineTo(x0 + px, y0); ctx.lineTo(x0 + px, y0 - 5); ctx.stroke();
+  ctx.fillStyle = '#22262b'; ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillText(len >= 1 ? `${len} m` : `${Math.round(len * 100)} cm`, x0 + px / 2, y0 - 8);
+  // north arrow (north = -z, up)
+  const nx = S.W - 30, ny = 70; ctx.fillStyle = '#ffffffd9'; ctx.beginPath(); ctx.arc(nx, ny, 16, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#22262b'; ctx.beginPath(); ctx.moveTo(nx, ny - 11); ctx.lineTo(nx + 6, ny + 5); ctx.lineTo(nx, ny + 1); ctx.lineTo(nx - 6, ny + 5); ctx.closePath(); ctx.fill();
+  ctx.font = '600 10px system-ui'; ctx.fillText('北', nx, ny + 28);
+}
+
+// ---------------------------------------------------------------- ruler + profile
+function drawRuler() {
+  const r = S.ruler, b = r.b || S.mouse; if (!b) { dot(r.a); return; }
+  ctx.strokeStyle = '#1c7ed6'; ctx.lineWidth = 2.5; ctx.setLineDash([7, 4]); ctx.beginPath(); ctx.moveTo(X(r.a[0]), Z(r.a[1])); ctx.lineTo(X(b[0]), Z(b[1])); ctx.stroke(); ctx.setLineDash([]);
+  dot(r.a); dot(b);
+  const dist = Math.hypot(b[0] - r.a[0], b[1] - r.a[1]);
+  const brg = (Math.atan2(b[0] - r.a[0], -(b[1] - r.a[1])) * 180 / Math.PI + 360) % 360;
+  let txt = `${dist.toFixed(2)} m · 方位 ${brg.toFixed(0)}°`;
+  const t = S.scene.terrain; if (t) { const dh = heightAt(t, b[0], b[1]) - heightAt(t, r.a[0], r.a[1]); txt += ` · 高差 ${dh >= 0 ? '+' : ''}${dh.toFixed(2)} m`; }
+  textTag(txt, (X(r.a[0]) + X(b[0])) / 2, (Z(r.a[1]) + Z(b[1])) / 2 - 16, { bold: true, bg: '#1c7ed6', fg: '#fff' });
+  drawProfile(r.a, b);
+}
+function dot(p) { ctx.fillStyle = '#fff'; ctx.strokeStyle = '#1c7ed6'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(X(p[0]), Z(p[1]), 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+function drawProfile(a, b) {
+  const t = S.scene.terrain; if (!t) { prof.style.display = 'none'; return; }
+  prof.style.display = 'block';
+  const dpr = S.dpr, w = 340, h = 140; if (prof.width !== w * dpr) { prof.width = w * dpr; prof.height = h * dpr; }
+  pctx.setTransform(dpr, 0, 0, dpr, 0, 0); pctx.clearRect(0, 0, w, h);
+  const n = 120, dist = Math.hypot(b[0] - a[0], b[1] - a[1]); const hs = [], mats = [];
+  for (let i = 0; i <= n; i++) { const u = i / n, x = a[0] + (b[0] - a[0]) * u, z = a[1] + (b[1] - a[1]) * u; hs.push(heightAt(t, x, z)); mats.push(materialAt(t, x, z)); }
+  let lo = Math.min(...hs), hi = Math.max(...hs); if (hi - lo < 0.5) { const m = (hi + lo) / 2; lo = m - 0.25; hi = m + 0.25; }
+  const L = 34, R = 10, T = 22, B = 26, pw = w - L - R, ph = h - T - B;
+  const px = (i) => L + pw * i / n, py = (v) => T + ph * (1 - (v - lo) / (hi - lo));
+  let maxS = 0; for (let i = 1; i <= n; i++) { const sl = Math.abs(Math.atan((hs[i] - hs[i - 1]) / (dist / n || 1))) * 180 / Math.PI; if (sl > maxS) maxS = sl; }
+  for (let i = 0; i < n; i++) { pctx.fillStyle = mats[i] ? mats[i].color : '#999'; pctx.fillRect(px(i), T + ph + 4, pw / n + 0.6, 6); }
+  pctx.beginPath(); pctx.moveTo(px(0), T + ph); hs.forEach((v, i) => pctx.lineTo(px(i), py(v))); pctx.lineTo(px(n), T + ph); pctx.closePath(); pctx.fillStyle = '#1c7ed622'; pctx.fill();
+  pctx.beginPath(); hs.forEach((v, i) => i ? pctx.lineTo(px(i), py(v)) : pctx.moveTo(px(i), py(v))); pctx.strokeStyle = '#1c7ed6'; pctx.lineWidth = 2; pctx.stroke();
+  pctx.fillStyle = '#6b7178'; pctx.font = '10px system-ui'; pctx.textAlign = 'right'; pctx.fillText(hi.toFixed(1) + ' m', L - 4, T + 4); pctx.fillText(lo.toFixed(1) + ' m', L - 4, T + ph);
+  pctx.textAlign = 'left'; pctx.fillStyle = '#22262b'; pctx.font = '600 11px system-ui, "Microsoft YaHei"';
+  pctx.fillText(`高程剖面 · ${dist.toFixed(1)} m · 最大坡度 ${maxS.toFixed(0)}°${maxS > 20 ? '（小车爬不上）' : ''}`, L, 14);
+}
+
+// ---------------------------------------------------------------- side panel
+function buildLayers() {
+  $('layers').innerHTML = '';
+  for (const [k, name] of Object.entries(LAYER_NAMES)) {
+    const l = document.createElement('label'); l.className = 'chk';
+    l.innerHTML = `<input type="checkbox" ${S.layers[k] ? 'checked' : ''}> ${name}`;
+    l.firstChild.onchange = (e) => { S.layers[k] = e.target.checked; if (k === 'contour') buildTerrain(); draw(); };
+    $('layers').appendChild(l);
+  }
+  for (const b of $('shade').children) b.onclick = () => { S.shade = b.dataset.v; for (const x of $('shade').children) x.classList.toggle('on', x === b); buildTerrain(); buildLegend(); draw(); };
+}
+function buildLegend() {
+  const el = $('legend'); el.innerHTML = '';
+  const add = (color, name, n, onclick, off) => {
+    const sw = document.createElement('div'); sw.className = 'sw'; sw.style.background = color;
+    const nm = document.createElement('div'); nm.innerHTML = name; const nn = document.createElement('div'); nn.className = 'n'; nn.textContent = n ?? '';
+    if (onclick) for (const e of [sw, nm, nn]) { e.classList.add('cat'); if (off) e.classList.add('off'); e.onclick = onclick; }
+    el.append(sw, nm, nn);
+  };
+  const t = S.scene.terrain;
+  if (t && S.shade === 'mat') {
+    const cnt = {}; for (const c of t.materials) cnt[c] = (cnt[c] || 0) + 1;
+    for (const [k, m] of Object.entries(t.materialTable)) add(m.color, `${MAT_ZH[m.name] || m.name} <span class="sub">抓地 ${m.grip} · 滚阻 ${m.roll}</span>`, `${cnt[k] || 0} m²`);
+  } else if (t && S.shade === 'elev') {
+    const [lo, hi] = S.terrainRange; for (const u of [1, 0.75, 0.5, 0.22, 0]) add(`rgb(${ramp(ELEV, u).map(Math.round)})`, `${(lo + (hi - lo) * u).toFixed(1)} m`, '');
+  } else if (t) { for (const [d, txt] of [[0, '平地'], [10, '10°'], [14, '14°（还能爬）'], [20, '20°（吃力）'], [35, '≥ 30°（爬不上）']]) add(`rgb(${ramp(SLOPE, d / 35).map(Math.round)})`, txt, ''); }
+  const counts = {}; for (const p of S.polys) counts[p.cat.key] = (counts[p.cat.key] || 0) + 1;
+  for (const c of CATS) if (counts[c.key]) add(c.color, c.name, counts[c.key], () => { S.catOff.has(c.key) ? S.catOff.delete(c.key) : S.catOff.add(c.key); buildLegend(); draw(); }, S.catOff.has(c.key));
+}
+function search() {
+  const q = $('q').value.trim().toLowerCase(), el = $('results'); el.innerHTML = '';
+  if (!q) return;
+  const hits = S.polys.filter(p => [p.o.id, p.o.asset, p.o.label, zhName(p.o)].some(v => v && String(v).toLowerCase().includes(q))).slice(0, 60);
+  for (const p of hits) { const d = document.createElement('div'); d.innerHTML = `<span>${zhName(p.o)}</span><span class="n">${p.o.id}</span>`; d.onclick = () => { select(p, true); }; el.appendChild(d); }
+  if (!hits.length) el.innerHTML = '<div class="n">没有匹配</div>';
+}
+function select(p, fly) {
+  S.sel = p; showDetail(p);
+  if (fly) { S.view.cx = p.o.pos[0]; S.view.cz = p.o.pos[2]; S.view.s = Math.max(S.view.s, S.scene.terrain ? 40 : 120); }
+  draw();
+}
+function showDetail(p) {
+  $('detail').style.display = p ? 'block' : 'none'; $('noDetail').style.display = p ? 'none' : 'block'; if (!p) return;
+  const o = p.o, a = o.asset && DATA.assets[o.asset];
+  const rows = [['名称', zhName(o)], ['id', o.id], ['类别', p.cat.name]];
+  if (o.label) rows.push(['检测类', o.label]);
+  rows.push(['位置', `x ${f(o.pos[0])}, z ${f(o.pos[2])}, y ${f(o.pos[1])}`]);
+  if (o.yaw) rows.push(['朝向', `${(o.yaw * 180 / Math.PI).toFixed(0)}°`]);
+  if (o.size) rows.push(['尺寸', o.shape === 'box' ? o.size.map(v => v.toFixed(2)).join(' × ') + ' m' : `半径 ${o.size[0]} m${o.size[1] ? `，高 ${o.size[1]} m` : ''}`]);
+  if (a) { rows.push(['高度', `${(a.height * (o.scale || 1)).toFixed(2)} m`]); if (o.box) rows.push(['尺寸', o.box.map(v => v.toFixed(2)).join(' × ') + ' m（宽×高×深）']); if (o.scale && o.scale !== 1) rows.push(['缩放', o.scale]); }
+  rows.push(['质量', o.mass > 0 ? `${o.mass} kg（可推动）` : '固定']);
+  const t = S.scene.terrain; if (t) { const m = materialAt(t, o.pos[0], o.pos[2]); if (m) rows.push(['地面', MAT_ZH[m.name] || m.name]); }
+  const st = S.scene.car.start; rows.push(['距起点', `${Math.hypot(o.pos[0] - st[0], o.pos[2] - st[1]).toFixed(2)} m`]);
+  $('detail').innerHTML = '<table>' + rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('') + '</table>';
+}
+
+// ---------------------------------------------------------------- hover / readout
+function pick(x, z) {
+  let best = null;
+  for (let i = S.polys.length - 1; i >= 0; i--) { // small ones are drawn last
+    const p = S.polys[i]; if (S.catOff.has(p.cat.key) || !S.layers.objects) continue;
+    const fp = S.layers.collide ? p.cf : p.fp; if (!fp) continue;
+    const hit = fp.kind === 'circle' ? Math.hypot(x - fp.x, z - fp.z) <= Math.max(fp.r, 6 / S.view.s) : inPoly(x, z, fp.pts);
+    if (hit && (!best || p.area < best.area)) best = p;
+  }
+  return best;
+}
+const f = (v, d = 2) => (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d); // no "-0.00"
+function readout(x, z) {
+  const t = S.scene.terrain; let s = `<b>x</b> ${f(x)}　<b>z</b> ${f(z)} m`;
+  if (t && Math.abs(x) <= t.size / 2 && Math.abs(z) <= t.size / 2) {
+    const m = materialAt(t, x, z);
+    s += `<br>高度 ${f(heightAt(t, x, z))} m · 坡度 ${f(slopeAt(t, x, z), 0)}° · ${m ? (MAT_ZH[m.name] || m.name) + `（抓地 ${m.grip}）` : ''}`;
+  }
+  if (S.live.on && S.live.car && S.live.scene === S.scene.name) { const c = S.live.car; s += `<br>小车 x ${f(c.pos[0])} z ${f(c.pos[2])} · 朝向 ${f(c.yaw * 180 / Math.PI, 0)}° · ${f(c.speed || 0)} m/s`; }
+  if (!t) { const hit = (r) => Math.abs(x - r.x) < r.w / 2 && Math.abs(z - r.z) < r.d / 2, on = (r) => r.mat && hit(r); const sl = (S.scene.slabs || []).filter(hit), m = [...(S.scene.zones || [])].reverse().find(on) || sl.find(on) || S.scene.floor; if (m.mat || sl.length) s += `<br>地面 ${FLOOR_ZH[m.mat] || '标准地面'}${sl.length ? ` · 高 ${Math.max(...sl.map(v => v.h))} m` : ''}`; }
+  $('readout').innerHTML = s;
+}
+function showTip(p, px, py) {
+  const tip = $('tip'); if (!p) { tip.style.display = 'none'; return; }
+  const o = p.o; tip.innerHTML = `<b>${zhName(o)}</b> <span class="k">${o.id}</span><br><span class="k">${o.mass > 0 ? o.mass + ' kg，可推动' : '固定'}</span>`;
+  tip.style.display = 'block'; tip.style.left = Math.min(px + 14, S.W - tip.offsetWidth - 6) + 'px'; tip.style.top = (py + 14) + 'px';
+}
+
+// ---------------------------------------------------------------- input
+let drag = null;
+cv.addEventListener('pointerdown', (e) => {
+  hideCtx(); if (e.button !== 0) return;
+  drag = { x: e.offsetX, y: e.offsetY, cx: S.view.cx, cz: S.view.cz, moved: false }; cv.setPointerCapture(e.pointerId);
+});
+cv.addEventListener('pointermove', (e) => {
+  const [x, z] = toWorld(e.offsetX, e.offsetY); S.mouse = [x, z];
+  if (drag) {
+    const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y;
+    if (Math.hypot(dx, dy) > 3) { drag.moved = true; cv.classList.add('drag'); }
+    if (drag.moved) { S.view.cx = drag.cx - dx / S.view.s; S.view.cz = drag.cz - dy / S.view.s; }
+  }
+  const p = drag && drag.moved ? null : pick(x, z);
+  if (p !== S.hover) S.hover = p;
+  showTip(S.rulerMode ? null : p, e.offsetX, e.offsetY); readout(x, z); draw();
+});
+cv.addEventListener('pointerup', (e) => {
+  cv.classList.remove('drag'); const d = drag; drag = null; if (!d || d.moved) return;
+  const [x, z] = toWorld(e.offsetX, e.offsetY);
+  if (S.rulerMode) { if (!S.ruler || S.ruler.b) S.ruler = { a: [x, z] }; else S.ruler.b = [x, z]; draw(); return; }
+  const p = pick(x, z); S.sel = p; showDetail(p); draw();
+});
+cv.addEventListener('pointerleave', () => { S.mouse = null; S.hover = null; showTip(null); draw(); });
+cv.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const [x, z] = toWorld(e.offsetX, e.offsetY), k = Math.exp(-e.deltaY * 0.0015);
+  S.view.s = Math.max(4, Math.min(1500, S.view.s * k));
+  const [x2, z2] = toWorld(e.offsetX, e.offsetY); S.view.cx += x - x2; S.view.cz += z - z2; draw();
+}, { passive: false });
+cv.addEventListener('contextmenu', (e) => {
+  e.preventDefault(); const [x, z] = toWorld(e.offsetX, e.offsetY); const m = $('ctx');
+  const on = S.live.on && !S.live.err;
+  const same = on && S.live.scene === S.scene.name;
+  m.innerHTML = `<div class="sub" style="padding:4px 10px">x ${x.toFixed(2)}, z ${z.toFixed(2)}</div>
+    <button data-a="put" ${same ? '' : 'disabled'}>把小车放到这里（朝东）</button>
+    <button data-a="putN" ${same ? '' : 'disabled'}>把小车放到这里（朝北）</button>
+    <button data-a="scene" ${on && !same ? '' : 'disabled'}>在仿真中加载「${S.scene.title}」</button>
+    <button data-a="ruler">从这里开始测距</button>
+    ${on ? '' : '<div class="sub" style="padding:4px 10px">先在右侧连接仿真</div>'}`;
+  m.style.display = 'block'; m.style.left = Math.min(e.offsetX, S.W - 230) + 'px'; m.style.top = Math.min(e.offsetY, S.H - 170) + 'px';
+  m.onclick = async (ev) => {
+    const a = ev.target.dataset.a; if (!a || ev.target.disabled) return; hideCtx();
+    if (a === 'ruler') { setRuler(true); S.ruler = { a: [x, z] }; draw(); return; }
+    if (a === 'scene') return post('/api/scene', { name: S.scene.name });
+    post('/api/reset', { x, z, yawDeg: a === 'putN' ? 90 : 0 }).then(() => { S.live.trail = []; });
+  };
+});
+function hideCtx() { $('ctx').style.display = 'none'; }
+function setRuler(on) { S.rulerMode = on; $('rulerBtn').classList.toggle('on', on); cv.classList.toggle('ruler', on); if (!on) { S.ruler = null; prof.style.display = 'none'; } draw(); }
+$('rulerBtn').onclick = () => setRuler(!S.rulerMode);
+$('fit').onclick = fit;
+$('q').oninput = search;
+addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || document.body.classList.contains('driving')) return;
+  if (e.key === 'f' || e.key === 'F') fit();
+  if (e.key === 'r' || e.key === 'R') setRuler(!S.rulerMode);
+  if (e.key === 'Escape') { hideCtx(); if (S.rulerMode) setRuler(false); else { S.sel = null; showDetail(null); draw(); } }
+});
+function resize() {
+  const r = cv.getBoundingClientRect(); S.dpr = devicePixelRatio || 1; S.W = r.width; S.H = r.height;
+  cv.width = Math.round(r.width * S.dpr); cv.height = Math.round(r.height * S.dpr); draw();
+}
+new ResizeObserver(resize).observe(cv);
+
+// ---------------------------------------------------------------- live (hub)
+function hubBase() { return $('hubUrl').value.trim().replace(/\/+$/, ''); }
+async function post(p, body) {
+  // text/plain: a "simple" request, no CORS preflight (the hub parses the body as JSON anyway)
+  try { const r = await fetch(hubBase() + p, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body) }); return await r.json(); }
+  catch (e) { setLive('err', '请求失败：' + e.message); }
+}
+function setLive(kind, msg) { $('liveStatus').innerHTML = `<span class="dot ${kind}"></span>${msg}`; }
+async function poll() {
+  if (!S.live.on) return;
+  try {
+    const r = await fetch(hubBase() + '/api/state', { cache: 'no-store' }); const st = await r.json();
+    S.live.err = ''; S.live.car = st.car; S.live.objects = st.objects || {};
+    if (st.scene !== S.live.scene) { S.live.scene = st.scene; S.live.trail = []; if (DATA.scenes.some(s => s.name === st.scene) && st.scene !== S.scene.name) loadScene(st.scene); }
+    const tr = S.live.trail, c = st.car.pos, last = tr[tr.length - 1];
+    if (!last || Math.hypot(c[0] - last[0], c[2] - last[1]) > 0.03) { tr.push([c[0], c[2]]); if (tr.length > 3000) tr.shift(); }
+    const sc = DATA.scenes.find(s => s.name === st.scene);
+    setLive('ok', `已连接 · 场景 ${sc ? sc.title : st.scene} · 仿真时间 ${st.simTime.toFixed(1)} s${st.paused ? '（暂停）' : ''}`);
+    if (S.mouse) readout(...S.mouse); draw();
+  } catch (e) { S.live.err = e.message; setLive('err', '连不上 hub（' + hubBase() + '）'); }
+  S.live.timer = setTimeout(poll, 200);
+}
+$('liveBtn').onclick = () => {
+  S.live.on = !S.live.on; $('liveBtn').textContent = S.live.on ? '断开' : '连接';
+  clearTimeout(S.live.timer);
+  if (S.live.on) { S.live.scene = null; poll(); } else { S.live.car = null; S.live.trail = []; setLive('', '未连接'); draw(); }
+};
+
+// ---------------------------------------------------------------- boot
+$('hubUrl').value = /^https?:/.test(location.protocol) && location.port ? location.origin : 'http://127.0.0.1:8000';
+for (const sc of DATA.scenes) { const b = document.createElement('button'); b.textContent = sc.title.replace(/（.*）/, ''); b.title = sc.title; b.dataset.name = sc.name; b.onclick = () => loadScene(sc.name); $('tabs').appendChild(b); }
+$('built').textContent = `由 tools/map/build_map.js 从场景定义生成（${DATA.built}）。`;
+buildLayers();
+resize();
+const want = new URLSearchParams(location.search).get('scene');
+loadScene(DATA.scenes.some(s => s.name === want) ? want : (DATA.scenes.find(s => s.name === 'outdoor_park') || DATA.scenes[0]).name);
+document.getElementById('fail').remove();
+// served by the hub: connect right away
+if (location.protocol.startsWith('http') && location.port) $('liveBtn').click();
+</script>
+<script>/*__DRIVE__*/</script>
+</body>
+</html>
