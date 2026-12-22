@@ -79,13 +79,14 @@ class Agent extends EventEmitter {
     await this.stop();
     if (this.current) await this.current.promise.catch(() => {});
     const P = this.io.perception, before = this.io.carMode;
+    // simcam takes its boxes from the renderer: the car as sold has only its pictures.  Load the
+    // picture detector first, so that a missing model leaves everything as it was
+    if (mode === 'legacy' && P && P.backendName === 'simcam') { await P.setBackend('yolox'); this.fullBackend = 'simcam'; }
     await this.io.setCarMode(mode);
     this.memory.clear(); this.home = null;
     if (P) {
       P.tracks = [];
-      // simcam takes its boxes from the renderer: the car as sold has only its pictures
-      if (mode === 'legacy' && P.backendName === 'simcam') { this.fullBackend = 'simcam'; await P.setBackend('yolox'); }
-      else if (mode === 'full' && before === 'legacy' && this.fullBackend) { await P.setBackend(this.fullBackend); this.fullBackend = null; }
+      if (mode === 'full' && before === 'legacy' && this.fullBackend) { await P.setBackend(this.fullBackend); this.fullBackend = null; }
     }
     return mode;
   }

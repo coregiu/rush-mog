@@ -695,6 +695,7 @@ test('old car: no pose, speed, "blocked" or distance reaches the agent; move / t
     const sw = await post('/api/agent/car_mode', { mode: 'legacy' });
     assert(sw.carMode === 'legacy' && sw.perception.startsWith('yolox'), JSON.stringify(sw));
     assert((await post('/api/agent/perception', { backend: 'simcam' })).error, 'simcam (reads the renderer) was accepted');
+    assert((await post('/api/agent/perception', { backend: 'auto' })).backend === 'yolox', '"auto" went back to simcam');
     const st = await get('/api/agent/status');
     assert(st.pose.estimated && st.pose.x === 0 && st.pose.tof === null && !st.perception.backends.includes('simcam'), JSON.stringify(st.pose));
     assert(/unknown/.test((await agentSkill('state', {})).text), 'state must say that the distance ahead is unknown');
@@ -714,6 +715,15 @@ test('old car: no pose, speed, "blocked" or distance reaches the agent; move / t
     const b = await post('/api/agent/car_mode', { mode: 'full' });
     assert(b.carMode === 'full' && b.perception === 'simcam', 'not back to normal: ' + JSON.stringify(b));
   }
+});
+
+test('old car: without a detector model the switch is refused and nothing changes', async () => {
+  try {
+    assert((await post('/api/agent/perception', { backend: 'yolox', model: 'no_such_model' })).error, 'a missing model was accepted');
+    const sw = await post('/api/agent/car_mode', { mode: 'legacy' }), st = await get('/api/agent/status');
+    assert(sw.error && st.carMode === 'full' && st.perception.backend === 'simcam', `${JSON.stringify(sw)}; now ${st.carMode} + ${st.perception.backend}`);
+    return 'refused, still full + simcam';
+  } finally { await post('/api/agent/perception', { backend: 'simcam', model: '' }); await post('/api/agent/car_mode', { mode: 'full' }); }
 });
 
 test('old car: finds the ball with the camera alone and drives up to it', async () => {

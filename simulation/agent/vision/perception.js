@@ -88,7 +88,10 @@ class Perception {
   }
 
   async setBackend(name) {
-    if (!name || name === 'auto') name = this.io.sim ? 'simcam' : 'yolox';
+    // the car as sold has only its pictures: simcam (asks the renderer) is out, however it is selected
+    const legacy = this.io.carMode === 'legacy';
+    if (!name || name === 'auto') name = this.io.sim && !legacy ? 'simcam' : 'yolox';
+    if (name === 'simcam' && legacy) throw new Error('simcam reads the renderer; in legacy mode only yolox (camera pictures) is allowed');
     const B = name === 'simcam' ? SimcamBackend : name === 'yolox' ? YoloxBackend : null;
     if (!B) throw new Error('unknown perception backend ' + name);
     const b = new B(this.io, this.opt);
