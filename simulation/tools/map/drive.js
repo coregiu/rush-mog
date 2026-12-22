@@ -15,14 +15,31 @@ const clamp = THREE.MathUtils.clamp;
 
 function ground(a, b) {
   let y = S.scene.terrain ? heightAt(S.scene.terrain, a, b) : 0;
-  for (const { asset, pos } of surfaces) {
+  for (const s of S.scene.slabs || [])
+    if (Math.abs(a - s.x) <= s.w/2 && Math.abs(b - s.z) <= s.d/2) y = Math.max(y, s.h);
+  for (const { asset, pos, wedge, yaw = 0 } of surfaces) {
     const dx = a - pos[0], dz = Math.abs(b - pos[2]);
+    if (wedge) { // rises along its own x axis
+      const c = Math.cos(yaw), n = Math.sin(yaw), e = b - pos[2], u = dx*c - e*n, w = dx*n + e*c;
+      if (Math.abs(u) <= wedge[0]/2 && Math.abs(w) <= wedge[2]/2) y = Math.max(y, pos[1] + (u/wedge[0] + .5)*wedge[1]);
+    }
     if (asset === 'bridge' && Math.abs(dx) <= 2 && dz <= .55)
       y = Math.max(y, pos[1] + Math.min(.12, (2 - Math.abs(dx)) * .2));
     if (asset === 'ramp' && Math.abs(dx) <= .75 && dz <= .4)
       y = Math.max(y, pos[1] + (dx + .75) * .2 / 1.5);
   }
   return y;
+}
+
+const far = ({ box: q }, a, b, r) => a < q[0] - r || a > q[2] + r || b < q[1] - r || b > q[3] + r;
+const bounds = pts => [0, 1].map(i => Math.min(...pts.map(p => p[i]))).concat([0, 1].map(i => Math.max(...pts.map(p => p[i]))));
+// what the car hits: the low boxes of a model (it drives under a table), else its outline
+function shapes({ o, cf }) {
+  const low = o.low || DATA.assets[o.asset]?.low;
+  if (!low) return cf ? [cf] : [];
+  const k = o.scale || 1;
+  return low.map(([x0, z0, x1, z1]) => ({ kind: 'poly', pts: [[x0,z0],[x1,z0],[x1,z1],[x0,z1]].map(([u, v]) => {
+    const [p, q] = rot(u*k, v*k, o.yaw || 0); return [o.pos[0] + p, o.pos[2] + q]; }) }));
 }
 
 // Sweep a circular footprint in short steps. Use trunks, not tree canopies.
@@ -34,7 +51,7 @@ function blocked(a, b) {
       if (Math.hypot(a - cf.x, b - cf.z) < r + cf.r) return true;
       continue;
     }
-    if (o.asset && (Math.abs(a - o.pos[0]) > 4 || Math.abs(b - o.pos[2]) > 4)) continue;
+    if (far(cf, a, b, r)) continue;
     if (inPoly(a, b, cf.pts)) return true;
     let [u, v] = cf.pts.at(-1);
     for (const [i, j] of cf.pts) {
@@ -57,18 +74,19 @@ function reset() {
 function load() {
   watching = false;
   reset();
-  surfaces = S.scene.objects.filter(o => ['bridge', 'ramp'].includes(o.asset));
-  obstacles = S.polys.filter(({ o, cf }) => cf && !surfaces.includes(o) &&
-    o.visual !== 'tabletop' && !o.asset?.startsWith('bird'));
+  surfaces = S.scene.objects.filter(o => ['bridge', 'ramp'].includes(o.asset) || o.wedge);
+  obstacles = S.polys.filter(({ o }) => !surfaces.includes(o) && !o.ground &&
+    o.visual !== 'tabletop' && !o.asset?.startsWith('bird')).flatMap(p => shapes(p).map(cf => ({ o: p.o, cf })));
   for (const o of surfaces.filter(o => o.asset === 'bridge')) {
     for (const side of [-1, 1]) {
       const rail = { shape: 'box', size: [2.8, .75, .06], pos: [o.pos[0], 0, o.pos[2]+side*.52] };
       obstacles.push({ o: rail, cf: footprint(rail) });
     }
   }
+  for (const { cf } of obstacles) if (cf.kind !== 'circle') cf.box = bounds(cf.pts);
   buildOverview();
   world.load(S.scene, DEFAULT_CAR);
-  world.ready.then(() => dirty = true).catch(fallback);
+  world.ready.then(() => { dirty = true; $('looks').textContent = world.real ? '' : '（从文件打开：3D 只有简单形体；经仿真器打开 map.html 可看写实模型）'; }).catch(fallback);
 }
 
 function advance(dt) {
@@ -81,7 +99,8 @@ function advance(dt) {
   for (let i = 0; i < steps; i++) {
     const ds = speed * dt / steps;
     const a = x + Math.cos(yaw)*ds, b = z - Math.sin(yaw)*ds;
-    if (blocked(a, b)) { speed = 0; break; }
+    // a kerb is a wall unless there is a ramp
+    if (blocked(a, b) || !S.scene.terrain && Math.abs(ground(a, b) - ground(x, z)) > .04) { speed = 0; break; }
     x = a; z = b; distance += ds;
   }
   const h = ground(x,z);
@@ -108,6 +127,7 @@ function render() {
     camera.position.addScaledVector(dir, .11);
     camera.lookAt(head.add(dir));
   }
+  world.placeGrass(camera.position);
   renderer.render(world.scene, camera);
   $('hud').textContent = (watching ? '实时跟随' : '自由驾驶') + '   ' + speed.toFixed(1) +
     ' m/s   X ' + x.toFixed(2) + '   Z ' + z.toFixed(2);
@@ -128,6 +148,7 @@ function buildOverview() {
   ctx.save();
   ctx.fillStyle = '#e4e7e9'; ctx.fillRect(0,0,512,512);
   ctx.translate(256,256);
+  if (S.photo) { ctx.drawImage(S.photo,-w*scale/2,-d*scale/2,w*scale,d*scale); ctx.restore(); return; }
   if (S.terrainImg) ctx.drawImage(S.terrainImg,-w*scale/2,-d*scale/2,w*scale,d*scale);
   ctx.fillStyle = '#23374296';
   for (const { fp } of S.polys) {
@@ -139,6 +160,7 @@ function buildOverview() {
   ctx.restore();
 }
 
+window.placeCar = (a, b, c) => { stop(); [x, z, yaw] = [a, b, c]; dirty = true; }; // for tests and the console
 let last = 0, previous;
 function frame(now) {
   const dt = Math.min(.1, (now-last)/1000);
@@ -184,6 +206,7 @@ try {
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
   new ResizeObserver(resizeRoad).observe(canvas);
   addEventListener('mapscene', load);
+  addEventListener('mapphoto', () => { buildOverview(); dirty = true; });
   load();
   switchView('driver');
   renderer.setAnimationLoop(frame);

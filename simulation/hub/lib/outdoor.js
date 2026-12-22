@@ -19,7 +19,7 @@ const path = require('path');
 const MANIFEST = path.join(__dirname, '..', 'web', 'assets', 'outdoor_manifest.json');
 let manifest = null;
 function assets() {
-  if (!manifest) manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8')).assets;
+  if (!manifest) manifest = { ...JSON.parse(fs.readFileSync(MANIFEST, 'utf8')).assets, ...require('./realassets').load() };
   return manifest;
 }
 
@@ -212,6 +212,7 @@ function generate({ seed = 1, density = 1 } = {}) {
     terrain: { size: T.size, n: T.n, step: T.step, heights: T.heights, cell: T.cell, materials: T.materials, materialTable: T.materialTable },
     sky: '#a9c7e8', fog: { color: '#c3d4e6', near: 14, far: 42 },
     car: { start: [-2.0, 1.0, 0] },
+    views: [[-1, 0, 2.4], [3, -3.4, 0.5], [16.5, 3, 2.2], [-9.5, -9.5, 2.4], [10, 9, -0.6], [0, 7, -2.6]],
     landmarks: { plaza: [0, 0], bridge: [bx, 0], hill: [HILL.x, HILL.z], mound: [MOUND.x, MOUND.z], sandpit: [SANDPIT.x, SANDPIT.z], ramp: [0, -6], ditch: 'x = 13 + 1.5 sin(z / 7)', pathRadius: PATH_R },
     objects,
   };

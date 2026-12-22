@@ -1,0 +1,15 @@
+{
+  "name": "rush-mog-realistic-assets",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Builds hub/web/assets/real from CC0 Poly Haven scans (only needed to change the assets)",
+  "type": "module",
+  "scripts": { "build": "node build_assets.mjs" },
+  "dependencies": {
+    "@gltf-transform/core": "^4.1.0",
+    "@gltf-transform/extensions": "^4.1.0",
+    "@gltf-transform/functions": "^4.1.0",
+    "meshoptimizer": "^0.22.0",
+    "sharp": "^0.33.5"
+  }
+}

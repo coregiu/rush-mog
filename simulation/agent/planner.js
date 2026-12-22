@@ -40,7 +40,7 @@ const f2 = (v) => (v == null ? '?' : (+v).toFixed(2));
 
 function observation(o) {
   const lines = [];
-  lines.push(`Car: x=${f2(o.pose.x)} z=${f2(o.pose.z)} heading=${Math.round(o.pose.yaw)}°, front obstacle ${o.pose.tof == null ? '> 2 m' : f2(o.pose.tof) + ' m'}${o.pose.blocked ? ', BLOCKED' : ''}${o.pose.estimated ? ' (pose estimated, no odometry)' : ''}.`);
+  lines.push(`Car: x=${f2(o.pose.x)} z=${f2(o.pose.z)} heading=${Math.round(o.pose.yaw)}°, front obstacle ${o.pose.estimated ? 'unknown (this car has no distance sensor: use look, keep moves short)' : o.pose.tof == null ? '> 2 m' : f2(o.pose.tof) + ' m'}${o.pose.blocked ? ', BLOCKED' : ''}${o.pose.estimated ? ' (pose estimated, no odometry)' : ''}.`);
   if (o.visible) lines.push(`Camera detector sees now${o.backend ? ` (${o.backend})` : ''}: ${o.visible.length ? o.visible.map(v => `${v.label} ~${v.distance} m ${v.bearingDeg >= 0 ? 'left' : 'right'} ${Math.abs(v.bearingDeg)}°${v.confirmed === false ? '?' : ''}`).join('; ') : 'nothing it recognises'} (estimates; it can miss or confuse objects).`);
   if (o.memory && o.memory.length) lines.push(`Remembered objects: ${o.memory.map(m => `${m.label}${m.n > 1 ? '#' + m.n : ''} (${f2(m.x)}, ${f2(m.z)})`).join('; ')}.`);
   return lines.join('\n');

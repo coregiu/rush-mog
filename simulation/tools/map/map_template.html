@@ -97,7 +97,7 @@
       <p><kbd>W</kbd> <kbd>S</kbd> 前进 / 后退　<kbd>A</kbd> <kbd>D</kbd> 左转 / 右转<br>
       方向键也可驾驶 · 按住 Shift 加速<br>拖动环顾 · 双击回正 · V 切换视角</p>
       <button class="tool" id="restart">返回起点 (R)</button>
-      <p class="hint">自由驾驶使用本地小车，不改变仿真。切换至平面可测距和查看图层。</p>
+      <p class="hint">自由驾驶使用本地小车，不改变仿真。切换至平面可测距和查看图层。<span id="looks"></span></p>
       <button class="tool" id="watch" disabled>跟随仿真小车</button>
     </div>
     <div class="flat">
@@ -143,9 +143,21 @@ if (!DATA) {
 const LABEL_ZH = { 'chair': '椅子', 'dining table': '餐桌', 'couch': '沙发', 'tv': '电视', 'cardboard box (light)': '纸箱（轻）',
   'wooden crate (heavy)': '木箱（重）', 'sports ball': '足球', 'bottle': '瓶子', 'cup': '杯子', 'potted plant': '盆栽', 'teddy bear': '玩具熊',
   'dog': '狗', 'bench': '长椅', 'fire hydrant': '消防栓', 'stop sign': '停车标志', 'bird': '鸟' };
-const ID_ZH = { wall_n: '北墙', wall_s: '南墙', wall_w: '西墙', wall_e: '东墙', tv_stand: '电视柜', block_wall: '挡墙', sofa: '沙发', table: '餐桌' };
+const REAL_ZH = { sofa: '沙发', coffee_table: '茶几', cabinet: '柜子', cabinet_modern: '电视柜', cabinet_painted: '彩绘柜', armchair: '扶手椅', armchair_old: '旧扶手椅', plant: '盆栽', table_round: '圆桌', table_dining: '餐桌', table_long: '长桌',
+  chair_dining: '餐椅', chair_green: '绿椅', chair_school: '椅子', chair_plastic: '塑料椅', basket: '篮子', duck: '橡皮鸭', suitcase: '行李箱', stove: '灶台', stool: '凳子', trash_metal: '金属垃圾桶', desk_metal: '办公桌', bookshelf: '书架',
+  display_shelf: '展示架', boombox: '收录机', carton: '纸箱', books: '书', bed: '床', nightstand: '床头柜', drawers: '抽屉柜', clock_tall: '落地钟', ottoman: '脚凳', chalkboard: '黑板', coffee_cart: '咖啡车', shelf_steel: '钢架', extinguisher: '灭火器',
+  side_table: '边几', crate_plastic: '塑料筐', wet_floor: '小心地滑牌', hand_truck: '手推车', tool_cart: '工具车', storage_cart: '储物车', tool_chest: '工具柜', generator: '发电机', propane: '煤气罐', barrel_blue: '蓝桶', barrel_red: '红桶', crate_military: '军用箱',
+  ladder: '梯子', crate_wood: '木箱', container_plastic: '周转箱', tyre: '轮胎', cement_bag: '水泥袋', rack_worn: '旧货架', apple: '苹果', tree_broad: '阔叶树', tree_jacaranda: '蓝花楹', tree_fir: '冷杉', seating_street: '街道座椅', picnic_table: '野餐桌',
+  patio_set: '露天桌椅', car_covered: '盖车罩的汽车', street_lamp: '路灯', hydrant: '消防栓', utility_box: '配电箱', planter: '花箱', aircon: '空调外机', trash_bag: '垃圾袋', road_barrier: '路障', manhole: '井盖' };
+const PART_ZH = { door: '门', counter: '台面', fridge: '冰箱', bathtub: '浴缸', toilet: '马桶', screen: '工位隔断', cooler: '饮水机', copier: '复印机', rack: '货架', dock: '装卸平台', pallet_stack: '托盘堆', pallet: '托盘', shelf: '货架', chiller: '冷柜', produce: '果蔬台',
+  checkout: '收银台', display: '堆头', sidewalk: '人行道', building: '楼房', sill: '门槛', cable_cover: '线槽', ramp: '坡道', kerb_ramp: '路缘坡道' };
+const FLOOR_ZH = { laminate: '木地板', tile: '瓷砖', carpet: '地毯', concrete: '水泥地', asphalt: '沥青', pavement: '人行道砖' };
+const ID_ZH = { wall_n: '北墙', wall_s: '南墙', wall_w: '西墙', wall_e: '东墙', toilet: '马桶', tv_stand: '电视柜', block_wall: '挡墙', sofa: '沙发', table: '餐桌' };
 // categories for the outdoor assets (and the primitive visuals)
 const CATS = [
+  { key: 'tree', name: '树 / 灌木（写实）', color: '#4f8a3a', test: a => /^real\/(tree|bush)/.test(a) },
+  { key: 'build', name: '楼房 / 货架', color: '#9a8f83', test: (a, o) => /^(building|rack|shelf|chiller)/.test(o.id) && !!o.parts },
+  { key: 'floor', name: '坡道 / 门槛 / 人行道', color: '#c9b79a', test: (a, o) => !!o.ground || !!o.wedge },
   { key: 'pine', name: '松树', color: '#2f5d3a', test: a => /^pine/.test(a) },
   { key: 'oak', name: '阔叶树', color: '#4f8a3a', test: a => /^oak/.test(a) },
   { key: 'bush', name: '灌木', color: '#7fae4e', test: a => /^bush/.test(a) },
@@ -156,8 +168,8 @@ const CATS = [
   { key: 'props', name: '设施', color: '#e8590c', test: a => /^(bench|picnic|hydrant|sign|stop|trash)/.test(a) },
   { key: 'life', name: '动物', color: '#c2255c', test: (a, o) => /^bird/.test(a) || o.visual === 'dog' },
   { key: 'wall', name: '墙', color: '#b8b0a2', test: (a, o) => o.visual === 'wall' },
-  { key: 'furn', name: '家具', color: '#8b5a2b', test: (a, o) => !a && o.mass === 0 },
-  { key: 'move', name: '小物件（可动）', color: '#1c7ed6', test: (a, o) => !a && o.mass > 0 },
+  { key: 'furn', name: '家具', color: '#8b5a2b', test: (a, o) => (!a || /^real/.test(a)) && !(o.mass > 0) },
+  { key: 'move', name: '小物件（可动）', color: '#1c7ed6', test: (a, o) => (!a || /^real/.test(a)) && o.mass > 0 },
 ];
 const ASSET_ZH = { pine: '松树', oak: '阔叶树', bush: '灌木', rock_big: '大石头', rock_small: '小石头', stump: '树桩', log: '原木', branch: '树枝',
   bridge: '小桥', ramp: '坡道', fence: '栅栏', bench: '长椅', picnic_table: '野餐桌', hydrant: '消防栓', sign_post: '标志杆', stop_sign: '停车标志',
@@ -166,8 +178,11 @@ const MAT_ZH = { grass: '草地', dirt: '土路', gravel: '碎石', mud: '泥地
 const LANDMARK_ZH = { plaza: '碎石广场', bridge: '小桥', hill: '缓坡山丘（约 14°，可爬）', mound: '陡土丘（约 30°，爬不上）', sandpit: '沙坑', ramp: '坡道' };
 
 function zhName(o) {
+  if (/^real/.test(o.asset || '')) { const n = o.asset.slice(5), b = n.replace(/_[a-e]$/, ''); return REAL_ZH[n] || REAL_ZH[b] || ASSET_ZH[b] || LABEL_ZH[o.label] || n; }
+  if (o.parts || o.wedge) { const b = o.id.replace(/\d+$/, ''); return PART_ZH[b] || PART_ZH[b.replace(/_[a-z]$/, '')] || (o.wedge ? '坡道' : b); }
   if (o.asset) { const base = o.asset.replace(/_[abc]$/, ''); return ASSET_ZH[base] || ASSET_ZH[o.asset] || o.asset; }
   if (o.label && LABEL_ZH[o.label]) return LABEL_ZH[o.label];
+  if (o.visual === 'wall' && !ID_ZH[o.id]) return '隔墙';
   const g = (o.group || o.id).replace(/\d+$/, '');
   return ID_ZH[o.id] || ID_ZH[g] || LABEL_ZH[g] || o.label || o.id;
 }
@@ -178,12 +193,12 @@ const prof = document.getElementById('profile'), pctx = prof.getContext('2d');
 const $ = (id) => document.getElementById(id);
 const S = {
   scene: null, polys: [], view: { cx: 0, cz: 0, s: 50 }, W: 0, H: 0, dpr: 1,
-  layers: { ground: true, contour: true, objects: true, collide: false, labels: true, grid: true, start: true },
+  layers: { photo: true, ground: true, contour: true, objects: true, collide: false, labels: true, grid: true, start: true },
   shade: 'mat', catOff: new Set(), hover: null, sel: null, ruler: null, rulerMode: false, mouse: null,
   live: { on: false, url: '', car: null, trail: [], objects: {}, scene: null, timer: 0, err: '' },
-  terrainImg: null,
+  terrainImg: null, photo: null,
 };
-const LAYER_NAMES = { ground: '地面（材质 / 高程 / 坡度）', contour: '等高线（0.25 m）', grid: '网格与比例尺', objects: '物体', collide: '只显示碰撞轮廓', labels: '地标与名称', start: '小车起点' };
+const LAYER_NAMES = { photo: '实景俯视图', ground: '地面（材质 / 高程 / 坡度）', contour: '等高线（0.25 m）', grid: '网格与比例尺', objects: '物体', collide: '只显示碰撞轮廓', labels: '地标与名称', start: '小车起点' };
 
 // ---------------------------------------------------------------- geometry
 const rot = (x, z, yaw) => { const c = Math.cos(yaw), s = Math.sin(yaw); return [x * c + z * s, -x * s + z * c]; }; // three.js yaw about +y
@@ -194,6 +209,10 @@ function footprint(o, which) {
     const loc = which === 'collide' ? a.collide : a.outline;
     if (!loc || loc.length < 3) return null;
     return { kind: 'poly', pts: loc.map(([x, z]) => { const [rx, rz] = rot(x * sc, z * sc, yaw); return [px + rx, pz + rz]; }) };
+  }
+  if (o.outline || o.wedge) {
+    const loc = o.outline || [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [a * o.wedge[0] / 2, b * o.wedge[2] / 2]);
+    return { kind: 'poly', pts: loc.map(([x, z]) => { const [rx, rz] = rot(x, z, yaw); return [px + rx, pz + rz]; }) };
   }
   if (o.shape === 'box') {
     const w = o.size[0] / 2, d = o.size[2] / 2;
@@ -268,6 +287,8 @@ function loadScene(name, keepView) {
   for (const b of $('tabs').children) b.classList.toggle('on', b.dataset.name === name);
   $('sceneTitle').textContent = `${sc.title} · ${sc.room.w}×${sc.room.d} m · ${sc.objects.length} 个物体`;
   $('shadeRow').style.display = sc.terrain ? '' : 'none';
+  S.photo = null;
+  const im = new Image(); im.onload = () => { if (S.scene === sc) { S.photo = im; window.dispatchEvent(new Event('mapphoto')); draw(); } }; im.src = `assets/map/${sc.name}.webp`;
   buildTerrain(); buildLegend(); search(); showDetail(null);
   if (!keepView) fit();
   window.dispatchEvent(new Event('mapscene'));
@@ -299,6 +320,9 @@ function render() {
     else { ctx.fillStyle = sc.floor.visual === 'grid' ? '#f6f4ef' : '#d9b98c'; ctx.fillRect(X(-half[0]), Z(-half[1]), sc.room.w * s, sc.room.d * s);
       if (sc.floor.visual === 'wood') { ctx.strokeStyle = '#c9a676'; ctx.lineWidth = 1; for (let z = -half[1]; z < half[1]; z += 0.2) { ctx.beginPath(); ctx.moveTo(X(-half[0]), Z(z)); ctx.lineTo(X(half[0]), Z(z)); ctx.stroke(); } } }
   } else { ctx.fillStyle = '#fafaf8'; ctx.fillRect(X(-half[0]), Z(-half[1]), sc.room.w * s, sc.room.d * s); }
+  if (S.layers.ground && !sc.terrain) for (const r of [...(sc.slabs || []), ...(sc.zones || [])]) { ctx.fillStyle = r.color || { tile: '#dcdad4', carpet: '#cfc3b4', concrete: '#c9c9c5', asphalt: '#8b8d90', pavement: '#d2c9bb' }[r.mat] || '#e0cfae'; ctx.fillRect(X(r.x - r.w / 2), Z(r.z - r.d / 2), r.w * s, r.d * s); }
+  const photo = S.layers.photo && S.photo;
+  if (photo) ctx.drawImage(photo, X(-half[0]), Z(-half[1]), sc.room.w * s, sc.room.d * s);
   // grid
   if (S.layers.grid) {
     const step = [0.1, 0.25, 0.5, 1, 2, 5, 10, 20].find(v => v * s >= 28) || 20;
@@ -318,8 +342,12 @@ function render() {
       const hl = p === S.hover || p === S.sel;
       shapePath(fp);
       const color = p.o.asset ? p.cat.color : (p.o.visual === 'wall' ? '#b8b0a2' : p.o.color || p.cat.color);
-      const tree = /^(pine|oak)/.test(p.o.asset || '') && !S.layers.collide;
-      ctx.globalAlpha = tree ? 0.55 : 0.92; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1;
+      const crown = /^(pine|oak|bush|real\/(tree|bush))/.test(p.o.asset || ''); // drawn on the picture too: straight from above the crowns do not show
+      const tree = /^(pine|oak|real\/tree)/.test(p.o.asset || '') && !S.layers.collide;
+      // over the picture only an outline; things that have moved since are filled
+      const bare = photo && !(live && live[p.o.id]) && !S.layers.collide;
+      if (bare && !hl && !(p.o.mass > 0) && !crown) continue;
+      ctx.globalAlpha = bare && !crown ? 0.12 : tree || p.o.ground ? 0.55 : 0.92; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1;
       if (tree && p.cf) { shapePath(p.cf); ctx.fillStyle = '#4a3220'; ctx.fill(); }
       ctx.lineWidth = hl ? 2.5 : 1; ctx.strokeStyle = hl ? (p === S.sel ? '#d9480f' : '#1c7ed6') : '#0000004d';
       if (p.o.mass > 0) { ctx.setLineDash([4, 3]); ctx.strokeStyle = hl ? ctx.strokeStyle : '#fff'; ctx.lineWidth = hl ? 2.5 : 1.4; }
@@ -365,11 +393,14 @@ function drawLabels() {
     textTag('树林', X(-27), Z(-27), { bold: true, bg: '#2f5d3acc', fg: '#fff' });
     textTag('水沟 + 泥地', X(14.5 + 1.5 * Math.sin(-28 / 7)), Z(-28), { size: 11, bg: '#5a4632d0', fg: '#fff' });
   }
+  for (const r of sc.rooms || []) textTag(r.name, X(r.x), Z(r.z), { bold: true });
   // object names when there is room: indoor always, outdoor only named props when zoomed in
   const seen = new Set();
   for (const p of S.polys) {
     if (S.catOff.has(p.cat.key) || p.o.visual === 'wall') continue;
-    const named = !p.o.asset || /^(bench|picnic|hydrant|stop_sign|trash|bird|ramp|bridge)/.test(p.o.asset);
+    if (p.o.ground || p.o.wedge) continue;
+    if (sc.realistic && s < (sc.room.w > 30 ? 26 : 70)) continue;
+    const named = !p.o.asset || /^real/.test(p.o.asset) || /^(bench|picnic|hydrant|stop_sign|trash|bird|ramp|bridge)/.test(p.o.asset);
     if (!named || (sc.terrain && s < 18)) continue;
     const key = p.o.group || p.o.id; if (seen.has(key)) continue; seen.add(key);
     const [x, , z] = p.o.pos; if (sc.landmarks && /^(bridge|ramp)$/.test(p.o.asset)) continue; // named by the landmark
@@ -469,7 +500,7 @@ function showDetail(p) {
   rows.push(['位置', `x ${f(o.pos[0])}, z ${f(o.pos[2])}, y ${f(o.pos[1])}`]);
   if (o.yaw) rows.push(['朝向', `${(o.yaw * 180 / Math.PI).toFixed(0)}°`]);
   if (o.size) rows.push(['尺寸', o.shape === 'box' ? o.size.map(v => v.toFixed(2)).join(' × ') + ' m' : `半径 ${o.size[0]} m${o.size[1] ? `，高 ${o.size[1]} m` : ''}`]);
-  if (a) { rows.push(['高度', `${(a.height * (o.scale || 1)).toFixed(2)} m`]); if (o.scale && o.scale !== 1) rows.push(['缩放', o.scale]); }
+  if (a) { rows.push(['高度', `${(a.height * (o.scale || 1)).toFixed(2)} m`]); if (o.box) rows.push(['尺寸', o.box.map(v => v.toFixed(2)).join(' × ') + ' m（宽×高×深）']); if (o.scale && o.scale !== 1) rows.push(['缩放', o.scale]); }
   rows.push(['质量', o.mass > 0 ? `${o.mass} kg（可推动）` : '固定']);
   const t = S.scene.terrain; if (t) { const m = materialAt(t, o.pos[0], o.pos[2]); if (m) rows.push(['地面', MAT_ZH[m.name] || m.name]); }
   const st = S.scene.car.start; rows.push(['距起点', `${Math.hypot(o.pos[0] - st[0], o.pos[2] - st[1]).toFixed(2)} m`]);
@@ -495,6 +526,7 @@ function readout(x, z) {
     s += `<br>高度 ${f(heightAt(t, x, z))} m · 坡度 ${f(slopeAt(t, x, z), 0)}° · ${m ? (MAT_ZH[m.name] || m.name) + `（抓地 ${m.grip}）` : ''}`;
   }
   if (S.live.on && S.live.car && S.live.scene === S.scene.name) { const c = S.live.car; s += `<br>小车 x ${f(c.pos[0])} z ${f(c.pos[2])} · 朝向 ${f(c.yaw * 180 / Math.PI, 0)}° · ${f(c.speed || 0)} m/s`; }
+  if (!t) { const hit = (r) => Math.abs(x - r.x) < r.w / 2 && Math.abs(z - r.z) < r.d / 2, on = (r) => r.mat && hit(r); const sl = (S.scene.slabs || []).filter(hit), m = [...(S.scene.zones || [])].reverse().find(on) || sl.find(on) || S.scene.floor; if (m.mat || sl.length) s += `<br>地面 ${FLOOR_ZH[m.mat] || '标准地面'}${sl.length ? ` · 高 ${Math.max(...sl.map(v => v.h))} m` : ''}`; }
   $('readout').innerHTML = s;
 }
 function showTip(p, px, py) {

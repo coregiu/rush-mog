@@ -4,8 +4,9 @@
 // silhouette, so each camera frame comes with exact boxes for free.
 //
 //   node tools/dataset/gen.js [--out datasets/sim] [--train 2400] [--val 300] [--per-layout 8] [--seed 1000]
+//                             [--scenes living_room:7,apartment:4,office:3,city_block:3,warehouse:1,supermarket:1,outdoor_park:1]
 //
-// Every --per-layout frames the room is re-drawn with /api/randomize (layout + appearance: light,
+// The scenes share the frames by their weights.  Every --per-layout frames the room is re-drawn with /api/randomize (layout + appearance: light,
 // exposure, sensor noise, colours); the car is put at a random pose, mostly looking at some
 // object from 0.4-3.5 m.  The default (un-randomized) living room is never used, so
 // tests/vision_eval.js stays a held-out test.
@@ -31,6 +32,8 @@ const get = (p) => fetch(H + p).then(r => r.json());
 
 let s = 1;
 const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+const SCENES = opt('--scenes', 'living_room:7,apartment:4,office:3,city_block:3,warehouse:1,supermarket:1,outdoor_park:1').split(',').map(v => v.split(':')).map(([name, w]) => ({ name, w: +(w || 1) }));
+const { solids } = require('../../hub/lib/layout');
 const COCO_ID = Object.fromEntries(COCO.map((c, i) => [c, i]));
 
 function freeAt(scene, x, z) {
@@ -38,6 +41,11 @@ function freeAt(scene, x, z) {
   if (Math.abs(x) > w / 2 - 0.25 || Math.abs(z) > d / 2 - 0.25) return false;
   for (const o of scene.objects) {
     if (o.visual === 'wall' || /_top$/.test(o.id)) continue; // the car fits under the table top
+    if (o.shape === 'mesh') { // real footprint, 0.2 m clear of every low part
+      if (Math.hypot(o.pos[0] - x, o.pos[2] - z) > 40) continue;
+      if (solids(o).some(q => { const xs = q.map(p => p[0]), zs = q.map(p => p[1]); return x > Math.min(...xs) - 0.2 && x < Math.max(...xs) + 0.2 && z > Math.min(...zs) - 0.2 && z < Math.max(...zs) + 0.2; })) return false;
+      continue;
+    }
     const r = o.shape === 'box' ? Math.hypot(o.size[0], o.size[2]) / 2 : o.size[0];
     if (Math.hypot(o.pos[0] - x, o.pos[2] - z) < r + 0.22) return false;
   }
@@ -65,7 +73,6 @@ function pickPose(scene) {
 async function main() {
   s = +opt('--seed', 1000);
   const t0 = Date.now();
-  await post('/api/scene', { name: 'living_room' });
   await post('/api/pause'); // frozen physics: nothing rolls away between pose and frame
   const stats = {};
   try {
@@ -73,9 +80,12 @@ async function main() {
       if (!n) continue;
       fs.mkdirSync(path.join(OUT, 'images', split), { recursive: true });
       const index = [];
-      let scene = null;
+      let scene = null, cur = '';
+      const total = SCENES.reduce((a, v) => a + v.w, 0);
       for (let i = 0; i < n; i++) {
         if (i % PER === 0) {
+          let q = i / n * total; const name = (SCENES.find(v => (q -= v.w) < 0) || SCENES[0]).name;
+          if (name !== cur) { await post('/api/scene', { name }); cur = name; await post('/api/pause'); }
           await post('/api/randomize', { seed: seed0 + i / PER, layout: true, appearance: true });
           scene = (await get('/api/scene')).scene;
           await sleep(250); // renderer rebuilds the scene

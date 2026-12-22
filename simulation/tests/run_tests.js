@@ -598,8 +598,9 @@ test('outdoor: terrain physics - grip by ground, hill climb, steep mound, ditch,
   assert(roll > 0.1, `stopped on the slope: moved ${roll.toFixed(2)} m`);
   out.push(`stopped on the slope: crept ${roll.toFixed(2)} m in 3 s`);
   // driving into a fence post: the contact names the object (fixed objects share one collider)
-  await reset(-3, -7.6, 90, 'outdoor_park');
-  await cmd('stick:left-analog:up:5'); await sleep(4000);
+  // (from close by: over a longer run the spread of the motors can steer the car past the post)
+  await reset(-3, -8.9, 90, 'outdoor_park');
+  await cmd('stick:left-analog:up:5'); await sleep(2000);
   b = await state(); await cmd('stick:left-analog:stop:0');
   assert(b.car.contacts.includes('fence1') || b.car.blocked, `fence post: contacts ${b.car.contacts}, blocked ${b.car.blocked}`);
   out.push(`fence post: contacts ${b.car.contacts.join(',')}${b.car.blocked ? ', blocked' : ''}`);
@@ -640,6 +641,94 @@ test('outdoor: agent holds its heading across the footbridge, finds the stop sig
 // detector fine-tuning) are checked end to end against the simulator's ground truth.
 const fault = (f) => post('/api/fault', f);
 const clearAll = async () => { await fault({ clear: true }); await post('/api/randomize', { reset: true }); };
+
+// ------------------------------------------------------- realistic maps
+const REAL = ['apartment', 'office', 'warehouse', 'supermarket', 'city_block'];
+test('maps: layout check (nothing inside anything else, start and views free, every room reachable), also after random layouts', async () => {
+  const { check } = require('./check_scenes'), { getScene } = require('../hub/lib/scenes'), { randomLayout } = require('../hub/lib/randomize');
+  const out = [];
+  for (const name of REAL) {
+    const s = getScene(name), r = check(s);
+    assert(!r.err.length, `${name}: ${r.err.join('; ')}`);
+    const d = randomLayout(s, 5, { keepClear: [{ x: s.car.start[0], z: s.car.start[1], r: 0.35 }] }), e = check({ ...d, views: [] }).err;
+    assert(!e.length && JSON.stringify(d.objects) !== JSON.stringify(s.objects), `${name}, layout 5: ${e.join('; ') || 'nothing moved'}`);
+    out.push(`${name} ${s.objects.length} objects, ${r.area} m² drivable`);
+  }
+  return out.join('; ');
+});
+
+for (const name of REAL) test(`maps: ${name} loads, physics in budget, camera >= 15 fps, labelled things in view`, async () => {
+  const { getScene } = require('../hub/lib/scenes'), sc = getScene(name), [x, z, yaw] = sc.car.start;
+  await reset(x, z, deg(yaw), name);
+  const seen = new Set();
+  for (const [vx, vz, vy] of [sc.car.start, ...sc.views]) {
+    await post('/api/reset', { x: vx, z: vz, yawDeg: deg(vy) }); await sleep(200);
+    for (const g of (await get('/api/capture')).groundTruth || []) if (g.visible > 0.3) seen.add(g.label);
+  }
+  await post('/api/reset', { x, z, yawDeg: deg(yaw) });
+  const t0 = Date.now(); let m;
+  while (Date.now() - t0 < 3500) { await (await fetch(H + '/api/camera.jpg')).arrayBuffer(); m = await get('/api/metrics'); }
+  const s = await state();
+  assert(!s.car.tilted && s.car.ground?.length, 'car not standing: ' + JSON.stringify(s.car.ground));
+  assert(m.clockOk && m.physStepUs < 700, `physics step ${m.physStepUs} us, clock ok ${m.clockOk}`);
+  assert(m.camRenderFps >= 15, `camera ${m.camRenderFps} fps`);
+  assert(seen.size >= 2, 'labels in view: ' + [...seen]);
+  return `${m.camRenderFps} fps, physics step ${m.physStepUs} µs, ground ${s.car.ground[0]}; camera sees ${[...seen].sort().join(', ')}`;
+});
+
+test('maps: kerb stops the car, its ramp does not; the sofa is hit and named', async () => {
+  const go = async (scene, x, z, yaw, ms) => { await reset(x, z, yaw, scene); await hold('stick:left-analog:up:6', 'stick:left-analog:stop:0', ms); await sleep(300); return state(); };
+  const kerb = await go('city_block', 8, 2.4, -90, 2500);
+  assert(kerb.car.pos[2] < 3.6 && kerb.car.pos[1] < 0.06 && !kerb.car.tilted, `kerb: ended at ${kerb.car.pos.map(v => v.toFixed(2))}`);
+  const ramp = await go('city_block', 5.4, 1.8, -90, 5000);
+  assert(ramp.car.pos[2] > 3.6 && ramp.car.pos[1] > 0.1 && ramp.car.ground[0] === 'pavement', `ramp: ended at ${ramp.car.pos.map(v => v.toFixed(2))} on ${ramp.car.ground}`);
+  const { getScene } = require('../hub/lib/scenes'), sofa = getScene('apartment').objects.find(o => o.id === 'sofa');
+  const hit = await go('apartment', sofa.pos[0], sofa.pos[2] - 1.6, -90, 3500);
+  assert(hit.car.contacts.includes('sofa') || hit.collisions.some(c => JSON.stringify(c).includes('sofa')), 'contacts ' + hit.car.contacts + ' ' + JSON.stringify(hit.collisions.slice(-3)));
+  return `kerb: z ${kerb.car.pos[2].toFixed(2)}; ramp: up on the ${ramp.car.ground[0]} at y ${ramp.car.pos[1].toFixed(2)}; drove into the ${hit.car.contacts.join() || 'sofa'}`;
+});
+
+// ------------------------------------------------------- old-car mode
+test('old car: no pose, speed, "blocked" or distance reaches the agent; move / turn / go_to run on the model', async () => {
+  await reset(-2.5, -1.5, 0);
+  try {
+    const sw = await post('/api/agent/car_mode', { mode: 'legacy' });
+    assert(sw.carMode === 'legacy' && sw.perception.startsWith('yolox'), JSON.stringify(sw));
+    assert((await post('/api/agent/perception', { backend: 'simcam' })).error, 'simcam (reads the renderer) was accepted');
+    const st = await get('/api/agent/status');
+    assert(st.pose.estimated && st.pose.x === 0 && st.pose.tof === null && !st.perception.backends.includes('simcam'), JSON.stringify(st.pose));
+    assert(/unknown/.test((await agentSkill('state', {})).text), 'state must say that the distance ahead is unknown');
+    const s0 = await state();
+    const mv = await agentSkill('move', { direction: 'forward', distance: 1 }); await sleep(300);
+    const s1 = await state(), m = motion(s0, s1);
+    const tn = await agentSkill('turn', { degrees: 90 }); await sleep(300);
+    const s2 = await state(), t = deg(wrap(s2.car.yaw - s1.car.yaw));
+    assert(mv.ok && tn.ok && Math.abs(m.fwd - 1) < 0.15 && Math.abs(t - 90) < 15, `${fmt(m)}, turned ${t.toFixed(0)}°`);
+    const est = (await get('/api/agent/status')).pose;
+    assert(Math.abs(est.x - m.fwd) < 0.12 && Math.abs(est.yaw - t) < 15, `the model's own pose after 1 m + 90°: ${est.x.toFixed(2)}, ${est.yaw.toFixed(0)}°`);
+    const g = await agentSkill('go_to', { x: 0, z: 0 }); await sleep(300);
+    const s3 = await state(), back = flat(s0, s3);
+    assert(g.ok && back < 0.35, `go_to 0,0 ended ${back.toFixed(2)} m from the start: ${g.text}`);
+    return `1 m -> ${m.fwd.toFixed(2)} m, 90° -> ${t.toFixed(0)}°, back at the start within ${(back * 100).toFixed(0)} cm`;
+  } finally {
+    const b = await post('/api/agent/car_mode', { mode: 'full' });
+    assert(b.carMode === 'full' && b.perception === 'simcam', 'not back to normal: ' + JSON.stringify(b));
+  }
+});
+
+test('old car: finds the ball with the camera alone and drives up to it', async () => {
+  if (!fs.existsSync(path.join(ROOT, 'agent', 'models', 'yolox_tiny_sim.onnx'))) return 'SKIP no fine-tuned model';
+  await reset(-2.2, 0, 0, 'living_room');
+  await post('/api/reset', { x: -2.2, z: 0, yawDeg: 60, scene: true }); await sleep(300);
+  try {
+    await post('/api/agent/car_mode', { mode: 'legacy' });
+    await post('/api/agent/perception', { backend: 'yolox', model: 'yolox_tiny_sim' });
+    const r = await agentRun('去球那里', 'rules'); await sleep(300);
+    const s = await state(), d = Math.hypot(s.objects.ball.pos[0] - s.car.pos[0], s.objects.ball.pos[2] - s.car.pos[2]);
+    assert(r.ok && d < 0.8, `car-ball ${d.toFixed(2)} m: ${JSON.stringify(r.steps).slice(0, 300)}`);
+    return `${(r.stats.totalMs / 1000).toFixed(1)} s, car-ball centre ${d.toFixed(2)} m, no odometry, no distance sensor`;
+  } finally { await post('/api/agent/perception', { backend: 'yolox', model: '' }); await post('/api/agent/car_mode', { mode: 'full' }); }
+});
 
 test('randomize: seeded domain randomization (physics, network, appearance, layout) is reproducible', async () => {
   await reset(0, 0, 0, 'living_room');

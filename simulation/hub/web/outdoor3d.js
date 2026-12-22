@@ -55,7 +55,17 @@ function groundDetail() {
 }
 
 // terrain chunks (10 m), vertex-coloured by ground material
-export function buildTerrain(t, tint) {
+export function heightAt(t, x, z) {
+  const fx = (x + t.size / 2) / t.step, fz = (z + t.size / 2) / t.step, ix = Math.max(0, Math.min(t.n - 1, Math.floor(fx))), iz = Math.max(0, Math.min(t.n - 1, Math.floor(fz)));
+  const u = fx - ix, v = fz - iz, H = (a, b) => t.heights[b + a * (t.n + 1)];
+  return H(ix, iz) * (1 - u) * (1 - v) + H(ix + 1, iz) * u * (1 - v) + H(ix, iz + 1) * (1 - u) * v + H(ix + 1, iz + 1) * u * v;
+}
+export function codeAt(t, x, z) {
+  const M = t.size / t.cell, k = (v) => Math.min(M - 1, Math.max(0, Math.floor((v + t.size / 2) / t.cell)));
+  return t.materials[k(z) * M + k(x)];
+}
+// with `splat` (real3d.terrainMaterial) the vertices carry the weight of each ground surface
+export function buildTerrain(t, tint, splat) {
   const group = new THREE.Group();
   const N = t.n, step = t.step, half = t.size / 2;
   const H = (ix, iz) => t.heights[iz + ix * (N + 1)];
@@ -80,10 +90,10 @@ export function buildTerrain(t, tint) {
     return colAt.get(k);
   };
   const CH = 20; // cells per chunk
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, map: groundDetail() });
+  const material = splat || new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, map: groundDetail() });
   for (let cx = 0; cx < N; cx += CH) for (let cz = 0; cz < N; cz += CH) {
     const nx = Math.min(CH, N - cx), nz = Math.min(CH, N - cz);
-    const pos = [], col = [], uv = [], idx = [];
+    const pos = [], col = [], uv = [], idx = [], wa = [], wb = [];
     for (let i = 0; i <= nx; i++) for (let j = 0; j <= nz; j++) {
       const ix = cx + i, iz = cz + j;
       const x = -half + ix * step, z = -half + iz * step;
@@ -91,6 +101,11 @@ export function buildTerrain(t, tint) {
       const c = vColor(ix, iz);
       col.push(c.r, c.g, c.b);
       uv.push(x / 0.7, z / 0.7);
+      if (splat) {
+        const w = [0, 0, 0, 0, 0];
+        for (const [dx, dz] of [[-0.3, -0.3], [0.3, -0.3], [-0.3, 0.3], [0.3, 0.3]]) w['gdrms'.indexOf(codeAt(t, x + dx, z + dz))] += 0.25;
+        wa.push(w[0], w[1], w[2], w[3]); wb.push(w[4]);
+      }
     }
     const at = (i, j) => i * (nz + 1) + j;
     // the same diagonal as Rapier's height field triangles
@@ -99,6 +114,7 @@ export function buildTerrain(t, tint) {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    if (splat) { g.setAttribute('wa', new THREE.Float32BufferAttribute(wa, 4)); g.setAttribute('wb', new THREE.Float32BufferAttribute(wb, 1)); }
     g.setIndex(idx);
     g.computeVertexNormals();
     g.computeBoundingSphere();

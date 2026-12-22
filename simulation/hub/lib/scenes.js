@@ -44,8 +44,18 @@ const SCENES = {
   living_room: {
     title: '客厅（默认）',
     room: { w: 6, d: 5 },
-    floor: { friction: 0.55, visual: 'wood' },
+    floor: { friction: 0.55, visual: 'wood', tex: 'laminate' },
     car: { start: [-2.2, 0.0, 0] }, // x, z, yaw(rad); yaw 0 = facing +x
+    // looks only (real3d.js): the rug has no `mat`, the car drives on the reference floor everywhere
+    interior: { height: 2.6, wall: 'plaster', env: 'home', ceiling: true },
+    zones: [{ x: 0.75, z: 0.75, w: 2.5, d: 1.7, tex: 'rug', rug: true }],
+    decor: [
+      { kind: 'window', x: -1.2, z: 2.5, yaw: Math.PI, w: 1.5, h: 1.3, y: 0.85 }, { kind: 'window', x: -3, z: 0.4, yaw: Math.PI / 2, w: 1.6, h: 1.3, y: 0.85 },
+      { kind: 'model', asset: 'real/picture_a', pos: [1.2, 1.35, 2.48], yaw: Math.PI, scale: 1.3 }, { kind: 'model', asset: 'real/clock_wall', pos: [-0.6, 1.7, -2.47], yaw: 0 },
+      { kind: 'model', asset: 'real/vase', pos: [0.6, 0.74, -1.2], yaw: 0, scale: 0.8 }, { kind: 'model', asset: 'real/books', pos: [0.72, 0.45, -2.27], yaw: 0, scale: 0.7 },
+      { kind: 'cable', pts: [[1.9, -2.42], [2.15, -2.35], [2.3, -2.44], [2.5, -2.47]] },
+    ],
+    views: [[-1.0, -0.55, 0], [-0.6, 1.3, 0.2], [2.2, 0.0, 2.9], [-2.3, 1.9, 0.6]],
     objects: [
       ...room(6, 5),
       ...table('table', 0.6, -1.2),
@@ -67,8 +77,11 @@ const SCENES = {
   test_track: {
     title: '测试场（空地 + 标尺）',
     room: { w: 8, d: 8 },
-    floor: { friction: 0.55, visual: 'grid' },
+    floor: { friction: 0.55, visual: 'grid', tex: 'concrete_floor' },
     car: { start: [0, 0, 0] },
+    interior: { height: 4, wall: 'concrete_wall', env: 'hall', ceiling: 'roof', skirting: false },
+    decor: [{ kind: 'shutter', x: -4, z: 0, yaw: Math.PI / 2, w: 2.4, h: 2.6, y: 0 }],
+    views: [[0, 0.6, -Math.PI / 2], [0, -0.5, Math.PI / 2], [-3, 2, 0.3]],
     objects: [
       ...room(8, 8),
       { id: 'block_wall', shape: 'box', size: [0.1, 0.3, 1.5], pos: [2.0, 0.15, 0], mass: 0, visual: 'wall', color: '#d0c8b8' },
@@ -81,6 +94,12 @@ const SCENES = {
 // generated scenes: built on first use (seeded, so always the same)
 const GENERATED = {
   outdoor_park: { title: '户外公园（80×80 m 自然地形）', make: () => require('./outdoor').generate({ seed: 1 }) },
+  // realistic maps (realscenes.js, models and textures from tools/realistic)
+  apartment: { title: '多房间公寓（12×9 m）', make: () => require('./realscenes').apartment() },
+  office: { title: '办公室（14×10 m）', make: () => require('./realscenes').office() },
+  warehouse: { title: '仓库（24×16 m，货架通道）', make: () => require('./realscenes').warehouse() },
+  supermarket: { title: '超市（18×14 m）', make: () => require('./realscenes').supermarket() },
+  city_block: { title: '城市街区（50×50 m）', make: () => require('./realscenes').cityBlock() },
 };
 const generatedCache = {};
 

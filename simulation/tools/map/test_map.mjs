@@ -99,9 +99,11 @@ try {
   await ev(`S.catOff.clear(), buildLegend()`);
 
   // other scenes
-  for (const name of ['living_room', 'test_track']) {
-    await ev(`loadScene('${name}')`); await sleep(200);
-    check(`${name} loads`, await ev(`S.scene.name === '${name}' && S.polys.length > 3`));
+  for (const name of ['apartment', 'office', 'warehouse', 'supermarket', 'city_block', 'living_room', 'test_track']) {
+    await ev(`loadScene('${name}')`); await sleep(400);
+    const r = await ev(`({ name: S.scene.name, n: S.polys.length, photo: !!S.photo, noName: S.polys.filter(p => !/[\\u4e00-\\u9fff]/.test(zhName(p.o))).map(p => p.o.id) })`);
+    check(`${name} loads, picture from above, every object has a Chinese name`, r.name === name && r.n > 3 && r.photo && !r.noName.length, JSON.stringify(r));
+    await shot('p_' + name);
   }
   await shot('5_living');
 
@@ -109,6 +111,19 @@ try {
     await ev(`document.querySelector('[data-mode=${mode}]').click()`);
     await sleep(250);
   };
+  // the kerb of the city block is a wall for the car, its ramp is not (free driving, own copy of the car)
+  await ev(`loadScene('city_block')`); await view('driver');
+  const c0 = await hud(); await key('KeyW', true); await sleep(1000); await key('KeyW', false); await sleep(300);
+  check('city block: the car drives on the road', c0 !== await hud(), `${c0} -> ${await hud()}`);
+  await shot('p_city_driver');
+  const south = async (x) => { // drive south until the car stands (a slow renderer takes its time)
+    await ev(`placeCar(${x}, 2.4, -Math.PI / 2)`); await key('KeyW', true);
+    let z = 0, at = 2.4; for (let i = 0; i < 30 && (z !== at || i < 3) && at < 5; i++) { z = at; await sleep(500); at = parseFloat((await hud()).split('Z ')[1]); }
+    await key('KeyW', false); return at;
+  };
+  const kz = await south(-8), rz = await south(-5.4);
+  check('city block: the kerb stops the car, the ramp lets it up', kz > 3 && kz <= 3.55 && rz > 3.8, `kerb z ${kz}, ramp z ${rz}`);
+  await ev(`loadScene('test_track')`);
   await view('driver');
   await key('ShiftLeft', true); await key('KeyW', true); await sleep(1400);
   await key('KeyW', false); await key('ShiftLeft', false); await sleep(250);

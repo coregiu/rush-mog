@@ -51,7 +51,7 @@ class Agent extends EventEmitter {
 
   // ---------------------------------------------------------- memory
   remember(objects, pose) {
-    if (!objects || !pose || pose.estimated) return;
+    if (!objects || !pose || (pose.estimated && this.io.odo)) return; // odometry lost: positions are not to be trusted
     const camF = 0.13;
     for (const o of objects) {
       if (o.confirmed === false) continue;
@@ -71,6 +71,23 @@ class Agent extends EventEmitter {
     for (const c of CANON) if (labelMatches(c, '', t)) return c;
     for (const m of this.memory.values()) if (labelMatches(m.label, m.id || '', t)) return m.label;
     return null;
+  }
+
+  // 'legacy' (the car as sold: camera + speed model only) or 'full' (odometry + front distance).
+  // Coordinates start again, so everything remembered in the old ones is dropped.
+  async setCarMode(mode) {
+    await this.stop();
+    if (this.current) await this.current.promise.catch(() => {});
+    const P = this.io.perception, before = this.io.carMode;
+    await this.io.setCarMode(mode);
+    this.memory.clear(); this.home = null;
+    if (P) {
+      P.tracks = [];
+      // simcam takes its boxes from the renderer: the car as sold has only its pictures
+      if (mode === 'legacy' && P.backendName === 'simcam') { this.fullBackend = 'simcam'; await P.setBackend('yolox'); }
+      else if (mode === 'full' && before === 'legacy' && this.fullBackend) { await P.setBackend(this.fullBackend); this.fullBackend = null; }
+    }
+    return mode;
   }
 
   // ---------------------------------------------------------- run

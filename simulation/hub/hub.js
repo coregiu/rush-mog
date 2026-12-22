@@ -23,6 +23,8 @@ const DR = require('./lib/randomize');
 // ------------------------------------------------------------------ options
 const SIM_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(SIM_ROOT, '..');
+// the 1 kHz physics loop must not wait for the camera renderer (Edge runs it above normal)
+try { os.setPriority(os.constants.priority.PRIORITY_ABOVE_NORMAL); } catch { /* not allowed: runs at normal */ }
 const argv = process.argv.slice(2);
 const arg = (name, def) => { const i = argv.indexOf(name); return i >= 0 && i + 1 < argv.length ? argv[i + 1] : def; };
 const flag = (name) => argv.includes(name);
@@ -649,7 +651,8 @@ function faultState() {
 // ------------------------------------------------------------------- HTTP
 const WEB = path.join(__dirname, 'web');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.mp3': 'audio/mpeg', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.glb': 'model/gltf-binary' };
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.mp3': 'audio/mpeg', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.glb': 'model/gltf-binary',
+  '.webp': 'image/webp', '.hdr': 'application/octet-stream' };
 const STATIC = [
   ['/vendor/three.module.js', path.join(__dirname, 'node_modules', 'three', 'build', 'three.module.js')],
   ['/vendor/jsm/', path.join(__dirname, 'node_modules', 'three', 'examples', 'jsm')],
@@ -714,7 +717,7 @@ const API_DOC = {
   'GET /api/odom': 'compact pose/odometry (also pushed at 100 Hz on ws /ws?role=agent)',
   '/api/agent/*': 'agent loop (LLM orchestrating local skills), proxied to agent/server.js: GET /api/agent for its API',
   'GET /api/scenes': 'scene list', 'GET /api/scene': 'current scene JSON',
-  'POST /api/scene {name}': 'load scene (living_room, test_track, outdoor_park: 80 x 80 m terrain + Sculta assets; GET /api/state car.ground / pitchDeg / rollDeg there; POST /api/randomize {seed, layout:true} regenerates the park)', 'POST /api/reset {x,z,yawDeg}': 'reset car (default: scene start)',
+  'POST /api/scene {name}': 'load scene: living_room, test_track, outdoor_park (80 x 80 m terrain), apartment, office, warehouse, supermarket, city_block. GET /api/state car.ground = floor under each wheel; POST /api/randomize {seed, layout:true} moves things (regenerates the park)', 'POST /api/reset {x,z,yawDeg}': 'reset car (default: scene start)',
   'POST /api/esp/cmd {msg}': 'send a control message through the ESP32 firmware (same path as the page), e.g. "button:up:down"',
   'POST /api/esp/stop': 'POST /stop on the ESP32 firmware',
   'POST /api/uart {data, usart=3}': 'inject raw bytes into an STM32 USART (bypasses the ESP32); usart 2 = ASR-PRO voice module line',

@@ -14,3 +14,5 @@ calibration/
 tools/dataset/runs/
 tools/outdoor/node_modules/
 tools/outdoor/out/
+tools/realistic/node_modules/
+tools/realistic/cache/

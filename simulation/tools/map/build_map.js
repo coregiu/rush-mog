@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const ROOT = path.join(__dirname, '..', '..');
 const { getScene, listScenes } = require(path.join(ROOT, 'hub', 'lib', 'scenes'));
+const real = require(path.join(ROOT, 'hub', 'lib', 'realassets')).load();
 
 function hull(pts) {
   pts = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -48,9 +49,30 @@ for (const [name, a] of Object.entries(manifest)) {
   assets[name] = { label: a.label, mass: a.mass, height: +top.toFixed(2), outline: hull(all), collide: col.length ? hull(col) : [] };
 }
 
+// The realistic models (hub/web/assets/real) are not embedded: served by the hub the 3D view loads them,
+// from a file it shows boxes of their size (o.box).  `low` = the boxes a car can hit.
+const LOW = 0.25, r3 = (v) => +v.toFixed(3);
+const corners = (b) => [[b[0], b[2]], [b[3], b[2]], [b[3], b[5]], [b[0], b[5]]];
+const lowOf = (boxes) => boxes.filter(b => b[1] < LOW).map(b => [b[0], b[2], b[3], b[5]].map(r3));
 const scenes = listScenes().map(({ name, title }) => {
   const s = getScene(name);
   delete s.fn;
+  for (const o of s.objects) {
+    if (o.asset && o.asset.startsWith('real/')) {
+      const a = real[o.asset], [lo, hi] = a.bbox, k = o.scale || 1;
+      o.box = [0, 1, 2].map(i => r3((hi[i] - lo[i]) * k));
+      if (assets[o.asset]) continue;
+      const boxes = a.boxes.length ? a.boxes : a.tree ? [] : [[...lo, ...hi]], bb = [...lo, ...hi];
+      const round = [...Array(20).keys()].map(i => i / 10 * Math.PI).map(t => [(lo[0] + hi[0]) / 2 + Math.cos(t) * (hi[0] - lo[0]) / 2, (lo[2] + hi[2]) / 2 + Math.sin(t) * (hi[2] - lo[2]) / 2]);
+      const low = lowOf(boxes);
+      assets[o.asset] = { label: a.label, mass: a.mass, height: +hi[1].toFixed(2), tree: a.tree, outline: hull(a.tree ? round : boxes.length ? boxes.flatMap(corners) : corners(bb)),
+        collide: low.length ? hull(low.flatMap(([x0, z0, x1, z1]) => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]])) : [], low };
+    } else if (o.parts) {
+      const low = lowOf(o.parts.filter(p => !p[7]));
+      o.outline = hull(o.parts.flatMap(corners)); o.low = o.ground ? [] : low;
+      o.height = r3(Math.max(...o.parts.map(p => p[4])));
+    }
+  }
   return { ...s, name, title };
 });
 
@@ -65,11 +87,12 @@ const hub = require('module').createRequire(path.join(ROOT, 'hub', 'package.json
 const glb = fs.readFileSync(path.join(ROOT, 'hub/web/assets/outdoor.glb'), 'base64');
 const bundle = hub('esbuild').buildSync({
   entryPoints: [path.join(__dirname, 'drive.js')],
-  bundle: true, write: false, minify: true, supported: { 'template-literal': false }, format: 'iife',
+  bundle: true, write: false, nodePaths: [path.join(ROOT, 'hub', 'node_modules')], minify: true, supported: { 'template-literal': false }, format: 'iife',
   define: { OUTDOOR_URL: JSON.stringify('data:model/gltf-binary;base64,' + glb) },
 }).outputFiles[0].text;
 const html = tpl.replace('/*__DATA__*/null', () => JSON.stringify(data))
   .replace('/*__DRIVE__*/', () => bundle);
+for (const s of scenes) if (!fs.existsSync(path.join(ROOT, 'hub/web/assets/map', s.name + '.webp'))) console.log(`no picture of ${s.name} from above: node tools/realistic/shoot.mjs hub/web/assets/map ${s.name} high photo`);
 const out = path.join(ROOT, 'hub', 'web', 'map.html');
 fs.writeFileSync(out, html);
 console.log(`wrote ${path.relative(ROOT, out)}  ${(html.length / 1024).toFixed(0)} KB, scenes: ${scenes.map(s => `${s.name}(${s.objects.length})`).join(', ')}`);

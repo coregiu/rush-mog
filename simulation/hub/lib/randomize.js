@@ -124,6 +124,7 @@ function randomLayout(scene, seed, { strength = 1, keepClear = [] } = {}) {
   }
   const r = rng(seed * 32452843 + 7);
   const s = JSON.parse(JSON.stringify(scene));
+  if (scene.realistic) return scatter(s, r, strength, keepClear);
   const { w, d } = s.room;
   const placed = []; // circles {x, z, r} already occupied
   const ok = (x, z, rad) => Math.abs(x) < w / 2 - rad - 0.05 && Math.abs(z) < d / 2 - rad - 0.05 &&
@@ -137,7 +138,10 @@ function randomLayout(scene, seed, { strength = 1, keepClear = [] } = {}) {
       const sh = groupShift[key] || (groupShift[key] = [r.u(-0.15, 0.15) * strength, r.u(-0.15, 0.15) * strength]);
       const nx = o.pos[0] + sh[0], nz = o.pos[2] + sh[1];
       const half = [o.size[0] / 2, o.size[2] / 2];
-      if (Math.abs(nx) + half[0] < w / 2 && Math.abs(nz) + half[1] < d / 2) { o.pos[0] = +nx.toFixed(3); o.pos[2] = +nz.toFixed(3); }
+      if (Math.abs(nx) + half[0] < w / 2 && Math.abs(nz) + half[1] < d / 2) {
+        // what stands on it goes along
+        for (const e of s.decor || []) if (e.kind === 'model' && !e.moved && e.pos[1] > 0.1 && Math.abs(e.pos[0] - o.pos[0]) < half[0] && Math.abs(e.pos[2] - o.pos[2]) < half[1]) { e.pos[0] += nx - o.pos[0]; e.pos[2] += nz - o.pos[2]; e.moved = true; }
+        o.pos[0] = +nx.toFixed(3); o.pos[2] = +nz.toFixed(3); }
       // the table top is high enough to drive under, but keep things off its legs
       placed.push({ x: o.pos[0], z: o.pos[2], r: o.group ? 0.05 : footprint(o) });
     }
@@ -155,6 +159,29 @@ function randomLayout(scene, seed, { strength = 1, keepClear = [] } = {}) {
     }
     placed.push({ x: o.pos[0], z: o.pos[2], r: rad });
   }
+  return s;
+}
+
+// realistic maps: the furniture makes the rooms and stays; what can be pushed lands somewhere else
+// near its place, on the same floor level and not inside anything
+function scatter(s, r, strength, keepClear) {
+  const { solids, hit } = require('./layout');
+  const level = (x, z) => Math.max(0, ...(s.slabs || []).filter(b => Math.abs(x - b.x) < b.w / 2 && Math.abs(z - b.z) < b.d / 2).map(b => b.h));
+  const all = s.objects.map(o => solids(o));
+  s.objects.forEach((o, i) => {
+    if (!(o.mass > 0) || Math.abs((o.pos[1] - (o.shape === 'mesh' ? 0 : o.shape === 'sphere' ? o.size[0] : o.size[1] / 2)) - level(o.pos[0], o.pos[2])) > 0.05) return; // fixed, or on a shelf
+    const from = [...o.pos], yaw = o.yaw || 0, h = level(from[0], from[2]);
+    for (let n = 0; n < 60; n++) {
+      const a = r.u(-Math.PI, Math.PI), d = r.u(0.2, 2) * strength;
+      o.pos = [+(from[0] + d * Math.cos(a)).toFixed(3), from[1], +(from[2] + d * Math.sin(a)).toFixed(3)];
+      o.yaw = +(yaw + r.u(-Math.PI, Math.PI) * strength).toFixed(3);
+      const q = solids(o), c = q.flat();
+      const ok = c.every(([x, z]) => Math.abs(x) < s.room.w / 2 - 0.05 && Math.abs(z) < s.room.d / 2 - 0.05 && level(x, z) === h && keepClear.every(k => Math.hypot(k.x - x, k.z - z) > k.r)) &&
+        all.every((w, j) => j === i || w.every(p => Math.abs(p[0][0] - o.pos[0]) > 12 || Math.abs(p[0][1] - o.pos[2]) > 12 || q.every(e => !hit(p, e))));
+      if (ok) { all[i] = q; return; }
+    }
+    o.pos = from; o.yaw = yaw;
+  });
   return s;
 }
 

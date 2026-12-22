@@ -16,7 +16,7 @@
 import { World3D, THREE, objectsInView } from '/world3d.js';
 
 const st = document.getElementById('st');
-const world = new World3D({ shadows: true });
+const world = new World3D({ shadows: true, quality: 'lite' });
 let renderer = null, cfg = { w: 320, h: 240, quality: 12, brightness: 0, fbCount: 1 };
 let poseT = 0, ws = null, busy = false, frames = 0, lastPose = 0, timer = null;
 // OV2640 QVGA delivers ~25-30 fps; the firmware stream paces itself at 50 ms.
@@ -24,6 +24,7 @@ let poseT = 0, ws = null, busy = false, frames = 0, lastPose = 0, timer = null;
 const ACTIVE_MS = 40, IDLE_MS = 500;
 let frameMs = IDLE_MS;
 
+function draw() { world.beforeRender(world.camera); renderer.render(world.scene, world.camera); }
 function setupRenderer() {
   if (!renderer) {
     renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
@@ -80,12 +81,13 @@ function loadScript(src) {
   return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('load ' + src)); document.head.appendChild(s); });
 }
 async function detect(req) {
+  await world.ready; // pictures and labels of the finished scene
   if (req.model === 'none') { // ground truth only: the agent's fast "onboard detector"
-    renderer.render(world.scene, world.camera);
+    draw();
     return { poseT, size: [cfg.w, cfg.h], ms: 0, detections: [], groundTruth: objectsInView(world, cfg.w, cfg.h) };
   }
   if (req.model === 'capture') { // image + labels of the same render (dataset generation)
-    renderer.render(world.scene, world.camera);
+    draw();
     const q = req.quality > 0 ? req.quality : jpegQ();
     const url = sensorImage().toDataURL('image/jpeg', q);
     return { poseT, size: [cfg.w, cfg.h], jpeg: url.slice(url.indexOf(',') + 1), groundTruth: objectsInView(world, cfg.w, cfg.h) };
@@ -95,7 +97,7 @@ async function detect(req) {
     await loadScript('/sdcard/coco-ssd.js');
     model = await cocoSsd.load({ modelUrl: '/sdcard/models/coco-ssd/model.json' });
   }
-  renderer.render(world.scene, world.camera);
+  draw();
   const snap = document.createElement('canvas');
   snap.width = cfg.w; snap.height = cfg.h;
   snap.getContext('2d').drawImage(renderer.domElement, 0, 0);
@@ -130,7 +132,7 @@ function sensorImage() {
 function frame() {
   const t0 = performance.now();
   if (renderer && world.camera && ws && ws.readyState === 1 && !busy && ws.bufferedAmount < 2e5) {
-    renderer.render(world.scene, world.camera);
+    draw();
     const t = poseT;
     busy = true;
     sensorImage().toBlob(async (blob) => {

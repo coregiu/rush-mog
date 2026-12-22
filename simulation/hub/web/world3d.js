@@ -1,11 +1,12 @@
 // Shared three.js rendering of the simulated world: used by the viewer
 // (index.html) and by the onboard camera renderer (camera.html).
-// Geometry follows the physics scene JSON from the hub (hub/lib/scenes.js);
-// everything is procedural so that no binary assets are needed.  Objects are
-// drawn recognisably (couch, tv, bottle, cup, dog, ...) so that the camera
-// image is meaningful for the coco-ssd detector of the original web page.
+// Geometry follows the physics scene JSON from the hub (hub/lib/scenes.js).
+// Drawn first with the simple procedural shapes below (couch, tv, bottle, cup, dog, ...), then
+// dressed with real models, surfaces and light (real3d.js) when those files can be loaded; a page
+// without a server (map.html opened as a file) keeps the simple shapes.
 import * as THREE from 'three';
-import { loadAssetLibrary, buildTerrain, buildAssetObject, buildInstanced } from './outdoor3d.js';
+import { loadAssetLibrary, buildTerrain, buildAssetObject, buildInstanced, codeAt, heightAt } from './outdoor3d.js';
+import { loadReal, dress, realOf, boxesGeometry, terrainMaterial, grassTufts, cull } from './real3d.js';
 
 // ------------------------------------------------------------------ textures
 function canvasTex(w, h, draw, repeat) {
@@ -281,6 +282,14 @@ const BUILDERS = {
     const outer = new THREE.Group(); outer.add(g);
     return outer;
   },
+  toilet(o) { // back to the wall (local -z), bowl towards +z
+    const g = new THREE.Group(), [w, h, d] = o.size, y = -h / 2, china = mat({ color: o.color || '#f7f7f5', roughness: 0.15 });
+    g.add(at(boxMesh([w, h * 0.45, d * 0.25], china), 0, y + h * 0.77, -d * 0.37));
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.3, w * 0.36, h * 0.5, 24), china); foot.scale.z = 1.35; g.add(at(foot, 0, y + h * 0.25, d * 0.05));
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.5, w * 0.34, h * 0.2, 28), china); bowl.scale.z = 1.3; g.add(at(bowl, 0, y + h * 0.42, d * 0.13));
+    const lid = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.5, w * 0.5, 0.03, 28), china); lid.scale.z = 1.3; g.add(at(lid, 0, y + h * 0.54, d * 0.13));
+    return g;
+  },
   dog(o) {
     // medium-size dog (labrador-like), built facing +x
     const g = new THREE.Group();
@@ -334,6 +343,19 @@ const BUILDERS = {
   },
 };
 
+// UVs in metres from the dominant direction of each face (Sculta geometry has none)
+function metreUV(geometry) {
+  const g = geometry.index ? geometry.toNonIndexed() : geometry.clone(); g.computeVertexNormals();
+  const p = g.attributes.position, n = g.attributes.normal, uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) {
+    const a = [Math.abs(n.getX(i)), Math.abs(n.getY(i)), Math.abs(n.getZ(i))], k = a.indexOf(Math.max(...a));
+    uv.set(k === 0 ? [p.getZ(i), p.getY(i)] : k === 1 ? [p.getX(i), p.getZ(i)] : [p.getX(i), p.getY(i)], i * 2);
+  }
+  for (let i = 0; i < uv.length; i++) uv[i] /= 1.5;
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.deleteAttribute('color');
+  return g;
+}
+
 function fallbackVisual(o) {
   const m = mat({ color: o.color || '#888' });
   if (o.shape === 'box') return boxMesh(o.size, m);
@@ -342,6 +364,11 @@ function fallbackVisual(o) {
 }
 
 export function buildObject(o) {
+  if (o.shape === 'mesh') { // an asset or something made of boxes: filled in when the models are loaded
+    const g = new THREE.Group();
+    g.position.set(...o.pos); g.rotation.y = o.yaw || 0; g.scale.setScalar(o.scale || 1); g.userData.id = o.id;
+    return g;
+  }
   const b = BUILDERS[o.visual];
   const v = shadow(b ? b(o) : fallbackVisual(o));
   v.position.set(o.pos[0], o.pos[1], o.pos[2]);
@@ -422,9 +449,20 @@ export function buildCar(car) {
   return g;
 }
 
+// no models: boxes in place of the assets (o.box = [w, h, d], added by tools/map), plain colours
+function plainVisual(o, obj) {
+  const add = (g, color) => { const m = new THREE.Mesh(g, mat({ color })); m.castShadow = m.receiveShadow = true; obj.add(m); };
+  if (o.box) add(new THREE.BoxGeometry(...o.box).translate(0, o.box[1] / 2, 0), o.color || '#a8a29a');
+  const by = {};
+  for (const p of o.parts || []) if (p[6] !== 'none') (by[p[6][0] === '#' ? p[6].split('|')[0] : '#a59c8f'] ||= []).push(p);
+  for (const [c, b] of Object.entries(by)) add(boxesGeometry(b), c);
+}
+
 // ------------------------------------------------------------------- world
 export class World3D {
-  constructor({ shadows = true } = {}) {
+  // quality: 'high' for people, 'lite' for the CPU-rendered onboard camera (real3d.js)
+  constructor({ shadows = true, quality = 'high' } = {}) {
+    this.quality = quality;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#cfd8e3');
     this.shadows = shadows;
@@ -452,61 +490,104 @@ export class World3D {
   load(sceneDef, carDef) {
     this.scene.remove(this.root);
     this.root.traverse(o => { if (o.geometry) o.geometry.dispose(); });
-    this.root = new THREE.Group();
-    this.scene.add(this.root);
+    const root = this.root = new THREE.Group();
+    this.scene.add(root);
     this.objects.clear();
     this.visuals.clear();
     this.def = sceneDef;
+    this.real = null; this.grass = null; this.occluders = null;
     this.applyAppearance(sceneDef.appearance);
-    this.ready = Promise.resolve();
+    const { w, d } = sceneDef.room, terrain = sceneDef.terrain;
+    this.follow = !!terrain || Math.max(w, d) > 10; // the shadow box travels with the car
+    if (this.shadows) {
+      const c = this.sun.shadow.camera, half = this.follow ? 6 : Math.max(5, Math.max(w, d) * 0.72);
+      c.left = c.bottom = -half; c.right = c.top = half; c.far = 22; c.updateProjectionMatrix();
+    }
     this.sun.target.position.set(0, 0, 0); this.sun.target.updateMatrixWorld();
-    if (sceneDef.terrain) { this.loadOutdoor(sceneDef, carDef); return; }
     this.scene.fog = null;
-    const { w, d } = sceneDef.room;
-    const grid = sceneDef.floor?.visual === 'grid';
-    const tex = (grid ? gridFloorTex() : woodFloorTex()).clone();
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(grid ? w : w / 1.6, grid ? d : d / 1.6);
-    tex.needsUpdate = true;
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.4, d + 0.4).rotateX(-Math.PI / 2), mat({ map: tex, roughness: 0.6, color: sceneDef.appearance?.floorTint || '#ffffff' }));
-    floor.receiveShadow = true;
-    this.root.add(floor);
+    const f = sceneDef.fog || (terrain && { color: '#c3d4e6', near: 14, far: 42 });
+    if (f) this.scene.fog = new THREE.Fog(f.color, f.near, f.far);
+    const simple = new THREE.Group(); root.add(simple); // replaced when the scene is dressed
+    if (terrain) simple.add(buildTerrain(terrain, sceneDef.appearance?.floorTint));
+    else {
+      const grid = sceneDef.floor?.visual === 'grid', flat = sceneDef.floor?.visual === 'real';
+      const tex = (grid ? gridFloorTex() : woodFloorTex()).clone();
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(grid ? w : w / 1.6, grid ? d : d / 1.6);
+      tex.needsUpdate = true;
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.4, d + 0.4).rotateX(-Math.PI / 2), flat ? mat({ color: { asphalt: '#77797c', concrete: '#a8a8a4', tile: '#d8d3c8', carpet: '#a9a69e' }[sceneDef.floor.mat] || '#c9b08a' }) : mat({ map: tex, roughness: 0.6, color: sceneDef.appearance?.floorTint || '#ffffff' }));
+      floor.receiveShadow = true;
+      simple.add(floor);
+    }
     for (const o of sceneDef.objects) {
       const v = buildObject(o);
-      this.root.add(v);
+      root.add(v);
       this.visuals.set(o.id, { def: o, obj: v });
       if (o.mass > 0) this.objects.set(o.id, v);
     }
+    root.updateMatrixWorld(true);
     if (carDef) this.setCar(carDef);
+    this.ready = this.finish(sceneDef, root, simple);
   }
 
-  // outdoor park (hub/lib/outdoor.js): terrain + Sculta assets.  The assets come from a GLB, so
-  // the objects appear when it is loaded; `ready` resolves then.
-  loadOutdoor(def, carDef) {
-    this.root.add(buildTerrain(def.terrain, def.appearance?.floorTint));
-    const f = def.fog || { color: '#c3d4e6', near: 14, far: 42 };
-    this.scene.fog = new THREE.Fog(f.color, f.near, f.far);
-    const own = [], batched = [];
-    for (const o of def.objects) {
-      if (o.asset && !o.label && !(o.mass > 0)) { batched.push(o); continue; }
-      const v = o.asset ? new THREE.Group() : buildObject(o);
-      if (o.asset) { v.position.set(o.pos[0], o.pos[1], o.pos[2]); v.rotation.y = o.yaw || 0; v.userData.id = o.id; }
-      this.root.add(v);
-      this.visuals.set(o.id, { def: o, obj: v });
-      if (o.mass > 0) this.objects.set(o.id, v);
-      if (o.asset) own.push([o, v]);
+  // models, surfaces, light: loaded after the simple shapes stand
+  async finish(def, root, simple) {
+    const outdoor = def.objects.some(o => o.asset && !o.asset.startsWith('real/')) ? await loadAssetLibrary() : null;
+    let real = null;
+    const group = new THREE.Group();
+    const lib = await loadReal().catch(() => null);
+    if (this.root !== root) return; // another scene was loaded meanwhile
+    if (lib) {
+      try { real = await dress(this, def, group); } catch (e) { console.error('realistic scene: ' + (e.stack || e)); }
+      if (this.root !== root) return;
     }
-    const root = this.root;
-    this.ready = loadAssetLibrary().then((lib) => {
-      if (this.root !== root) return; // another scene was loaded meanwhile
-      for (const [o, v] of own) {
-        const built = buildAssetObject(lib, o);
-        v.scale.copy(built.scale);
-        for (const c of [...built.children]) v.add(c);
+    // Sculta assets without a stand-in (birds, signs, bridge, ramp, fence), or all of them
+    const batched = [];
+    for (const { def: o, obj } of this.visuals.values()) {
+      if (!o.asset || o.asset.startsWith('real/') || (real && realOf(lib, o))) continue;
+      if (!o.label && !(o.mass > 0) && !real) { batched.push(o); continue; }
+      const built = buildAssetObject(outdoor, o), wood = real && /^(bridge|ramp|fence|sign_post)$/.test(o.asset);
+      for (const c of [...built.children]) {
+        if (wood) { c.geometry = metreUV(c.geometry); c.material = real.wood; }
+        obj.add(c);
       }
-      root.add(buildInstanced(lib, batched));
-    });
-    if (carDef) this.setCar(carDef);
+    }
+    if (batched.length) root.add(buildInstanced(outdoor, batched));
+    if (!real) { for (const { def: o, obj } of this.visuals.values()) if (o.shape === 'mesh') plainVisual(o, obj); return; }
+    if (def.terrain) {
+      const ground = buildTerrain(def.terrain, '#ffffff', await terrainMaterial(lib, def.appearance?.floorTint));
+      this.grass = grassTufts(def.terrain, (x, z) => heightAt(def.terrain, x, z), (x, z) => codeAt(def.terrain, x, z), this.quality === 'lite');
+      if (this.root !== root) return;
+      group.add(ground, this.grass);
+    }
+    root.remove(simple); root.add(group);
+    this.real = real;
+    real.overhead.visible = this.overhead !== false;
+    this.applyAppearance(def.appearance);
+    this.placeGrass(); this.sun.shadow.needsUpdate = true;
+  }
+
+  // call before drawing with `camera` (lite: only what it sees is handed to the renderer)
+  beforeRender(camera) {
+    if (!this.real?.culled.length) return;
+    const sh = this.sun.shadow;
+    cull(this.real.culled, camera, this.shadows && (sh.autoUpdate || sh.needsUpdate) ? this.car?.position : null);
+  }
+
+  // ceilings and the upper part of the walls: hidden when the view is from above
+  setOverhead(on) {
+    this.overhead = on;
+    if (!this.real || this.real.overhead.visible === on) return;
+    this.real.overhead.visible = on;
+    // looking down, a panorama would show the ground of the place it was taken
+    if (this.real.bg) this.scene.background = on ? this.real.bg : new THREE.Color('#cfd8e3');
+  }
+
+  // grass is drawn near the car only (or near `from`)
+  placeGrass(from) {
+    if (!this.grass || !(from || this.car)) return;
+    const p = from || this.car.position, R = this.grass.userData.reach;
+    for (const m of this.grass.children) m.visible = Math.hypot(m.userData.at[0] - p.x, m.userData.at[1] - p.z) < R + 5;
   }
 
   // domain randomization (hub/lib/randomize.js): light, background; floor tint + object colours
@@ -523,6 +604,17 @@ export class World3D {
     this.sun.position.set(sp[0], sp[1], sp[2]);
     // outdoors the sky stays a sky (a randomized room background would be a wall colour)
     this.scene.background = new THREE.Color(this.def?.sky || a.background || '#cfd8e3');
+    this.scene.environment = null;
+    if (this.probe) { this.scene.remove(this.probe); this.probe = null; }
+    if (!this.real) return;
+    // dressed scene: most of the light comes from the environment picture, the sun adds direction
+    const open = !this.def.interior, hemi = this.hemi.intensity / 1.2;
+    const env = hemi * (this.def.light?.env ?? (open ? 0.75 : 0.8));
+    this.probe = this.real.probe;
+    if (this.probe) { this.probe.intensity = env; this.scene.add(this.probe); } else { this.scene.environment = this.real.hdr; this.scene.environmentIntensity = env; }
+    this.hemi.intensity = hemi * (this.def.light?.hemi ?? (open ? 0.35 : 0.75));
+    this.sun.intensity *= this.def.light?.sun ?? (open ? 1.6 : 0.8);
+    if (this.real.bg) { this.real.bg.mapping = THREE.EquirectangularReflectionMapping; this.scene.background = this.real.overhead.visible ? this.real.bg : new THREE.Color('#cfd8e3'); }
   }
 
   setCar(carDef) {
@@ -531,7 +623,8 @@ export class World3D {
     this.car = buildCar(carDef);
     this.scene.add(this.car);
     this.camera = this.car.userData.camera;
-    if (this.def?.fog) { this.camera.far = this.def.fog.far + 3; this.camera.updateProjectionMatrix(); }
+    this.camera.far = this.def?.fog ? this.def.fog.far + 3 : this.def?.interior?.far || 30;
+    this.camera.updateProjectionMatrix();
   }
 
   applyPose(msg) {
@@ -540,13 +633,14 @@ export class World3D {
       this.car.quaternion.set(msg.car.q[0], msg.car.q[1], msg.car.q[2], msg.car.q[3]);
       const wa = msg.car.wa || [];
       this.car.userData.wheels.forEach((w, i) => { w.rotation.z = -(wa[i] || 0); });
-      if (this.def?.terrain) {
-        // the shadow box (+-5 m) travels with the car
-        const p = msg.car.p, sp = this.appearance?.sunPos || [-2, 5, 2.5];
+      if (this.follow) {
+        // the shadow box travels with the car, in steps of 0.5 m (its edges stay out of sight)
+        const p = msg.car.p.map(v => Math.round(v * 2) / 2), sp = this.appearance?.sunPos || [-2, 5, 2.5];
         this.sun.position.set(p[0] + sp[0], p[1] + sp[1], p[2] + sp[2]);
         this.sun.target.position.set(p[0], p[1], p[2]);
         this.sun.target.updateMatrixWorld();
       }
+      this.placeGrass();
     }
     if (msg.o) {
       for (const [id, p] of Object.entries(msg.o)) {
@@ -555,6 +649,12 @@ export class World3D {
         v.position.set(p.pos[0], p.pos[1], p.pos[2]);
         v.quaternion.set(p.quat[0], p.quat[1], p.quat[2], p.quat[3]);
       }
+    }
+    if (this.quality === 'lite' && this.shadows) {
+      // the shadow map costs as much as the picture: redrawn at ~5 Hz, and only while things move
+      const sh = this.sun.shadow, now = performance.now(), key = JSON.stringify([msg.car?.p.map(v => v.toFixed(2)), msg.car?.q.map(v => v.toFixed(2)), msg.o && Object.values(msg.o).map(o => o.pos.map(v => v.toFixed(2)))]);
+      sh.autoUpdate = false;
+      if (key !== this.shadowKey && now - (this.shadowT || 0) > 180) { this.shadowKey = key; this.shadowT = now; sh.needsUpdate = true; }
     }
   }
 }
@@ -565,40 +665,82 @@ export class World3D {
 // Used to score the onboard detector, not to drive the car.
 const _box = new THREE.Box3(), _v = new THREE.Vector3(), _cp = new THREE.Vector3();
 const _ray = new THREE.Raycaster();
-function ownerId(world, o) {
-  for (; o; o = o.parent) for (const [id, vv] of world.visuals) if (vv.obj === o) return id;
-  return null;
+// what can hide an object: simple boxes for the models (their thousands of triangles would make a
+// ray cost milliseconds), the drawn meshes for everything else, and the terrain
+const _pm = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+function occluders(world) {
+  const e = world.real?.entries;
+  if (!world.occluders || world.occluders.real !== world.real) {
+    const list = [];
+    for (const [id, { def, obj }] of world.visuals) {
+      const en = e?.get(id);
+      if (def.ground) continue;
+      if (!en) { obj.traverse(m => { if (m.isMesh) list.push({ id, mesh: m }); }); continue; }
+      if (!en.proxy.length) continue;
+      const m = new THREE.Mesh(boxesGeometry(en.proxy), _pm);
+      m.matrixAutoUpdate = false; m.matrixWorldAutoUpdate = false;
+      list.push({ id, mesh: m, obj, local: en.matrix });
+    }
+    world.root.traverse(m => { if (m.userData.terrain) list.push({ id: 'ground', mesh: m }); });
+    world.occluders = Object.assign(list, { real: world.real });
+    for (const o of list) if (o.obj) { o.obj.updateMatrixWorld(true); o.mesh.matrixWorld.multiplyMatrices(o.obj.matrixWorld, o.local); }
+  }
+  for (const o of world.occluders) if (o.obj && world.objects.has(o.id)) { o.obj.updateMatrixWorld(true); o.mesh.matrixWorld.multiplyMatrices(o.obj.matrixWorld, o.local); }
+  return world.occluders;
+}
+function firstHit(world, from, dir, far) {
+  _ray.set(from, dir); _ray.far = far;
+  let best = null;
+  for (const o of occluders(world)) {
+    const h = _ray.intersectObject(o.mesh, false)[0];
+    if (h && (!best || h.distance < best.distance)) best = { id: o.id, distance: h.distance };
+  }
+  return best;
+}
+// how far a camera behind the car can be moved from `from` towards `to` before something is in between
+export function clearDistance(world, from, to) {
+  const d = to.clone().sub(from), len = d.length(), h = firstHit(world, from, d.normalize(), len + 0.1);
+  return h && h.id !== 'ground' ? Math.max(0.15, h.distance - 0.12) : len;
 }
 function visibleFraction(world, id, box) {
   const c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3()).multiplyScalar(0.3);
   const pts = [c, c.clone().add(new THREE.Vector3(sz.x, sz.y, 0)), c.clone().add(new THREE.Vector3(-sz.x, sz.y, 0)),
     c.clone().add(new THREE.Vector3(0, -sz.y, sz.z)), c.clone().add(new THREE.Vector3(0, -sz.y, -sz.z))];
-  const targets = world.scene.children.filter(o => o !== world.car && o.visible && !o.isLight && !o.isCamera);
+  const group = world.visuals.get(id).def.group; // a table is its top and its legs
   let vis = 0;
   for (const pt of pts) {
-    const dir = pt.clone().sub(_cp), len = dir.length();
-    _ray.set(_cp, dir.normalize()); _ray.far = len + 0.5;
-    const hit = _ray.intersectObjects(targets, true).find(h => h.object.visible && !(h.object.material && h.object.material.transparent && h.object.material.opacity < 0.3));
-    if (hit && ownerId(world, hit.object) === id) vis++;
+    const dir = pt.clone().sub(_cp), len = dir.length(), hit = firstHit(world, _cp, dir.normalize(), len + 0.5);
+    if (hit && (hit.id === id || (group && world.visuals.get(hit.id)?.def.group === group))) vis++;
   }
   return vis / pts.length;
 }
+// silhouette points of a model in world coordinates (real3d.js), or null
+function modelPoints(world, v) {
+  const e = world.real?.entries.get(v.def.id); if (!e?.points) return null;
+  v.obj.updateMatrixWorld(true);
+  const M = v.obj.matrixWorld.clone().multiply(e.matrix);
+  return e.points.map(p => new THREE.Vector3(...p).applyMatrix4(M));
+}
 // tight screen box of an object: project every mesh vertex in front of the camera
 const _m = new THREE.Vector3(), _l = new THREE.Vector3();
-function tightBox(cam, objs, w, h) {
+function tightBox(world, cam, vs, w, h) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const obj of objs) obj.updateMatrixWorld(true);
-  for (const obj of objs) obj.traverse((m) => {
-    if (!m.isMesh || !m.visible || !m.geometry || !m.geometry.attributes.position) return;
-    const pos = m.geometry.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      _m.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
-      _l.copy(_m); cam.worldToLocal(_l);
-      if (_l.z > -cam.near) continue; // behind the camera
-      _m.project(cam);
-      x0 = Math.min(x0, _m.x); x1 = Math.max(x1, _m.x); y0 = Math.min(y0, _m.y); y1 = Math.max(y1, _m.y);
-    }
-  });
+  const add = () => {
+    _l.copy(_m); cam.worldToLocal(_l);
+    if (_l.z > -cam.near) return; // behind the camera
+    _m.project(cam);
+    x0 = Math.min(x0, _m.x); x1 = Math.max(x1, _m.x); y0 = Math.min(y0, _m.y); y1 = Math.max(y1, _m.y);
+  };
+  for (const v of vs) {
+    const pts = modelPoints(world, v);
+    if (pts) { for (const p of pts) { _m.copy(p); add(); } continue; }
+    v.obj.updateMatrixWorld(true);
+    v.obj.traverse((m) => {
+      if (!m.isMesh || !m.visible || !m.geometry || !m.geometry.attributes.position) return;
+      const pos = m.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) { _m.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld); add(); }
+    });
+  }
   if (x1 < -1 || x0 > 1 || y1 < -1 || y0 > 1 || !isFinite(x0)) return null;
   const px = (v) => Math.round((Math.max(-1, Math.min(1, v)) + 1) / 2 * w);
   const py = (v) => Math.round((1 - Math.max(-1, Math.min(1, v))) / 2 * h);
@@ -616,7 +758,8 @@ export function objectsInView(world, w, h) {
   for (const [id, { def, obj }] of world.visuals) {
     if (!def.label) continue;
     if (far < Infinity && Math.hypot(def.pos[0] - _cp.x, def.pos[2] - _cp.z) > far + 2 && !(def.mass > 0)) continue;
-    _box.setFromObject(obj);
+    const pts = modelPoints(world, { def, obj });
+    if (pts) _box.setFromPoints(pts); else _box.setFromObject(obj);
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, front = 0;
     for (let i = 0; i < 8; i++) {
       _v.set(i & 1 ? _box.max.x : _box.min.x, i & 2 ? _box.max.y : _box.min.y, i & 4 ? _box.max.z : _box.min.z);
@@ -636,7 +779,7 @@ export function objectsInView(world, w, h) {
       bearingDeg: +(Math.atan2(-local.x, -local.z) * 180 / Math.PI).toFixed(1), // + = left of image centre
       bbox: [px(x0), py(y1), px(x1) - px(x0), py(y0) - py(y1)],      // projected 3-D box (loose)
       // silhouette extent; parts of the same piece of furniture (table top + legs) count as one
-      bboxTight: tightBox(cam, def.group ? [...world.visuals.values()].filter(v => v.def.group === def.group).map(v => v.obj) : [obj], w, h),
+      bboxTight: tightBox(world, cam, def.group ? [...world.visuals.values()].filter(v => v.def.group === def.group) : [{ def, obj }], w, h),
       visible: visibleFraction(world, id, _box.clone()),
     });
   }

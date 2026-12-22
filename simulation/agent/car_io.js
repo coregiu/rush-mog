@@ -37,6 +37,16 @@ const DEFAULT_MODEL = {
   coastLinByLevel: [0.1, 0.1, 0.1, 0.11, 0.12, 0.13, 0.135, 0.15, 0.165, 0.183], // measured, all directions
   coastAng: 0.085,  // s: angle turned after "stop" ~= yawRate * coastAng
 };
+// The same car as tools/calibrate.js measures it, for driving without odometry: here "coast" is the
+// distance gained after the stop minus the distance lost while speeding up, so it is close to 0
+// (with the constants above a 1 m move would end 0.2 m short).
+const OPEN_LOOP_MODEL = {
+  speed: [0, 0.136, 0.272, 0.423, 0.574, 0.742, 0.909, 1.065, 1.22, 1.376],
+  spin: [0, 36.4, 72.7, 112.8, 153, 192.8, 232.6, 277.9, 323.1, 368.4],
+  strafeScale: 0.96, diagScale: 0.71, backwardScale: 0.975,
+  coastLin: 0.02, coastLinByLevel: [0.1, 0.05, 0.1, 0.083, 0.065, 0.043, 0.02, 0.02, 0.02, 0.02],
+  coastAng: 0.036, spinCoast: { 2: 0.052, 4: 0.037, 6: 0.037, 9: 0.02 },
+};
 // model speed for a stick direction
 function speedFor(model, dir, level) {
   const v = model.speed[level] || 0;
@@ -169,18 +179,38 @@ class CarIO {
   constructor(opt = {}) {
     this.sim = opt.simUrl === null ? null : (opt.simUrl || process.env.SIM_URL || 'http://127.0.0.1:8000');
     this.streamUrl = opt.streamUrl || process.env.STREAM_URL || (opt.espUrl ? `${new URL(opt.espUrl).protocol}//${new URL(opt.espUrl).hostname}:8080` : 'http://127.0.0.1:8080');
-    this.model = { ...DEFAULT_MODEL, ...(opt.model || {}) };
     this.act = new EspHttpActuator(opt.espUrl || process.env.ESP_URL || 'http://127.0.0.1:8001', { timeoutMs: opt.cmdTimeoutMs || 900 });
     this.esp = this.act.url;
-    const od = opt.odometry || (this.sim ? 'sim' : 'none');
-    this.odometryKind = od;
-    this.odo = od === 'none' ? null : new WsOdometry(od === 'sim' ? this.sim.replace(/^http/, 'ws') + '/ws?role=agent' : od, od === 'sim' ? 'simulator' : od);
+    this.odometryKind = opt.odometry || (this.sim ? 'sim' : 'none');
+    // 'full': use the odometry source; 'legacy' = the car as sold: it reports nothing back (no pose,
+    // no speed, no "blocked", no distance sensor), so there is only the camera and the speed model
+    this.carMode = opt.carMode === 'legacy' || this.odometryKind === 'none' ? 'legacy' : 'full';
+    this.ownModel = opt.model || {}; // the calibration of this car goes before the built-in numbers
+    this.model = this.makeModel();
+    this.odo = this.makeOdometry();
     this.level = null;          // last PWM level the firmware was given (spin speed follows it)
     this.motion = 'stop';       // what the car is doing now, for logging / dead reckoning
     this.dr = new DeadReckoning(this.model);
     this.frames = new FrameSource(this.streamUrl + '/stream', opt.camLatencyMs ?? 60);
     this.perception = null;     // set by the owner (vision/perception.js)
     this.recorder = null;       // drive log recorder (tools/drive_log.js), optional
+  }
+  makeModel() { return { ...DEFAULT_MODEL, ...(this.carMode === 'legacy' ? OPEN_LOOP_MODEL : {}), ...this.ownModel }; }
+  makeOdometry() {
+    const od = this.odometryKind;
+    return this.carMode === 'legacy' || od === 'none' ? null : new WsOdometry(od === 'sim' ? this.sim.replace(/^http/, 'ws') + '/ws?role=agent' : od, od === 'sim' ? 'simulator' : od);
+  }
+  // switch while running; the open-loop pose starts again at 0, 0, heading 0
+  async setCarMode(mode) {
+    if (mode !== 'legacy' && mode !== 'full') throw new Error('mode must be legacy or full');
+    if (mode === 'full' && this.odometryKind === 'none') throw new Error('no odometry source configured: this car can only run in legacy mode');
+    if (this.odo) this.odo.close();
+    this.carMode = mode;
+    this.odo = this.makeOdometry();
+    this.model = this.dr.model = this.makeModel();
+    this.dr.reset();
+    await this.connect();
+    return this.carMode;
   }
   get cmdLog() { return this.act.log; }
   backendInfo() {
@@ -206,7 +236,7 @@ class CarIO {
   }
   // pose at an earlier moment (performance.now() time base), e.g. when a camera frame was taken
   poseAt(t) {
-    if (!this.hasPose || !this.odo.hist.length) return this.pose();
+    if (!this.hasPose || !this.odo.hist.length) return this.dr.poseAt(t);
     const hist = this.odo.hist;
     let best = hist[hist.length - 1];
     if (t >= best.rx) return this.pose();
@@ -319,7 +349,7 @@ class CarIO {
 // Open-loop pose estimate from the commands sent (no sensors on the stock car).
 class DeadReckoning {
   constructor(model) { this.model = model; this.reset(); }
-  reset() { this.x = 0; this.z = 0; this.yaw = 0; this.cur = { kind: 'stop' }; this.t = performance.now(); }
+  reset() { this.hist = []; this.x = 0; this.z = 0; this.yaw = 0; this.cur = { kind: 'stop' }; this.t = performance.now(); }
   integrate() {
     const now = performance.now(), dt = (now - this.t) / 1000;
     this.t = now;
@@ -333,8 +363,31 @@ class DeadReckoning {
     } else if (c.kind === 'spin') {
       this.yaw = wrapDeg(this.yaw + (c.dir === 'left' ? 1 : -1) * this.model.spin[c.level] * dt);
     }
+    if (c.kind !== 'stop' || !this.hist.length || now - this.hist[this.hist.length - 1].t > 100) {
+      this.hist.push({ t: now, x: this.x, z: this.z, yaw: this.yaw });
+      if (this.hist.length > 400) this.hist.shift();
+    }
   }
-  command(c) { this.integrate(); this.cur = c; }
+  // where the car was at an earlier moment (a camera frame arrives late)
+  poseAt(t) {
+    const p = this.pose();
+    for (let i = this.hist.length - 1; i >= 0; i--) if (this.hist[i].t <= t) return { ...p, x: this.hist[i].x, z: this.hist[i].z, yaw: this.hist[i].yaw };
+    return p;
+  }
+  command(c) {
+    this.integrate();
+    const was = this.cur;
+    this.cur = c;
+    if (c.kind !== 'stop' || was.kind === 'stop') return;
+    // the car rolls on a little after "stop": the same coast the skills allow for when they stop early
+    const m = this.model;
+    if (was.kind === 'spin') this.yaw = wrapDeg(this.yaw + (was.dir === 'left' ? 1 : -1) * m.spin[was.level] * (m.spinCoast?.[was.level] ?? m.coastAng));
+    else {
+      const s = speedFor(m, was.dir, was.level) * (m.coastLinByLevel?.[was.level] ?? m.coastLin), [fx, fz] = DIR_VEC[was.dir], y = this.yaw * Math.PI / 180;
+      this.x += s * (fx * Math.cos(y) + fz * Math.sin(y));
+      this.z += s * (-fx * Math.sin(y) + fz * Math.cos(y));
+    }
+  }
   pose() {
     this.integrate();
     const c = this.cur;

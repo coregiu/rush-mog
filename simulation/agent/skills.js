@@ -49,6 +49,9 @@ const adapt = (tab, lv, cur, err, rate) => {
 const f2 = (v) => (v == null ? null : +(+v).toFixed(2));
 const poseText = (p) => `x=${f2(p.x)} z=${f2(p.z)} heading=${Math.round(p.yaw)}°${p.estimated ? ' (estimated)' : ''}`;
 
+// distance ahead as text; without a distance sensor "nothing measured" does not mean "free"
+const frontText = (p) => (p.estimated ? 'unknown (no distance sensor)' : p.tof == null ? '> 2 m' : f2(p.tof) + ' m');
+
 function check(ctx) { if (ctx.signal.aborted) throw new SkillAbort('aborted'); }
 
 // wait until the car has (nearly) stopped; returns the final pose
@@ -66,7 +69,8 @@ async function settle(ctx, maxMs = 450) {
 function reflex(ctx, p, dirVec, st) {
   const cfg = ctx.cfg;
   // the pose stream stopped in the middle of a closed-loop motion: the controller is blind
-  if (p.estimated) throw new Reflex('odometry lost (no pose samples): stopped');
+  // (a car without odometry, ctx.io.odo null, drives on the open-loop model on purpose)
+  if (p.estimated && ctx.io.odo) throw new Reflex('odometry lost (no pose samples): stopped');
   if (dirVec && dirVec[0] > 0.3 && p.tof != null && p.tof < cfg.safetyM && !st.ignoreTof) throw new Reflex(`obstacle ${f2(p.tof)} m ahead`);
   if (p.blocked) { st.blockedSince = st.blockedSince || Date.now(); if (Date.now() - st.blockedSince > 350) throw new Reflex('blocked: wheels turn but the car does not move' + (p.contacts.length ? ` (touching ${p.contacts.join(', ')})` : '')); }
   else st.blockedSince = 0;
@@ -290,7 +294,7 @@ async function look(ctx, a = {}) {
   if (a.frames > 1 || r.objects.some(o => !o.confirmed)) r = await ctx.io.look(); // 2 frames confirm
   const p = ctx.io.pose();
   const objs = r.objects.slice(0, a.max || 8);
-  return { ok: true, text: `${poseText(p)}, front obstacle ${p.tof == null ? '> 2 m' : f2(p.tof) + ' m'}. Camera (${P.backend.name}) sees: ${objs.length ? objs.map(objLine).join('; ') : 'nothing it recognises'}.`, data: { objects: r.objects } };
+  return { ok: true, text: `${poseText(p)}, front obstacle ${frontText(p)}. Camera (${P.backend.name}) sees: ${objs.length ? objs.map(objLine).join('; ') : 'nothing it recognises'}.`, data: { objects: r.objects } };
 }
 
 const matcher = (label) => (l, id) => labelMatches(l, id, label);
@@ -342,7 +346,7 @@ async function find(ctx, a) {
       } finally { await io.stop(); }
       await settle(ctx);
     } else if (!v) { // no odometry: turn in steps and look
-      while (!v && turned < 360) { await turnBy(ctx, sgn * 40, 6); turned += 40; await P.nextFrame(); await P.nextFrame(); v = P.best(m, { maxAgeMs: 600 }); }
+      while (!v && turned < 360) { await turnBy(ctx, sgn * 40, 6); turned += 40; for (let i = 0; i < 3; i++) await P.nextFrame(); check(ctx); v = P.best(m, { maxAgeMs: 600 }); }
     }
     if (!v) return { ok: false, text: `"${label}" not found after turning ${Math.round(turned)}° (${P.backend.name}). ${poseText(io.pose())}` };
     // face it: bearing from the track's world position (frames may lag the turn), then refine
@@ -399,7 +403,7 @@ async function approach(ctx, a) {
         for (;;) {
           await io.nextSample(); check(ctx);
           const p = io.pose();
-          if (p.estimated) throw new Reflex('odometry lost (no pose samples): stopped');
+          if (p.estimated && io.odo) throw new Reflex('odometry lost (no pose samples): stopped');
           const coast = Math.max(0, p.vf) * (coastLin(io, `${level}:forward`) + io.extraLagS());
           if (p.tof != null && p.tof <= gap + coast) { why = 'tof'; break; }
           if (p.blocked) { st.b = st.b || Date.now(); if (Date.now() - st.b > 300) { why = 'blocked'; break; } } else st.b = 0;
@@ -436,7 +440,7 @@ async function snapshot(ctx) {
 
 async function state(ctx) {
   const p = ctx.io.pose();
-  return { ok: true, text: `${poseText(p)}, speed ${f2(p.speed)} m/s, front obstacle ${p.tof == null ? '> 2 m' : f2(p.tof) + ' m'}${p.blocked ? ', BLOCKED' : ''}${p.contacts && p.contacts.length ? ', touching ' + p.contacts.join(', ') : ''}.` };
+  return { ok: true, text: `${poseText(p)}, speed ${f2(p.speed)} m/s, front obstacle ${frontText(p)}${p.blocked ? ', BLOCKED' : ''}${p.contacts && p.contacts.length ? ', touching ' + p.contacts.join(', ') : ''}.` };
 }
 
 // --------------------------------------------------------------- registry

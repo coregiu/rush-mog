@@ -104,6 +104,10 @@ td,th{padding:1px 4px;text-align:right}th{color:var(--dim);font-weight:500}td:fi
     <div id="agent">
       <h3>大模型 Agent（本地原子能力 + 模型编排）</h3>
       <select id="agProfile" style="width:100%" title="大模型：本地 / 云侧 / 仅规则"></select>
+      <select id="agCar" style="width:100%;margin-top:4px" title="老车没有任何反馈：没有位姿、车速、受阻检测和前方测距">
+        <option value="full">车况：完整传感器（位姿 + 前方测距）</option>
+        <option value="legacy">车况：老车（只有摄像头 + 标定模型）</option>
+      </select>
       <select id="agPercep" style="width:100%;margin-top:4px" title="车载感知：相机画面 -> 检测框 -> 单目测距（不使用真值）">
         <option value="simcam">感知：仿真相机检测器（漏检/抖动/误检）</option>
         <option value="yolox">感知：YOLOX 跑在真实视频流上</option>
