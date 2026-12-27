@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..pose_utils import Pose2D
 from ..target_localizer import approach_pose
+from .base import ScenarioBase
 from .framework import (
     Intent,
     ScenarioContext,
@@ -75,76 +76,46 @@ class FollowConfig:
     announce_progress_sec: float = 30.0
 
 
-class FollowPersonScenario:
+class FollowPersonScenario(ScenarioBase):
     name = "follow_person"
     required_skills = ("search.object", "navigation.navigate_to")
     optional_skills = ()
     emergency_speech = "已急停，停止跟随。"
+    cancel_default_speech = "好的，不跟了。"
 
     def __init__(
         self,
         cfg: Optional[FollowConfig] = None,
         display_name: Optional[str] = None,
     ):
+        super().__init__()
         self.cfg = cfg or FollowConfig()
         self.display_name = str(display_name or self.cfg.display_name or "你")
+        self.target_label = self.cfg.target_label
         self.state = FollowState.IDLE
-        self.detail = "idle"
-        self.search_state = ""
-        self.confidence = 0.0
         self.target: Optional[Tuple[float, float]] = None
         self.track_id = ""
-        self.last_utterance = ""
-        self.started_at = 0.0
-        self.finished_at = 0.0
-        self.updated_at = 0.0
         self.last_seen = 0.0
-        self.last_progress_at = 0.0
         self._pose: Optional[Pose2D] = None
         self._streak = 0
         self._streak_track = ""
-        self._search_active = False
-        self._search_started_at = 0.0
-        self._search_counter = 0
-        self._search_id = ""
-        self._nav_counter = 0
-        self._nav_id = ""
-        self._nav_active = False
         self._nav_goal: Optional[Pose2D] = None
-        self._nav_started_at = 0.0
         self._last_nav_issued = 0.0
         self._last_nav_failure = -1.0e9
         self._pending_goal: Optional[Pose2D] = None
         self._nav_canceled_at = 0.0
         self._lost_since = 0.0
-        self._milestones: set[str] = set()
 
     # ------------------------------------------------------------------ state
-    @property
-    def active(self) -> bool:
-        return self.state.active
-
     def status(self, now: float = 0.0) -> Dict[str, Any]:
-        now = float(now)
-        end = self.finished_at if self.finished_at > 0.0 else now
-        elapsed = max(0.0, end - self.started_at) if self.started_at > 0.0 else 0.0
         distance = self._target_distance()
-        return {
-            "scenario": self.name,
-            "state": self.state.value,
-            "active": self.active,
-            "target_label": self.cfg.target_label,
-            "display_name": self.display_name,
-            "detail": self.detail,
-            "search_state": self.search_state,
-            "elapsed_sec": elapsed,
-            "confidence": float(self.confidence),
-            "target": list(self.target) if self.target is not None else None,
-            "distance_m": distance,
-            "nav_active": bool(self._nav_active),
-            "search_active": bool(self._search_active),
-            "last_utterance": self.last_utterance,
-        }
+        return self._status_dict(
+            now,
+            target=list(self.target) if self.target is not None else None,
+            distance_m=distance,
+            nav_active=bool(self._nav_active),
+            search_active=bool(self._search_active),
+        )
 
     # ------------------------------------------------------------------ input
     def start(
@@ -154,13 +125,13 @@ class FollowPersonScenario:
         now = float(now)
         effects: List[ScenarioEffect] = []
         if self.active:
-            effects.extend(self._cancel_calls())
+            effects.extend(self._cancel_calls("follow canceled"))
         self._reset(now)
         self.last_utterance = str(intent.raw_text or "跟着我")
         self.state = FollowState.SEARCHING
         self.detail = "searching for person"
         self.search_state = "starting"
-        self._start_search(now)
+        self._begin_search(now, "follow")
         if self.cfg.announce_start:
             effects.append(speak("好的，我来跟着你。"))
         effects.append(self._search_call())
@@ -211,14 +182,11 @@ class FollowPersonScenario:
         now = float(now)
         if not self.active:
             return []
-        if (
-            self.cfg.max_duration_sec > 0.0
-            and now - self.started_at > self.cfg.max_duration_sec
-        ):
+        if self._max_duration_expired(now):
             return self._fail("follow timeout", now, "跟随时间到了，先停下。")
 
         if self.state == FollowState.SEARCHING:
-            if now - self._search_started_at > self.cfg.search_timeout_sec + 3.0:
+            if self._search_timeout_expired(now, 3.0):
                 return self._fail("person search timeout", now, "没找到你，先停下了。")
             return []
 
@@ -258,65 +226,26 @@ class FollowPersonScenario:
             effects.append(speak("我还在跟着你。"))
         return effects
 
-    def cancel(
-        self, reason: str, now: float = 0.0, speech: str = ""
-    ) -> List[ScenarioEffect]:
-        if not self.active:
-            return []
-        effects = self._cancel_calls()
-        self.state = FollowState.CANCELED
-        self.detail = f"canceled: {reason}"
-        self.finished_at = float(now)
-        self.updated_at = float(now)
-        effects.append(speak(speech or "好的，不跟了。"))
-        return effects
-
     # --------------------------------------------------------------- internal
     def _reset(self, now: float) -> None:
-        self.state = FollowState.IDLE
-        self.detail = "idle"
-        self.search_state = ""
-        self.confidence = 0.0
+        super()._reset_lifecycle(now)
         self.target = None
         self.track_id = ""
-        self.started_at = float(now)
-        self.finished_at = 0.0
-        self.updated_at = float(now)
         self.last_seen = 0.0
-        self.last_progress_at = float(now)
         self._streak = 0
         self._streak_track = ""
-        self._search_active = False
-        self._search_started_at = 0.0
-        self._search_id = ""
-        self._nav_active = False
         self._nav_goal = None
-        self._nav_id = ""
-        self._nav_started_at = 0.0
         self._last_nav_issued = 0.0
         self._last_nav_failure = -1.0e9
         self._pending_goal = None
         self._nav_canceled_at = 0.0
         self._lost_since = 0.0
-        self._milestones.clear()
 
-    def _cancel_calls(self) -> List[ScenarioEffect]:
-        effects: List[ScenarioEffect] = []
-        if self._search_active:
-            effects.append(cancel_skill("search.object", "follow canceled"))
-        if self._nav_active:
-            effects.append(cancel_skill("navigation.navigate_to", "follow canceled"))
-        self._search_active = False
-        self._nav_active = False
+    def _cancel_calls(self, reason: str = "follow canceled") -> List[ScenarioEffect]:
+        effects = super()._cancel_calls(reason)
         self._nav_goal = None
         self._pending_goal = None
         return effects
-
-    def _start_search(self, now: float) -> None:
-        self._search_counter += 1
-        self._search_id = f"follow_search_{self._search_counter}"
-        self._search_active = True
-        self._search_started_at = float(now)
 
     def _search_call(self) -> ScenarioEffect:
         return call_skill(
@@ -337,9 +266,8 @@ class FollowPersonScenario:
         if (
             self.cfg.announce_milestones
             and self.search_state in ("confirming", "approaching")
-            and "search_seen" not in self._milestones
+            and self._milestone("search_seen")
         ):
-            self._milestones.add("search_seen")
             return [speak("看到你了，我马上跟过来。")]
         return []
 
@@ -370,8 +298,7 @@ class FollowPersonScenario:
             self.target = target.xy
         if was_lost:
             return [speak("找到你了，继续跟着。")]
-        if "found" not in self._milestones:
-            self._milestones.add("found")
+        if self._milestone("found"):
             return [speak("找到你了，跟上了。")]
         return []
 
@@ -422,8 +349,7 @@ class FollowPersonScenario:
             self.detail = "person seen, follow started"
             self._search_active = False
             effects = [cancel_skill("search.object", "person seen")]
-            if self.cfg.announce_milestones and "seen" not in self._milestones:
-                self._milestones.add("seen")
+            if self.cfg.announce_milestones and self._milestone("seen"):
                 effects.append(speak("看到你了，跟上了。"))
             return effects
         if self.state == FollowState.LOST:
@@ -440,8 +366,7 @@ class FollowPersonScenario:
     def _on_nav_result(
         self, data: Mapping[str, Any], now: float
     ) -> List[ScenarioEffect]:
-        goal_id = str(data.get("goal_id") or "")
-        if goal_id and self._nav_id and goal_id != self._nav_id:
+        if not self._is_current_nav(data):
             # 旧 goal 的迟到结果：不能影响当前跟随决策。
             return []
         if not self._nav_active:
@@ -521,11 +446,8 @@ class FollowPersonScenario:
         return [cancel_skill("navigation.navigate_to", "follow replan")]
 
     def _issue_nav(self, goal: Pose2D, now: float) -> None:
-        self._nav_counter += 1
-        self._nav_id = f"follow_nav_{self._nav_counter}"
-        self._nav_active = True
+        self._begin_nav(now, "follow")
         self._nav_goal = goal
-        self._nav_started_at = now
         self._last_nav_issued = now
         self._pending_goal = None
         self.detail = f"following to ({goal.x:.2f}, {goal.y:.2f})"
@@ -548,7 +470,7 @@ class FollowPersonScenario:
         self.state = FollowState.LOST
         self._lost_since = now
         self.detail = "person lost, searching"
-        self._start_search(now)
+        self._begin_search(now, "follow")
         effects: List[ScenarioEffect] = []
         if self._nav_active:
             self._pending_goal = None
@@ -558,21 +480,6 @@ class FollowPersonScenario:
         effects.append(self._search_call())
         effects.append(speak("跟丢了，我正在找你。"))
         return effects
-
-    def _fail(
-        self, reason: str, now: float, speech: str
-    ) -> List[ScenarioEffect]:
-        effects = self._cancel_calls()
-        self.state = FollowState.FAILED
-        self.detail = str(reason or "failed")
-        self.finished_at = float(now)
-        self.updated_at = float(now)
-        effects.append(speak(speech))
-        return effects
-
-    def _is_current_search(self, data: Mapping[str, Any]) -> bool:
-        task_id = str(data.get("task_id") or "")
-        return not task_id or not self._search_id or task_id == self._search_id
 
     def _should_announce_progress(self, now: float) -> bool:
         if self.cfg.announce_progress_sec <= 0.0:

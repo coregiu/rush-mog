@@ -3,7 +3,8 @@
 - 订阅 /map（slam_toolbox / cartographer / map_server 均可）；
 - 周期发布 /center/map_info、/center/frontiers；
 - 提供 /center/map_control（start/stop/save/load/reset）；
-- slam_toolbox 可用时优先调用其 save/serialize/deserialize/reset 服务；
+- slam_toolbox 可用时优先调用其 save/reset 服务（未使用的 serialize/
+  deserialize client 已删除，load 走内置 PGM/YAML 后端）；
 - 不可用时用内置 OccupancyMap 直接写 map_server 兼容的 PGM+YAML，并可在
   load 后自行发布 /map 供 AMCL/Nav2 使用。
 """
@@ -33,14 +34,9 @@ from custom_msgs.msg import Frontier, FrontierList, MapInfo
 from custom_msgs.srv import MapControl
 
 try:  # slam_toolbox 是可选的：只影响“优先用 slam_toolbox 存图”
-    from slam_toolbox.srv import (
-        Clear,
-        DeserializePoseGraph,
-        SaveMap,
-        SerializePoseGraph,
-    )
+    from slam_toolbox.srv import Clear, SaveMap
 except ImportError:  # pragma: no cover - 基础 Humble 环境没有 slam_toolbox
-    Clear = DeserializePoseGraph = SaveMap = SerializePoseGraph = None
+    Clear = SaveMap = None
 
 
 class MapManagerNode(Node):
@@ -101,22 +97,10 @@ class MapManagerNode(Node):
         )
 
         self.slam_save = None
-        self.slam_serialize = None
-        self.slam_deserialize = None
         self.slam_reset = None
         if self.prefer_slam_toolbox and SaveMap is not None:
             self.slam_save = self.create_client(
                 SaveMap, "/slam_toolbox/save_map", callback_group=self._cb_group
-            )
-            self.slam_serialize = self.create_client(
-                SerializePoseGraph,
-                "/slam_toolbox/serialize_map",
-                callback_group=self._cb_group,
-            )
-            self.slam_deserialize = self.create_client(
-                DeserializePoseGraph,
-                "/slam_toolbox/deserialize_map",
-                callback_group=self._cb_group,
             )
             self.slam_reset = self.create_client(
                 Clear,

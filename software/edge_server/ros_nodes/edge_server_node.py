@@ -65,6 +65,7 @@ from edge_server.core.command import (
 )
 from edge_server.core.microphone import MicrophoneManager
 from edge_server.core.odometry import MecanumGeometry, WheelOdometry, wheel_names
+from edge_server.core.pose_utils import yaw_from_quaternion
 from edge_server.core.power import PowerMonitor
 from edge_server.core.speaker import SpeakerError, SpeakerManager
 from edge_server.edge_control import (
@@ -76,6 +77,7 @@ from edge_server.edge_control import (
 )
 from edge_server.edge_web import EdgeHttpApp, EdgeHttpServer, MjpegServer
 from edge_server.utils.clock import create_steady_clock
+from edge_server.utils.coerce import int_or
 from edge_server.utils.config import load_config
 from edge_server.utils.network_env import (
     edge_health_url,
@@ -106,10 +108,6 @@ def _local_ip() -> str:
 
 
 
-def _yaw_from_quaternion(x: float, y: float, z: float, w: float) -> float:
-    """四元数 -> 平面航向（rad）。"""
-    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
-
 def _free_memory_bytes() -> int:
     try:
         with open("/proc/meminfo", "r", encoding="ascii") as handle:
@@ -119,13 +117,6 @@ def _free_memory_bytes() -> int:
     except (OSError, ValueError, IndexError):
         pass
     return 0
-
-
-def _int_or(value: Any, default: int) -> int:
-    try:
-        return int(str(value).strip())
-    except (TypeError, ValueError):
-        return default
 
 
 class SerialLink:
@@ -320,12 +311,9 @@ class EdgeServerNode(Node):
         self._cam_enc = 0
         self._cam_enc_ms = 0.0
         self._cam_stat_at = time.monotonic()
-        # 语音场景（L3）：网页/外部 HTTP 文本 -> /edge/voice_command；
+        # 场景编排（L3）：网页/HTTP 文本统一走 /api/command -> /edge/command；
         # 场景节点把 /center/scenario_status 发回来供 GET /api/scenario 使用。
         scenario_cfg = dict(self.cfg.get("scenario") or {})
-        self.scenario_voice_topic = str(
-            scenario_cfg.get("voice_topic", "/edge/voice_command")
-        )
         self.scenario_command_topic = str(
             scenario_cfg.get("command_topic", "/edge/scenario_command")
         )
@@ -360,9 +348,9 @@ class EdgeServerNode(Node):
             1,
             min(
                 30,
-                _int_or(
+                int_or(
                     saved.get("stream_fps"),
-                    _int_or(camera_cfg.get("fps"), 10),
+                    int_or(camera_cfg.get("fps"), 10),
                 ),
             ),
         )
@@ -372,9 +360,9 @@ class EdgeServerNode(Node):
             mic_cfg["volume"] = saved.get("microphone_volume")
         if "microphone_gain" in saved:
             mic_cfg["gain"] = saved.get("microphone_gain")
-        keepalive_ms = _int_or(
+        keepalive_ms = int_or(
             saved.get("motion_keepalive_ms"),
-            _int_or(motion_cfg.get("keepalive_ms"), 200),
+            int_or(motion_cfg.get("keepalive_ms"), 200),
         )
         self.motion = MotionState(
             keepalive_ms=keepalive_ms,
@@ -434,11 +422,6 @@ class EdgeServerNode(Node):
         self.pub_mic_status = self.create_publisher(
             String,
             self.microphone.status_topic,
-            10,
-        )
-        self.pub_voice_command = self.create_publisher(
-            String,
-            self.scenario_voice_topic,
             10,
         )
         self.pub_scenario_command = self.create_publisher(
@@ -611,10 +594,10 @@ class EdgeServerNode(Node):
         # MJPEG：来自 ROS 相机；无 cv_bridge/相机时 503
         self.camera_enabled = bool(camera_cfg.get("enabled", True))
         self.camera_topic = str(camera_cfg.get("topic", "/camera/image_raw"))
-        self.jpeg_quality = max(10, min(95, _int_or(camera_cfg.get("quality"), 70)))
+        self.jpeg_quality = max(10, min(95, int_or(camera_cfg.get("quality"), 70)))
         # 只缩图传，不动 /camera/color/image_raw，感知链路保持原分辨率。
-        self._stream_width = max(0, min(1920, _int_or(camera_cfg.get("stream_width"), 0)))
-        self._stream_height = max(0, min(1080, _int_or(camera_cfg.get("stream_height"), 0)))
+        self._stream_width = max(0, min(1920, int_or(camera_cfg.get("stream_width"), 0)))
+        self._stream_height = max(0, min(1080, int_or(camera_cfg.get("stream_height"), 0)))
         self.mjpeg = MjpegServer(
             str(web_cfg.get("host", "0.0.0.0")),
             int(web_cfg.get("stream_port", 8080)),
@@ -673,7 +656,7 @@ class EdgeServerNode(Node):
         # 雷达地图：/map + /scan + /center/pose 聚合给 dashboard（可选，缺失不影响控制）
         radar_cfg = dict(edge_cfg.get("radar") or {})
         self.radar_enabled = bool(radar_cfg.get("enabled", True))
-        self.radar_max_cells = max(64, min(400, _int_or(radar_cfg.get("max_cells"), 240)))
+        self.radar_max_cells = max(64, min(400, int_or(radar_cfg.get("max_cells"), 240)))
         self._radar_lock = threading.Lock()
         self._radar_map: Optional[dict] = None
         self._radar_map_at = 0.0
@@ -1033,17 +1016,13 @@ class EdgeServerNode(Node):
                 if self._voice_status is not None
                 else None
             )
-        subscribers = int(self.pub_voice_command.get_subscription_count())
-        scenario_online = subscribers > 0 or (
-            status_age is not None and status_age <= 5.0
-        )
+        scenario_online = status_age is not None and status_age <= 5.0
         return {
             "ok": True,
             "interface": "scenario",
             "command_topic": self.scenario_command_topic,
             "status_topic": self.scenario_status_topic,
             "scenario_online": scenario_online,
-            "subscribers": subscribers,
             "last_text": last_text,
             "age_ms": int(status_age * 1000.0) if status_age is not None else -1,
             "scenario": payload,
@@ -1441,27 +1420,13 @@ class EdgeServerNode(Node):
         return {"message": "场景状态", "data": self.scenario_status()}
 
     # ------------------------------------------------------- command plumbing
-    def _command_subscribers(self) -> int:
-        return int(self.pub_unified_command.get_subscription_count()) + int(
-            self.pub_scenario_command.get_subscription_count()
-        )
-
     def _command_online(self) -> bool:
-        if self._command_subscribers() > 0:
-            return True
+        """场景节点在线判定：只看最近一次场景状态心跳，不看订阅者计数。"""
         with self._voice_lock:
             if self._voice_status is None:
                 return False
             age = time.monotonic() - self._voice_status_mono
         return age <= 5.0
-
-    def _scenario_active(self) -> bool:
-        with self._voice_lock:
-            payload = dict(self._voice_status) if self._voice_status else {}
-        if bool(payload.get("active")):
-            return True
-        state = str(payload.get("state") or "")
-        return state not in {"", "idle", "succeeded", "failed", "canceled"}
 
     def _forward_commands(self, requests: List[CommandRequest]) -> bool:
         """把 remote 命令发给场景节点；旧场景节点只认 text 时走兼容 topic。"""
@@ -1532,7 +1497,6 @@ class EdgeServerNode(Node):
         )
         result = self.command_router.dispatch(batch)
         result["scenario_online"] = self._command_online()
-        result["subscribers"] = self._command_subscribers()
         result["interface"] = "command"
         if batch.text:
             with self._voice_lock:
@@ -1573,7 +1537,6 @@ class EdgeServerNode(Node):
                 overrides[spec.command] = bool(spec.available and online)
         payload = catalog_payload(overrides)
         payload["scenario_online"] = online
-        payload["subscribers"] = self._command_subscribers()
         return payload
 
     def command_result(self, request_id: str) -> dict:
@@ -2136,7 +2099,7 @@ class EdgeServerNode(Node):
                 "origin": {
                     "x": float(origin.position.x),
                     "y": float(origin.position.y),
-                    "yaw": _yaw_from_quaternion(
+                    "yaw": yaw_from_quaternion(
                         float(origin.orientation.x),
                         float(origin.orientation.y),
                         float(origin.orientation.z),
@@ -2186,7 +2149,7 @@ class EdgeServerNode(Node):
         payload = {
             "x": float(pose.position.x),
             "y": float(pose.position.y),
-            "yaw": _yaw_from_quaternion(
+            "yaw": yaw_from_quaternion(
                 float(pose.orientation.x),
                 float(pose.orientation.y),
                 float(pose.orientation.z),
@@ -2581,20 +2544,20 @@ class EdgeServerNode(Node):
         for key, raw in updates.items():
             name = str(key).strip()
             if name == "motion_keepalive_ms":
-                value = _int_or(raw, -1)
+                value = int_or(raw, -1)
                 if value < 100 or value > 600:
                     raise ValueError("motion_keepalive_ms 必须在 100..600")
                 self.motion.keepalive_ms = value
                 changed[name] = value
             elif name == "stream_fps":
-                value = _int_or(raw, -1)
+                value = int_or(raw, -1)
                 if value < 5 or value > 20:
                     raise ValueError("stream_fps 必须在 5..20")
                 with self._params_lock:
                     self._stream_fps = value
                 changed[name] = value
             elif name == "speaker_volume":
-                value = _int_or(raw, -1)
+                value = int_or(raw, -1)
                 if value < 0 or value > 100:
                     raise ValueError("speaker_volume 必须在 0..100")
                 try:
@@ -2603,7 +2566,7 @@ class EdgeServerNode(Node):
                     raise ValueError(str(exc))
                 changed[name] = value
             elif name == "mic_volume":
-                value = _int_or(raw, -1)
+                value = int_or(raw, -1)
                 if value < 0 or value > 100:
                     raise ValueError("mic_volume 必须在 0..100")
                 self.microphone.set_volume(value)
@@ -2630,6 +2593,10 @@ class EdgeServerNode(Node):
 
     def handle_command(self, message: str) -> str:
         """旧 ``/cmd`` 协议（button:/stick:/raw:）-> 统一 command。
+
+        **[DEPRECATED 兼容适配层｜计划 2027-06-30 删除]**
+        仅服务仍在使用的网页手柄页；新入口统一走 ``/api/command``，本适配层
+        不再扩展协议，迁移完成后连同 ``command.legacy_request()`` 一起删除。
 
         保留原返回契约：返回要下发的 STM32 命令（空字符串=忽略），HTTP 层
         仍回 ``ok``；真正的下发/记录/自动停车由 :meth:`_command_move` 完成。

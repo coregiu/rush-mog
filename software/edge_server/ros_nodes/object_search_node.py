@@ -23,6 +23,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 
+from edge_server.core.action_goals import build_navigate_goal
 from edge_server.core.object_search import SearchConfig, SearchCoordinator, SearchState
 from edge_server.core.occupancy_map import Frontier
 from edge_server.core.pose_utils import (
@@ -420,15 +421,12 @@ class ObjectSearchNode(Node):
             self._nav_result = "failed"
             self._nav_result_goal = pose
             return
-        goal = NavigateTo.Goal()
-        goal.target_pose = make_pose_stamped(
-            pose.frame_id or "map", pose, self.get_clock().now().to_msg()
+        goal = build_navigate_goal(
+            target_pose=pose,
+            goal_id=f"search_{int(time.time() * 1000)}",
+            stamp=self.get_clock().now().to_msg(),
+            timeout_sec=float(timeout),
         )
-        goal.goal_id = f"search_{int(time.time() * 1000)}"
-        goal.timeout_sec = float(timeout)
-        goal.tolerance_xy = 0.20
-        goal.tolerance_yaw = 0.35
-        goal.avoid_obstacles = True
         self._nav_goal = pose
         self._nav_active = True
         self._nav_deadline = time.monotonic() + float(timeout)

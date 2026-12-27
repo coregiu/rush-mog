@@ -32,7 +32,9 @@ EFFECT_SPEAK = "speak"
 EFFECT_CALL = "call"
 EFFECT_CANCEL = "cancel"
 EFFECT_MISSION = "mission"
-# 兼容旧场景（find_object）的效果名；由适配器翻译成技能调用。
+# [DEPRECATED 兼容字段｜计划 2027-06-30 删除]
+# 旧场景（find_object）的效果名；由适配器翻译成技能调用。新场景统一用
+# EFFECT_CALL / EFFECT_CANCEL + call_skill/cancel_skill，不再新增使用方。
 EFFECT_LEGACY_SEARCH = "start_search"
 EFFECT_LEGACY_CANCEL_SEARCH = "cancel_search"
 
@@ -41,8 +43,9 @@ EFFECT_LEGACY_CANCEL_SEARCH = "cancel_search"
 class ScenarioEffect:
     """场景输出的副作用。
 
-    前五个字段保持 v3 ``find_object`` 的兼容顺序；新场景优先使用
-    :func:`call_skill` / :func:`cancel_skill` / :func:`speak` 构造。
+    前五个字段保持 v3 ``find_object`` 的兼容顺序（兼容字段计划
+    2027-06-30 删除）；新场景优先使用 :func:`call_skill` /
+    :func:`cancel_skill` / :func:`speak` 构造。
     """
 
     kind: str

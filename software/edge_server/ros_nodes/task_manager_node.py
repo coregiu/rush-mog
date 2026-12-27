@@ -29,18 +29,17 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
+from edge_server.core.action_goals import (
+    build_explore_goal,
+    build_navigate_goal,
+    build_search_object_goal,
+)
 from edge_server.core.instruction_parser import InstructionParser, MissionSpec
-from edge_server.core.pose_utils import Pose2D, make_pose_stamped
+from edge_server.core.pose_utils import Pose2D, make_pose_stamped, pose_from_msg
 from edge_server.core.state_machine import State, TaskStateMachine, mission_entry_event
 from edge_server.utils.clock import create_steady_clock
 from edge_server.utils.config import load_config
-from custom_msgs.action import (
-    ExecuteMission,
-    ExecuteTask,
-    Explore,
-    NavigateTo,
-    SearchObject,
-)
+from custom_msgs.action import ExecuteMission, ExecuteTask
 from custom_msgs.msg import (
     InferenceResult,
     LocalizationStatus,
@@ -585,15 +584,12 @@ class TaskManagerNode(Node):
             return MissionOutcome(False, "invalid navigation target")
         if not self.nav_client.wait_for_server(timeout_sec=5.0):
             return MissionOutcome(False, "navigate_to action server unavailable")
-        goal = NavigateTo.Goal()
-        goal.target_pose = make_pose_stamped(
-            "map", Pose2D(x, y, yaw, "map"), self.get_clock().now().to_msg()
+        goal = build_navigate_goal(
+            target_pose=Pose2D(x, y, yaw, "map"),
+            goal_id=self._mission_id,
+            stamp=self.get_clock().now().to_msg(),
+            timeout_sec=float(spec.max_duration or self.default_mission_timeout),
         )
-        goal.goal_id = self._mission_id
-        goal.timeout_sec = float(spec.max_duration or self.default_mission_timeout)
-        goal.tolerance_xy = 0.20
-        goal.tolerance_yaw = 0.30
-        goal.avoid_obstacles = True
         result, reason = self._send_sub_action(
             self.nav_client,
             goal,
@@ -619,12 +615,14 @@ class TaskManagerNode(Node):
     ) -> MissionOutcome:
         if not self.explore_client.wait_for_server(timeout_sec=5.0):
             return MissionOutcome(False, "explore action server unavailable")
-        goal = Explore.Goal()
-        goal.mission_id = self._mission_id
-        goal.max_duration = float(spec.max_duration or self.default_mission_timeout)
-        goal.target_coverage = float(spec.target_coverage or 0.0)
-        if goal.target_coverage <= 0.0 or goal.target_coverage > 1.0:
-            goal.target_coverage = self.map_coverage
+        target_coverage = float(spec.target_coverage or 0.0)
+        if target_coverage <= 0.0 or target_coverage > 1.0:
+            target_coverage = self.map_coverage
+        goal = build_explore_goal(
+            mission_id=self._mission_id,
+            max_duration=float(spec.max_duration or self.default_mission_timeout),
+            target_coverage=target_coverage,
+        )
         result, reason = self._send_sub_action(
             self.explore_client,
             goal,
@@ -650,14 +648,12 @@ class TaskManagerNode(Node):
             return MissionOutcome(False, "target_label is required for search")
         if not self.search_client.wait_for_server(timeout_sec=5.0):
             return MissionOutcome(False, "search_object action server unavailable")
-        goal = SearchObject.Goal()
-        goal.task_id = self._mission_id
-        goal.target_label = spec.target_label
-        goal.min_confidence = 0.5
-        goal.max_duration = float(spec.max_duration or self.default_mission_timeout)
-        goal.standoff_distance = 0.6
-        goal.explore_if_not_found = True
-        goal.save_map = bool(spec.save_map)
+        goal = build_search_object_goal(
+            task_id=self._mission_id,
+            target_label=spec.target_label,
+            max_duration=float(spec.max_duration or self.default_mission_timeout),
+            save_map=bool(spec.save_map),
+        )
         result, reason = self._send_sub_action(
             self.search_client,
             goal,
@@ -1020,13 +1016,7 @@ class TaskManagerNode(Node):
             return None
         if not msg.header.frame_id:
             return None
-        p = msg.pose
-        q = p.orientation
-        yaw = math.atan2(
-            2.0 * (q.w * q.z + q.x * q.y),
-            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
-        )
-        return Pose2D(p.position.x, p.position.y, yaw, msg.header.frame_id)
+        return pose_from_msg(msg)
 
     # ---------------------------------------------------------------- VLA path
     def _abort(self, goal_handle, info: str):

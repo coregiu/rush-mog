@@ -1129,7 +1129,12 @@ def catalog_payload(overrides: Optional[Mapping[str, bool]] = None) -> Dict[str,
 
 
 def legacy_request(message: str) -> Optional[CommandRequest]:
-    """旧 ``/cmd`` 协议 -> CommandRequest（网页手柄兼容层）。"""
+    """旧 ``/cmd`` 协议 -> CommandRequest（网页手柄兼容层）。
+
+    **[DEPRECATED 兼容适配层｜计划 2027-06-30 删除]**
+    新入口统一走 ``/api/command``；本函数不再扩展协议，网页手柄迁移后
+    与 ``EdgeServerNode.handle_command()`` 一并删除。
+    """
     text = str(message or "").strip()
     if not text:
         return None

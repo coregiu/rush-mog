@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence
 
+from edge_server.core.body_protocol import BodyProtocol
+
 
 MAX_WHEEL_MM_S = 5000
 BODY_FRESH_SEC = 2.0
@@ -136,89 +138,22 @@ def parse_body_line(
 
 def is_sustained_motion_command(command: str) -> bool:
     """按下后需要一直保持到松开/停止的命令。"""
-    cmd = str(command or "")
-    if len(cmd) == 1:
-        return ("1" <= cmd <= "9") or cmd in {"A", "B", "C"}
-    if len(cmd) == 2:
-        return "1" <= cmd[0] <= "8" and "0" <= cmd[1] <= "9"
-    return False
+    return BodyProtocol.is_sustained_motion_command(command)
 
 
 def is_valid_raw_motion_command(command: str) -> bool:
     """ROS/API ``raw:`` 命令校验：方向 0-9/A-C，可选一档 PWM 0-9。"""
-    cmd = str(command or "")
-    if not 1 <= len(cmd) <= 2:
-        return False
-    first = cmd[0]
-    if not (("0" <= first <= "9") or first in {"A", "B", "C"}):
-        return False
-    if len(cmd) == 2:
-        if first == "0":
-            return False
-        return "0" <= cmd[1] <= "9"
-    return True
-
-
-_BUTTON_DOWN = {
-    "up": "1",
-    "down": "2",
-    "left": "3",
-    "right": "4",
-    "triangle": "E",
-    "cross": "F",
-    "square": "G",
-    "circle": "H",
-    "l1": "9",
-    "r1": "A",
-    "l2": "B",
-    "r2": "C",
-    "start": "D",
-    # 实车习惯：select 键就是 stop；下发 0 而不是原来的菜单键 J。
-    "select": "0",
-    "stop": "0",
-}
-
-_STICK_DIRECTIONS = {
-    "up": "1",
-    "down": "2",
-    "left": "3",
-    "right": "4",
-    "uple": "5",
-    "uprt": "6",
-    "dnle": "7",
-    "dnrt": "8",
-}
+    return BodyProtocol.is_valid_raw_motion_command(command)
 
 
 def button_command(key: str, event_type: str) -> str:
     """按钮事件 -> STM32 命令；空字符串表示不发送。"""
-    name = str(key or "").strip().lower()
-    event = str(event_type or "").strip().lower()
-    if name == "stop":
-        return "0"
-    if event == "up":
-        if name in {"triangle", "cross", "select", "start"}:
-            return ""
-        if name in {"square", "circle"}:
-            return "I"
-        return "0"
-    return _BUTTON_DOWN.get(name, "")
+    return BodyProtocol.button_command(key, event_type)
 
 
 def stick_command(stick_id: str, direct: str, step_value: str) -> str:
     """左摇杆事件 -> 方向+PWM 命令；非法输入返回空字符串。"""
-    if str(stick_id or "").strip() != "left-analog":
-        return ""
-    step = str(step_value or "").strip()
-    direction = str(direct or "").strip()
-    if len(step) != 1 or not step.isdigit():
-        return ""
-    if direction == "stop" or step == "0":
-        return "0"
-    prefix = _STICK_DIRECTIONS.get(direction)
-    if not prefix:
-        return ""
-    return prefix + step
+    return BodyProtocol.stick_command(stick_id, direct, step_value)
 
 
 class MotionState:
@@ -416,29 +351,3 @@ class MotionState:
                 "raw_age_ms": age_ms,
                 "keepalive_ms": int(self._keepalive_ms),
             }
-
-
-def dispatch_control_message(
-    message: str,
-    motion: MotionState,
-    now: Optional[float] = None,
-) -> str:
-    """解析 ``POST /cmd`` 的一条消息，返回要下发的 STM32 命令。"""
-    text = str(message or "").strip()
-    moment = time.monotonic() if now is None else float(now)
-    if text.startswith("raw:"):
-        return motion.apply_raw(text[4:].strip(), moment, source="api")
-    if text.startswith("button:"):
-        rest = text[7:]
-        key, sep, event_type = rest.partition(":")
-        if not sep:
-            return ""
-        command = button_command(key, event_type)
-        return motion.apply_manual(command, moment, source="web") if command else ""
-    if text.startswith("stick:"):
-        parts = text.split(":", 3)
-        if len(parts) != 4:
-            return ""
-        command = stick_command(parts[1], parts[2], parts[3])
-        return motion.apply_manual(command, moment, source="web") if command else ""
-    return ""

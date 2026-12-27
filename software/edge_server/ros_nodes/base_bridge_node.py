@@ -1,5 +1,9 @@
 """base_bridge_node：树莓派 <-> STM32 底盘串口桥 + 轮式里程计 + IMU 转发。
 
+**[LEGACY 旧二进制协议兼容层｜计划 2027-06-30 删除]**
+实车已使用 ``edge_server_node`` 直连 STM32 ASCII 协议；本节点仅保留旧
+二进制协议回退，不再扩展字段/命令。
+
 - 订阅 /cmd_vel（velocity_mux 的最终输出），按 base_protocol 二进制帧下发；
 - 读取 STM32 回传的编码器/电池遥测，发布 /odom、/joint_states、/battery_state；
 - 读取 STM32 回传的 IMU 数据（旧二进制协议），发布 /imu/data；ICM-45686 无磁力计；

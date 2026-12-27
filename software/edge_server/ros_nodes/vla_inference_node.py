@@ -4,7 +4,6 @@
 输出：/center/action_intent /center/inference_result
 """
 
-import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -15,6 +14,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 
 from edge_server.core.data_preprocessor import MultiModalPreprocessor
+from edge_server.core.pose_utils import yaw_from_quaternion
 from edge_server.core.vla_engine import ActionIntentDTO, VLAEngine
 from edge_server.utils.clock import create_steady_clock
 from edge_server.utils.config import load_config
@@ -27,12 +27,6 @@ from custom_msgs.msg import (
     SystemStatus,
     TaskRequest,
 )
-
-
-def _yaw_from_quaternion(q) -> float:
-    return math.atan2(
-        2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
-    )
 
 
 class VLAInferenceNode(Node):
@@ -222,10 +216,16 @@ class VLAInferenceNode(Node):
             return
 
         odom = msg.odom
+        orientation = odom.pose.pose.orientation
         odom_data = {
             "x": odom.pose.pose.position.x,
             "y": odom.pose.pose.position.y,
-            "yaw": _yaw_from_quaternion(odom.pose.pose.orientation),
+            "yaw": yaw_from_quaternion(
+                orientation.x,
+                orientation.y,
+                orientation.z,
+                orientation.w,
+            ),
         }
         joint_state = msg.joint_state
         if not joint_state.name and self.latest_robot_state is not None:

@@ -19,6 +19,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
+from edge_server.utils.coerce import as_bool
+
 
 @dataclass(frozen=True)
 class SkillDescriptor:
@@ -49,6 +51,9 @@ class SkillDescriptor:
         }
 
 
+# 只声明 RosSkillExecutor 真正有执行分支的能力；未实现的能力不再保留
+# “目录里 available、调用时却 unsupported”的假契约。机械臂等可选能力可
+# 由配置显式补充（缺失时场景按 required/optional 降级）。
 DEFAULT_SKILLS: Dict[str, SkillDescriptor] = {
     item.skill: item
     for item in (
@@ -58,27 +63,6 @@ DEFAULT_SKILLS: Dict[str, SkillDescriptor] = {
             "topic",
             "/body/say",
             "文本转语音播报（TTS/蓝牙音箱）",
-        ),
-        SkillDescriptor(
-            "perception.targets",
-            "atomic",
-            "topic",
-            "/center/target_detections",
-            "目标检测/测距/跟踪列表（map 或 base_link 系）",
-        ),
-        SkillDescriptor(
-            "localization.pose",
-            "atomic",
-            "topic",
-            "/center/pose",
-            "map 系机器人位姿（定位健康度门控）",
-        ),
-        SkillDescriptor(
-            "map.info",
-            "atomic",
-            "topic",
-            "/center/map_info",
-            "地图摘要与前沿列表",
         ),
         SkillDescriptor(
             "mapping.control",
@@ -118,30 +102,6 @@ DEFAULT_SKILLS: Dict[str, SkillDescriptor] = {
             "topic",
             "/center/mission_request",
             "长任务请求（map/explore/search/navigate/return_home）",
-        ),
-        SkillDescriptor(
-            "safety.emergency_stop",
-            "atomic",
-            "service",
-            "/center/emergency_stop",
-            "急停/解除（最高优先级，始终独立）",
-        ),
-        # 机械臂尚未接入：保留契约，场景启动时据此降级，而不是假装会抓。
-        SkillDescriptor(
-            "arm.pick",
-            "composite",
-            "action",
-            "",
-            "抓取目标（机械臂 IK/夹爪未接入）",
-            enabled=False,
-        ),
-        SkillDescriptor(
-            "arm.place",
-            "composite",
-            "action",
-            "",
-            "放置/递物（机械臂 IK/夹爪未接入）",
-            enabled=False,
         ),
     )
 }
@@ -184,7 +144,7 @@ class SkillCatalog:
                     continue
                 value = overrides[key]
                 if key == "enabled":
-                    kwargs[key] = _as_bool(value)
+                    kwargs[key] = as_bool(value)
                 elif key == "timeout_sec":
                     kwargs[key] = float(value)
                 else:
@@ -214,10 +174,3 @@ class SkillCatalog:
 
     def add(self, descriptor: SkillDescriptor) -> None:
         self._skills[descriptor.skill] = descriptor
-
-
-def _as_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    text = str(value or "").strip().lower()
-    return text in {"1", "true", "yes", "on", "enabled"}

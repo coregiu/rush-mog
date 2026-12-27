@@ -33,6 +33,11 @@ from edge_server.core.yolo_onnx import (
     resolve_model_path,
     runtime_available,
 )
+from edge_server.utils.coerce import (
+    as_bool,
+    clamp_float as _clamp_float,
+    clamp_int as _clamp_int,
+)
 
 LOGGER = logging.getLogger("edge_server.yolo_service")
 
@@ -40,39 +45,6 @@ DEFAULT_FPS = 1.0
 DEFAULT_IDLE_TIMEOUT_MS = 15000
 DEFAULT_THREADS = 2
 _IDLE_POLL_SEC = 0.2
-
-
-def _as_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return value != 0
-    text = str(value or "").strip().lower()
-    if text in {"1", "true", "on", "yes", "y"}:
-        return True
-    if text in {"0", "false", "off", "no", "n", ""}:
-        return False
-    raise ValueError(f"无法解析布尔值: {value!r}")
-
-
-def _clamp_float(value: Any, default: float, low: float, high: float, name: str) -> float:
-    if value is None or str(value).strip() == "":
-        return float(default)
-    try:
-        number = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} 必须是数字") from exc
-    return max(low, min(high, number))
-
-
-def _clamp_int(value: Any, default: int, low: int, high: int, name: str) -> int:
-    if value is None or str(value).strip() == "":
-        return int(default)
-    try:
-        number = int(float(value))
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} 必须是整数") from exc
-    return max(low, min(high, number))
 
 
 class YoloService:
@@ -163,7 +135,7 @@ class YoloService:
         if not isinstance(fields, Mapping):
             raise ValueError("参数必须是 JSON 对象")
         if "enabled" in fields:
-            self.set_enabled(_as_bool(fields.get("enabled")))
+            self.set_enabled(as_bool(fields.get("enabled"), strict=True))
         if "conf" in fields:
             self._conf = _clamp_float(fields.get("conf"), self._conf, 0.01, 0.99, "conf")
         if "iou" in fields:
@@ -174,7 +146,7 @@ class YoloService:
             self._max_det = _clamp_int(
                 fields.get("max_det"), self._max_det, 1, 100, "max_det"
             )
-        if "reset" in fields and _as_bool(fields.get("reset")):
+        if "reset" in fields and as_bool(fields.get("reset"), strict=True):
             self._reset_stats()
         return self.status()
 
