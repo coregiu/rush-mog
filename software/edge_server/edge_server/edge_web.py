@@ -66,6 +66,11 @@ _EVENT_STREAM_HEARTBEAT_SEC = 15.0
 _EVENT_STREAM_WRITE_TIMEOUT_SEC = 10.0
 _EVENT_STREAM_POLL_SEC = 1.0
 
+# YOLO 检测结果流：每次推送都调用 detections() 续租，关闭页面后自动停推理。
+_YOLO_STREAM_INTERVAL_SEC = 0.25
+_YOLO_STREAM_RETRY_MS = 1000
+_YOLO_STREAM_WRITE_TIMEOUT_SEC = 10.0
+
 # 浏览器/手机掉线后，死连接会一直占着 ThreadingHTTPServer 的 handler 线程
 # （实测一次 dashboard 反复刷新能留下 40+ 条 ESTAB，SSE 线程还在 20Hz 空转，
 # edge_server 因此吃掉 0.7 个核，相机也随 CPU 竞争掉到 3Hz）。
@@ -168,6 +173,10 @@ def _sse_bytes(event_type: str, data: Mapping[str, Any], event_id: Optional[int]
 
 def _sse_hub_event(event: EventHubEvent) -> bytes:
     return _sse_bytes(event.type, event.data, event.id)
+
+
+def _sse_data_bytes(payload: Mapping[str, Any]) -> bytes:
+    return b"data: " + _json_bytes(payload) + b"\n\n"
 
 
 def _now_ms() -> int:
@@ -1322,6 +1331,10 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, payload, head_only=head_only)
             return
 
+        if path in {"/api/yolo/detections/stream", "/api/yolo/stream"}:
+            self._stream_yolo_detections(head_only=head_only)
+            return
+
         if path in {"/api/yolo", "/api/yolo/detections"}:
             try:
                 if path == "/api/yolo/detections":
@@ -1615,6 +1628,56 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
         return self.server.edge_app  # type: ignore[attr-defined]
 
     # ------------------------------------------------------------- SSE
+    def _stream_yolo_detections(self, *, head_only: bool) -> None:
+        """``GET /api/yolo/detections/stream``：YOLO 检测结果 SSE 流。"""
+        app = self._app()
+        try:
+            payload = app.yolo_detections()
+        except RuntimeError as exc:
+            self._send_json(
+                503,
+                app.error_payload("yolo_unavailable", str(exc)),
+                head_only=head_only,
+            )
+            return
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("yolo stream failed")
+            self._send_json(
+                500,
+                app.error_payload("yolo_failed", f"YOLO 状态不可用: {exc}"),
+                head_only=head_only,
+            )
+            return
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        if head_only:
+            return
+        try:
+            self.connection.settimeout(_YOLO_STREAM_WRITE_TIMEOUT_SEC)
+            self.wfile.write(f"retry: {_YOLO_STREAM_RETRY_MS}\n\n".encode("ascii"))
+            self.wfile.write(_sse_data_bytes(payload))
+            self.wfile.flush()
+            stop_event = getattr(self.server, "stop_event", None)
+            while stop_event is None or not stop_event.is_set():
+                if stop_event is not None:
+                    if stop_event.wait(_YOLO_STREAM_INTERVAL_SEC):
+                        break
+                else:
+                    time.sleep(_YOLO_STREAM_INTERVAL_SEC)
+                payload = app.yolo_detections()
+                self.wfile.write(_sse_data_bytes(payload))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            return
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("yolo stream failed")
+
     def _stream_body(self, *, head_only: bool) -> None:
         """SSE 推送 STM32 遥测；前端 EventSource 直接按帧刷新底盘面板。"""
         app = self._app()
