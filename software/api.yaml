@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Rush-MOG 模块接口
-  version: 1.3.2
+  version: 1.4.0
   description: |
     Rush-MOG 各模块接口归档，按模块分组：
 
@@ -29,6 +29,16 @@ info:
     > `/body-control/uart/command` 作为**虚拟归档路径**，并在
     > `x-body-control-uart` 中给出完整 UART 帧格式、命令表和 ACK 行为。
     > 该路径不是 HTTP 端点，请勿用 Swagger “Try it out” 调用。
+    >
+    > **SSE 实时流说明**：dashboard / index 的实时面板优先使用
+    > `text/event-stream` 流式接口，原有 REST 快照接口保留用于首屏、兜底和调试：
+    > - `/api/body/stream`：STM32 遥测；
+    > - `/api/stream`（及拆分入口 `/api/task/stream`、`/api/system/stream`）：
+    >   `scenario` / `event` / `device` / `health` 统一业务事件；
+    > - `/api/task-state`：场景状态 + 事件合并快照（SSE 轮询兜底）；
+    > - `/api/radar/stream`：雷达地图/扫描/位姿；
+    > - `/api/modules/stream`：模块注册表 + ROS/CENTER 健康状态；
+    > - `/api/yolo/detections/stream`（别名 `/api/yolo/stream`）：YOLO 检测结果。
 
     详细文档：
     - Edge Server：`software/edge_server/README.md`（`edge_server_node`）
@@ -158,8 +168,12 @@ x-edge-http:
     `POST`：`/cmd`、`/api/command`、`/api/modules/report`、`/api/modules/edge/params`、
     `/api/modules/{id}/params`、`/api/speaker/*`、`/api/microphone/*`、`/api/yolo`、
     `/api/center/handshake`。
-    `GET`：页面/静态资源、`/status`、`/api/body`、`/api/modules*`、`/api/command*`、
-    `/api/scenario`、`/stream`；
+    `GET`：页面/静态资源、`/status`、`/api/body`、`/api/body/stream`、`/api/modules*`、
+    `/api/modules/stream`、`/api/command*`、`/api/command`、`/api/scenario`、`/api/events`、
+    `/api/task-state`、`/api/stream`、`/api/task/stream`、`/api/system/stream`、
+    `/api/radar`、`/api/radar/stream`、`/api/speaker`、`/api/microphone`、`/api/power`、
+    `/api/yolo`、`/api/yolo/detections`、`/api/yolo/detections/stream`（别名 `/api/yolo/stream`）、
+    `/stream`；
     以及 ROS 健康代理 `/api/modules/ros/health|params`。
   note: "控制类请求建议仍使用文档中的方法，避免中间代理/浏览器行为差异。"
 
@@ -826,9 +840,10 @@ paths:
       tags: [Edge Server]
       summary: 模块注册表 + Edge 自身状态
       description: |
-        dashboard.html 的主数据源。返回 Edge 自身状态/参数、同机 ROS 2 子系统快照，
+        dashboard.html 的数据源之一。返回 Edge 自身状态/参数、同机 ROS 2 子系统快照，
         以及 CENTER 等外部模块最近一次通过 `POST /api/modules/report` 上报的缓存。
         外部模块超过 15 秒未上报时 `stale=true`；`ros` 由 Edge Server 本地生成。
+        实时面板优先使用 `GET /api/modules/stream`，本接口保留用于首屏/兜底/调试。
       operationId: edgeModules
       responses:
         '200':
@@ -837,6 +852,37 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EdgeModulesResponse'
+
+  /api/modules/stream:
+    get:
+      tags: [Edge Server]
+      summary: 模块注册表与健康状态 SSE 流
+      description: |
+        dashboard 的模块/健康面板优先使用的 `text/event-stream` 长连接：
+        首帧立即推送，之后约每 2 s 一帧。每帧结构：
+        - `modules`：与 `GET /api/modules` 同构；
+        - `health`：按模块 id 汇总的 health 代理结果（不可用为 null）；
+        - `health_errors`：health 代理失败原因。
+        原有 `GET /api/modules`、`GET /api/modules/{id}/health` 保留作为兜底。
+      operationId: edgeModulesStream
+      responses:
+        '200':
+          description: |
+            SSE 流；首行 `retry: 2000` 指定重连间隔。
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                retry: 2000
+
+                data: {"ok":true,"server_time_ms":1798344060656,"modules":{"ok":true,"edge":{"id":"edge","status":"degraded"},"modules":[],"count":0},"health":{"ros":{"ok":true,"status":"ok"}},"health_errors":{}}
+        '503':
+          description: 模块状态接口不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
 
   /api/body:
     get:
@@ -907,13 +953,153 @@ paths:
 
                   data: {"ok":true,"body":{"valid":true,"seq":123,"rate_hz":20,"wheel_mm_s":[0,0,0,0],"distance_mm":60722},"motion":{"active":false,"source":"idle"}}
 
+  /api/stream:
+    get:
+      tags: [Edge Server]
+      summary: 统一业务/事件 SSE 流
+      description: |
+        `text/event-stream` 长连接，推送四类命名事件：
+        - `scenario`：场景状态快照/变化（与 `GET /api/scenario` 同构）；
+        - `event`：命令/播报/安全/串口等运行事件（与 `/api/events` 单条同构）；
+        - `device`：speaker / microphone / power 状态变化；
+        - `health`：ROS 健康摘要变化。
+
+        建连后立即发送当前 `scenario` / `device` / `health` 快照（不带 id）；
+        之后事件带单调递增 `id:`。重连带 `Last-Event-ID` 时按历史回放补发。
+        服务端每 15 s 发送 `: heartbeat` 心跳；慢客户端队列满时丢弃最旧普通事件，
+        终态/关键事件保留。原有 REST 快照接口全部保留用于首屏/兜底。
+      operationId: edgeEventStream
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema: {type: integer}
+          description: 浏览器 EventSource 重连时自动携带
+      responses:
+        '200':
+          description: |
+            SSE 流；首行 `retry: 2000` 指定重连间隔。
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                retry: 2000
+
+                event: scenario
+                data: {"ok":true,"interface":"scenario","scenario_online":true,"scenario":{"state":"idle","active":false}}
+
+                id: 12
+                event: event
+                data: {"id":12,"kind":"command","text":"指令已下发","source":"web","status":"ok"}
+        '404':
+          description: 事件流不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+
+  /api/task/stream:
+    get:
+      tags: [Edge Server]
+      summary: 任务事件 SSE 流（scenario + event）
+      description: |
+        `GET /api/stream` 的子集：只推送 `scenario` 与 `event` 事件，
+        供 index 页面任务状态/播报使用，避免接收无关设备/健康事件。
+        首帧立即发送当前场景快照。
+      operationId: edgeTaskStream
+      responses:
+        '200':
+          description: SSE 流（格式同 `/api/stream`，仅 `scenario` / `event`）
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '404':
+          description: 事件流不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+
+  /api/system/stream:
+    get:
+      tags: [Edge Server]
+      summary: 系统状态 SSE 流（device + health）
+      description: |
+        `GET /api/stream` 的子集：只推送 `device` 与 `health` 事件，
+        供只需要设备/健康状态的客户端使用。
+      operationId: edgeSystemStream
+      responses:
+        '200':
+          description: SSE 流（格式同 `/api/stream`，仅 `device` / `health`）
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '404':
+          description: 事件流不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+
+  /api/events:
+    get:
+      tags: [Edge Server]
+      summary: 历史事件查询
+      description: |
+        返回 Edge Server 内存环形事件缓冲（最新在前），供 `/api/stream`
+        不可用时补拉历史或调试。`kind` 包含 command/voice/speaker/safety/serial 等。
+      operationId: edgeEvents
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 120, default: 40}
+      responses:
+        '200':
+          description: 事件列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  count: {type: integer, description: 当前缓冲总条数}
+                  events:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/EdgeEvent'
+                  server_time_ms: {type: integer, format: int64}
+
+  /api/task-state:
+    get:
+      tags: [Edge Server]
+      summary: 场景状态 + 事件合并快照
+      description: |
+        合并 `GET /api/scenario` 与 `GET /api/events` 的一次性快照，
+        供 index 页面在 EventSource 不可用/断线时轮询兜底。
+      operationId: edgeTaskState
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 120, default: 40}
+      responses:
+        '200':
+          description: 合并快照
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EdgeTaskState'
+
   /api/radar:
     get:
       tags: [Edge Server]
       summary: 雷达地图与扫描快照
       description: |
-        dashboard「雷达地图」数据源：`/map` 降采样栅格（base64，0=未知/1=空闲/2=占据）、
+        dashboard「雷达地图」快照：`/map` 降采样栅格（base64，0=未知/1=空闲/2=占据）、
         `/scan` 极坐标扫描点、`/center/pose` 位姿。各字段 `available=false` 表示尚未订阅到或已超时。
+        实时更新优先使用 `GET /api/radar/stream` SSE，本接口用于兜底/调试。
       operationId: edgeRadar
       responses:
         '200':
@@ -985,6 +1171,34 @@ paths:
                     properties:
                       code: {type: string}
                       message: {type: string}
+
+  /api/radar/stream:
+    get:
+      tags: [Edge Server]
+      summary: 雷达地图/扫描/位姿 SSE 流
+      description: |
+        dashboard「雷达地图」面板优先使用的 `text/event-stream` 长连接：
+        首帧立即推送，之后约每 1 s 推送一帧，结构与 `GET /api/radar` 同构。
+        浏览器不支持 EventSource、端点缺失或断线时前端回退到 `/api/radar` 轮询。
+      operationId: edgeRadarStream
+      responses:
+        '200':
+          description: |
+            SSE 流；首行 `retry: 2000` 指定重连间隔。
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                retry: 2000
+
+                data: {"ok":true,"enabled":true,"server_time_ms":1798344059343,"map":{"available":true,"frame_id":"map","width":131,"height":112,"data":"..."},"scan":{"available":true,"ranges":[]},"pose":{"available":true,"x":0.0,"y":0.0,"yaw":0.0}}
+        '503':
+          description: 雷达地图功能未启用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
 
   /api/speaker:
     get:
@@ -1226,7 +1440,8 @@ paths:
         `/yolo` 页面的识别开关、模型信息、参数与最近一次推理统计。
         模型默认 `share/edge_server/model/yolov8n.onnx`，推理在 Edge Server
         进程内用 onnxruntime CPU 完成（不需要 torch/ultralytics）。
-        网页轮询 `/api/yolo/detections` 视为续租；页面关闭 `idle_timeout_ms`
+        网页访问 `/api/yolo/detections/stream`（SSE）或轮询
+        `/api/yolo/detections` 视为续租；页面关闭/断开 `idle_timeout_ms`
         （默认 15 s）后自动停止推理。
       operationId: edgeYoloStatus
       responses:
@@ -1278,11 +1493,13 @@ paths:
   /api/yolo/detections:
     get:
       tags: [Edge Server]
-      summary: 最新 YOLO 检测结果（轮询即续租）
+      summary: 最新 YOLO 检测结果（快照 / 轮询兜底）
       description: |
         返回最近一次推理的检测框与统计。`box` 是原始相机像素坐标（如 640×480），
         `norm` 是 0~1 归一化坐标（网页按图传实际显示尺寸缩放，无需关心缩略图）。
         每次调用都会续租；超过 `idle_timeout_ms` 不调用则自动暂停推理。
+        index 页面优先使用 `GET /api/yolo/detections/stream` SSE 流；
+        本接口保留给 `/yolo` 页面及断线兜底。
       operationId: edgeYoloDetections
       responses:
         '200':
@@ -1293,6 +1510,56 @@ paths:
                 $ref: '#/components/schemas/EdgeYoloStatus'
         '503':
           description: 识别未启用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+
+  /api/yolo/detections/stream:
+    get:
+      tags: [Edge Server]
+      summary: YOLO 检测结果 SSE 流
+      description: |
+        index 页面 YOLO 叠框优先使用的 `text/event-stream` 长连接：
+        首帧立即推送，之后约每 250 ms 推送一帧与 `GET /api/yolo/detections`
+        同构的 JSON；每次推送都会续租，页面关闭/停流 `idle_timeout_ms`
+        （默认 15 s）后自动暂停推理。断线或旧服务时前端回退到
+        `GET /api/yolo/detections` 轮询。
+      operationId: edgeYoloDetectionsStream
+      responses:
+        '200':
+          description: |
+            SSE 流；首行 `retry: 1000` 指定重连间隔。
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                retry: 1000
+
+                data: {"ok":true,"enabled":true,"active":true,"state":"ready","detections":[{"label":"person","score":0.91,"norm":[0.02,0.04,0.16,0.33]}],"stats":{"seq":12,"infer_ms":302.4,"fps":2.0,"count":1,"age_ms":120}}
+        '503':
+          description: 识别未启用或初始化失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+
+  /api/yolo/stream:
+    get:
+      tags: [Edge Server]
+      summary: YOLO 检测结果 SSE 流（别名）
+      description: 与 `GET /api/yolo/detections/stream` 完全等价。
+      operationId: edgeYoloStream
+      responses:
+        '200':
+          description: SSE 流（格式同 `/api/yolo/detections/stream`）
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '503':
+          description: 识别未启用或初始化失败
           content:
             application/json:
               schema:
@@ -1413,8 +1680,10 @@ paths:
       summary: 场景执行状态
       description: |
         返回 `/center/scenario_status` 最近一帧，以及场景节点在线状态和
-        最近一次命令文本，供 index/dashboard 显示场景进度。场景指令统一通过
-        `POST /api/command` 提交。
+        最近一次命令文本，供 index/dashboard 显示场景进度。`scenario_online`
+        仅由最近一次场景状态心跳是否在 5 s 内决定（不再使用订阅者计数）。
+        场景指令统一通过 `POST /api/command` 提交；实时更新优先使用
+        `GET /api/stream` / `GET /api/task/stream`。
       operationId: edgeScenarioStatus
       responses:
         '200':
@@ -2587,7 +2856,8 @@ components:
         model: {type: string, example: "Raspberry Pi 4 Model B Rev 1.4"}
         status:
           type: string
-          enum: [ok, degraded, error, disabled, unknown]
+          enum: [ok, degraded, error, disabled, unknown, starting]
+        refreshing: {type: boolean, description: 异步采样尚未首次完成时的占位标记}
         healthy: {type: boolean}
         undervoltage: {type: boolean}
         undervoltage_occurred: {type: boolean}
@@ -2665,7 +2935,6 @@ components:
           items:
             $ref: '#/components/schemas/EdgeCommandItem'
         scenario_online: {type: boolean}
-        subscribers: {type: integer}
 
     EdgeCommandCatalog:
       type: object
@@ -2831,15 +3100,53 @@ components:
         explored_ratio: {type: number, example: 0.42}
         last_utterance: {type: string, example: 帮我找一下拖鞋}
 
-    EdgeVoiceStatus:
+    EdgeEvent:
       type: object
-      required: [ok, scenario_online]
+      description: 运行事件（命令/播报/安全/串口/场景等）
+      properties:
+        id: {type: integer, example: 12}
+        ts_ms: {type: integer, format: int64, example: 1798340000000}
+        kind:
+          type: string
+          example: command
+          description: command / voice / speaker / safety / serial / cliff / error / scenario 等
+        text: {type: string, example: 指令已下发}
+        command: {type: string, example: "15"}
+        source: {type: string, example: web}
+        status: {type: string, example: ok}
+
+    EdgeTaskState:
+      type: object
+      description: "`GET /api/task-state` 返回的场景 + 事件合并快照"
+      required: [ok, scenario, events]
       properties:
         ok: {type: boolean, enum: [true]}
-        topic: {type: string, example: /edge/voice_command}
+        server_time_ms: {type: integer, format: int64}
+        scenario:
+          allOf:
+            - $ref: '#/components/schemas/EdgeVoiceStatus'
+          nullable: true
+        scenario_error: {type: string}
+        events:
+          type: object
+          properties:
+            ok: {type: boolean}
+            count: {type: integer}
+            events:
+              type: array
+              items:
+                $ref: '#/components/schemas/EdgeEvent'
+            server_time_ms: {type: integer, format: int64}
+
+    EdgeVoiceStatus:
+      type: object
+      required: [ok, interface, scenario_online]
+      properties:
+        ok: {type: boolean, enum: [true]}
+        interface: {type: string, enum: [scenario]}
+        command_topic: {type: string, example: /edge/scenario_command}
         status_topic: {type: string, example: /center/scenario_status}
         scenario_online: {type: boolean}
-        subscribers: {type: integer}
         last_text: {type: string, example: 帮我找一下拖鞋}
         age_ms: {type: integer, example: 120}
         scenario:
