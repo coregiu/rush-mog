@@ -264,12 +264,16 @@ edge_server/slam_toolbox，详见
 
 ---
 
+## 版本说明
+本项目有两种硬件选型，以上为树莓派版本。同时还有早期的esp32版本。esp32版本可实现小车控制，视觉监控，YOLO识别功能，成本低廉。 虽然本项目最终选型为树莓派版本，但esp32版本亦可作为一个低成本可玩版本尝试。参照[hardware/README_esp32.md](hardware/README_esp32.md)和[software/edge_server_esp32](software/edge_server_esp32/README.md)。
+
 ## 仓库地图
 
 | 目录 | 内容 |
 |---|---|
 | [`software/body_control`](software/body_control) | STM32 固件：电机、编码器、机械臂、串口协议 |
 | [`software/edge_server`](software/edge_server) | 树莓派 Edge Server + ROS 2：网页、图传、SLAM/导航/搜索 |
+| [`software/edge_server_esp32`](software/edge_server_esp32) | ESP32的Edge Server：网页、图传、SLAM/导航/搜索 |
 | [`software/center_server`](software/center_server) | SmolVLA HTTP 推理中心 |
 | [`software/custom_msgs`](software/custom_msgs) | ROS 2 自定义消息/服务/Action |
 | [`hardware`](hardware) | 目标架构、BOM、PCB、装配、接线、电源/安全 |
