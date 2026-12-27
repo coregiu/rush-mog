@@ -1,11 +1,13 @@
 /* RUSH-MOG digital twin dashboard
  * 数据源：
- *   GET  /api/modules                       Edge Server 模块注册表 + ROS 子系统
+ *   GET  /api/modules/stream                SSE：模块注册表 + ROS/CENTER 健康状态
  *   GET  /api/body/stream                   SSE：STM32 编码器遥测实时推送（约 20Hz）
  *   GET  /api/stream                        SSE：scenario/event/device/health 统一业务事件流
+ *   GET  /api/radar/stream                  SSE：/map + /scan + /center/pose 雷达地图
+ *   GET  /api/modules                       模块注册表快照（SSE 不可用时的兜底）
  *   GET  /api/task-state                    场景状态 + 事件合并快照（SSE 不可用时的轮询兜底）
  *   GET  /api/body                          遥测快照（SSE 不可用时的 250ms/1s 兜底）
- *   GET  /api/radar                         /map + /scan + /center/pose 雷达地图快照
+ *   GET  /api/radar                         雷达地图快照（SSE 不可用时的兜底）
  *   GET  /stream                            MJPEG 相机流（302 -> :8080/stream）
  *   GET  /api/modules/{id}/health           Edge Server 代理 ROS/Center 健康接口
  *   GET  /api/modules/{id}/params           Edge Server 代理/本地参数描述
@@ -16,6 +18,7 @@
 
 const API = {
   modules: '/api/modules',
+  modulesStream: '/api/modules/stream',
   edge: '/api/modules/edge',
   edgeHealth: '/api/modules/edge/health',
   edgeParams: '/api/modules/edge/params',
@@ -24,6 +27,7 @@ const API = {
   eventStream: '/api/stream',
   taskState: '/api/task-state',
   radar: '/api/radar',
+  radarStream: '/api/radar/stream',
   // 所有控制入口统一走 command（text 会被解析成 two-layer command）
   scenario: '/api/command',
   scenarioStatus: '/api/scenario',
@@ -127,6 +131,12 @@ const state = {
   polling: false,
   pollTimer: null,
   clockTimer: null,
+  modulesStream: null,
+  modulesStreamReady: false,
+  modulesStreamFailures: 0,
+  radarStream: null,
+  radarStreamReady: false,
+  radarStreamFailures: 0,
   bodyPolling: false,
   bodyPollTimer: null,
   bodyFastPollTimer: null,
@@ -414,6 +424,83 @@ async function fetchModuleJson(id, kind) {
     }
     throw primaryError;
   }
+}
+
+function applyModulesStreamPayload(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const modulesPayload = payload.modules;
+  if (modulesPayload && typeof modulesPayload === 'object') {
+    state.registry = modulesPayload;
+    state.edge = modulesPayload.edge || null;
+    state.modules = {};
+    for (const module of modulesPayload.modules || []) {
+      if (module && module.id) state.modules[module.id] = module;
+    }
+  }
+  const health = payload.health;
+  if (health && typeof health === 'object') {
+    for (const id of ['ros', 'center']) {
+      if (Object.prototype.hasOwnProperty.call(health, id)) {
+        state.health[id] = health[id] || null;
+      }
+    }
+  }
+  const errors = payload.health_errors || {};
+  const firstErrorId = Object.keys(errors)[0];
+  state.lastError = firstErrorId
+    ? `${firstErrorId}: ${errors[firstErrorId]}`
+    : '';
+  state.lastSync = Date.now();
+  renderAll();
+}
+
+function stopModulesStream() {
+  const source = state.modulesStream;
+  state.modulesStream = null;
+  state.modulesStreamReady = false;
+  if (source) {
+    try {
+      source.close();
+    } catch (error) {
+      // EventSource 已经关闭时忽略。
+    }
+  }
+}
+
+function startModulesStream() {
+  stopModulesStream();
+  state.modulesStreamFailures = 0;
+  if (typeof window.EventSource !== 'function') return;
+  let source = null;
+  try {
+    source = new window.EventSource(API.modulesStream);
+  } catch (error) {
+    return;
+  }
+  state.modulesStream = source;
+  source.onopen = () => {
+    if (state.modulesStream !== source) return;
+    state.modulesStreamReady = true;
+    state.modulesStreamFailures = 0;
+  };
+  source.onmessage = (event) => {
+    if (state.modulesStream !== source) return;
+    const payload = parseSseData(event);
+    if (payload) applyModulesStreamPayload(payload);
+  };
+  source.onerror = () => {
+    if (state.modulesStream !== source) return;
+    // EventSource 自动重连；断线/旧服务期间恢复 REST 轮询兜底。
+    state.modulesStreamReady = false;
+    state.modulesStreamFailures += 1;
+    if (state.modulesStreamFailures === 1) poll();
+  };
+}
+
+function ensureModulesStream() {
+  if (state.modulesStream) return;
+  state.modulesStreamFailures = 0;
+  startModulesStream();
 }
 
 async function poll() {
@@ -1802,6 +1889,61 @@ async function pollRadar() {
   }
 }
 
+function applyRadarStreamPayload(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  state.radar = payload;
+  state.radarError = '';
+  renderRadar();
+}
+
+function stopRadarStream() {
+  const source = state.radarStream;
+  state.radarStream = null;
+  state.radarStreamReady = false;
+  if (source) {
+    try {
+      source.close();
+    } catch (error) {
+      // EventSource 已经关闭时忽略。
+    }
+  }
+}
+
+function startRadarStream() {
+  stopRadarStream();
+  state.radarStreamFailures = 0;
+  if (typeof window.EventSource !== 'function') return;
+  let source = null;
+  try {
+    source = new window.EventSource(API.radarStream);
+  } catch (error) {
+    return;
+  }
+  state.radarStream = source;
+  source.onopen = () => {
+    if (state.radarStream !== source) return;
+    state.radarStreamReady = true;
+    state.radarStreamFailures = 0;
+  };
+  source.onmessage = (event) => {
+    if (state.radarStream !== source) return;
+    const payload = parseSseData(event);
+    if (payload) applyRadarStreamPayload(payload);
+  };
+  source.onerror = () => {
+    if (state.radarStream !== source) return;
+    state.radarStreamReady = false;
+    state.radarStreamFailures += 1;
+    if (state.radarStreamFailures === 1) pollRadar();
+  };
+}
+
+function ensureRadarStream() {
+  if (state.radarStream) return;
+  state.radarStreamFailures = 0;
+  startRadarStream();
+}
+
 /* --------------------------------------------------------------- video */
 const videoState = { img: null, empty: null, panel: null, label: null, retryTimer: null };
 
@@ -3130,11 +3272,12 @@ async function pollPower() {
 function startPolling() {
   stopPolling();
   state.bodyFailures = 0;
+  // 所有实时面板优先走 SSE；这些定时器只在对应流不可用时兜底。
   state.pollTimer = setInterval(() => {
-    if (!document.hidden) poll();
+    if (!document.hidden && !state.modulesStreamReady) poll();
   }, 5000);
   state.bodyPollTimer = setInterval(() => {
-    if (!document.hidden) pollBody();
+    if (!document.hidden && !state.bodyStreamReady) pollBody();
   }, 1000);
   state.speakerTimer = setInterval(() => {
     if (!document.hidden && !state.eventStreamReady) pollSpeaker();
@@ -3146,21 +3289,43 @@ function startPolling() {
     if (!document.hidden && !state.eventStreamReady) pollPower();
   }, 3000);
   state.radarTimer = setInterval(() => {
-    if (!document.hidden) pollRadar();
+    if (!document.hidden && !state.radarStreamReady) pollRadar();
   }, 2000);
   state.scenarioTimer = setInterval(() => {
     if (!document.hidden && !state.eventStreamReady) pollScenarioStatus();
   }, 3000);
-  pollBody();
   pollEvents();
-  pollSpeaker();
-  pollMicrophone();
-  pollPower();
-  pollRadar();
-  pollScenarioStatus();
-  poll();
   startBodyStream();
   startEventStream();
+  startRadarStream();
+  startModulesStream();
+  if (typeof window.EventSource !== 'function') {
+    pollBody();
+    pollSpeaker();
+    pollMicrophone();
+    pollPower();
+    pollRadar();
+    pollScenarioStatus();
+    poll();
+  }
+}
+
+function refreshDashboard(reconnectVideo = false) {
+  ensureBodyStream();
+  ensureEventStream();
+  ensureModulesStream();
+  ensureRadarStream();
+  if (!state.bodyStreamReady) pollBody();
+  if (!state.eventStreamReady) {
+    pollSpeaker();
+    pollMicrophone();
+    pollPower();
+    pollScenarioStatus();
+  }
+  pollEvents();
+  if (!state.radarStreamReady) pollRadar();
+  if (!state.modulesStreamReady) poll();
+  if (reconnectVideo) connectVideo();
 }
 
 function stopPolling() {
@@ -3181,11 +3346,13 @@ function stopPolling() {
   stopBodyStream();
   stopFastBodyPolling();
   stopEventStream();
+  stopModulesStream();
+  stopRadarStream();
 }
 
 function bindEvents() {
   const refresh = $('#refresh-btn');
-  if (refresh) refresh.addEventListener('click', () => { ensureBodyStream(); ensureEventStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); connectVideo(); poll(); });
+  if (refresh) refresh.addEventListener('click', () => refreshDashboard(true));
   bindSpeakerEvents();
   bindMicrophoneEvents();
   bindScenarioEvents();
@@ -3226,10 +3393,10 @@ function bindEvents() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) { ensureBodyStream(); ensureEventStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); poll(); }
+    if (!document.hidden) refreshDashboard(false);
   });
 
-  window.addEventListener('online', () => { ensureBodyStream(); ensureEventStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); connectVideo(); poll(); });
+  window.addEventListener('online', () => refreshDashboard(true));
 }
 
 function init() {

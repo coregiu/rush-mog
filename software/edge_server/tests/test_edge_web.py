@@ -583,6 +583,40 @@ def test_event_stream_sse_multi_client_and_reconnect(web_server):
             conn.close()
 
 
+def test_radar_and_modules_stream_sse(web_server):
+    port, _ = web_server
+    for path, expected in (
+        ("/api/radar/stream", "enabled"),
+        ("/api/modules/stream", "modules"),
+    ):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+        try:
+            conn.request(
+                "GET", path, headers={"Accept": "text/event-stream"}
+            )
+            response = conn.getresponse()
+            assert response.status == 200
+            assert response.getheader("Content-Type", "").startswith(
+                "text/event-stream"
+            )
+            events = read_sse_until(
+                response,
+                lambda item, key=expected: isinstance(item["data"], dict)
+                and key in item["data"],
+            )
+            assert events
+            payload = events[-1]["data"]
+            assert payload["ok"] is True
+            if path == "/api/radar/stream":
+                assert payload["enabled"] is True
+                assert payload["map"]["available"] is False
+            else:
+                assert payload["modules"]["edge"]["id"] == "edge"
+                assert isinstance(payload["health"], dict)
+        finally:
+            conn.close()
+
+
 def test_body_stream_sse(web_server):
     port, _ = web_server
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
