@@ -11,6 +11,7 @@
 ``ros_nodes/scenario_node.py``。
 """
 
+from .base import ScenarioBase, ScenarioStatus
 from .framework import (
     EFFECT_CALL,
     EFFECT_CANCEL,
@@ -59,7 +60,9 @@ __all__ = [
     "Intent",
     "IntentRouter",
     "Scenario",
+    "ScenarioBase",
     "ScenarioContext",
+    "ScenarioStatus",
     "ScenarioEffect",
     "ScenarioEvent",
     "ScenarioRuntime",

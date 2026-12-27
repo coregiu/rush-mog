@@ -20,6 +20,7 @@ from enum import Enum
 from typing import Any, Dict, List, Mapping, Optional
 
 from ..pose_utils import Pose2D
+from .base import ScenarioBase
 from .framework import (
     Intent,
     ScenarioContext,
@@ -67,69 +68,38 @@ class FetchConfig:
     announce_milestones: bool = True
 
 
-class FetchObjectScenario:
+class FetchObjectScenario(ScenarioBase):
     name = "fetch_object"
     required_skills = ("search.object", "navigation.navigate_to")
     optional_skills = ("arm.pick", "arm.place")
     emergency_speech = "已急停，停止取物。"
+    cancel_default_speech = "好的，不拿了。"
 
     def __init__(
         self,
         cfg: Optional[FetchConfig] = None,
         delivery_pose: Optional[Pose2D] = None,
     ):
+        super().__init__()
         self.cfg = cfg or FetchConfig()
         self.delivery_pose = delivery_pose
         self.state = FetchState.IDLE
         self.target_label = ""
         self.display_name = ""
-        self.detail = "idle"
-        self.search_state = ""
-        self.confidence = 0.0
         self.target_pose: Optional[Pose2D] = None
         self.approach_pose: Optional[Pose2D] = None
-        self.last_utterance = ""
-        self.started_at = 0.0
-        self.finished_at = 0.0
-        self.updated_at = 0.0
         self._arm_available = False
-        self._search_counter = 0
-        self._search_id = ""
-        self._search_active = False
-        self._search_started_at = 0.0
-        self._nav_counter = 0
-        self._nav_id = ""
-        self._nav_active = False
-        self._nav_started_at = 0.0
-        self._arm_started_at = 0.0
-        self._milestones: set[str] = set()
 
     # ------------------------------------------------------------------ state
-    @property
-    def active(self) -> bool:
-        return self.state.active
-
     def status(self, now: float = 0.0) -> Dict[str, Any]:
-        now = float(now)
-        end = self.finished_at if self.finished_at > 0.0 else now
-        elapsed = max(0.0, end - self.started_at) if self.started_at > 0.0 else 0.0
         target = self.target_pose
-        return {
-            "scenario": self.name,
-            "state": self.state.value,
-            "active": self.active,
-            "target_label": self.target_label,
-            "display_name": self.display_name,
-            "detail": self.detail,
-            "search_state": self.search_state,
-            "elapsed_sec": elapsed,
-            "confidence": float(self.confidence),
-            "target": [target.x, target.y] if target is not None else None,
-            "nav_active": bool(self._nav_active),
-            "search_active": bool(self._search_active),
-            "arm_available": bool(self._arm_available),
-            "last_utterance": self.last_utterance,
-        }
+        return self._status_dict(
+            now,
+            target=[target.x, target.y] if target is not None else None,
+            nav_active=bool(self._nav_active),
+            search_active=bool(self._search_active),
+            arm_available=bool(self._arm_available),
+        )
 
     # ------------------------------------------------------------------ input
     def start(
@@ -147,7 +117,7 @@ class FetchObjectScenario:
 
         effects: List[ScenarioEffect] = []
         if self.active:
-            effects.extend(self._cancel_calls())
+            effects.extend(self._cancel_calls("fetch canceled"))
         self._reset(now)
         self.target_label = label
         self.display_name = str(intent.display_name or label)
@@ -161,7 +131,7 @@ class FetchObjectScenario:
         self.state = FetchState.SEARCHING
         self.detail = "searching for object"
         self.search_state = "starting"
-        self._start_search(now)
+        self._begin_search(now, "fetch")
         if self.cfg.announce_start:
             effects.append(speak(f"好的，我去把{self.display_name}拿过来。"))
         effects.append(
@@ -219,13 +189,10 @@ class FetchObjectScenario:
         now = float(now)
         if not self.active:
             return []
-        if (
-            self.cfg.max_duration_sec > 0.0
-            and now - self.started_at > self.cfg.max_duration_sec
-        ):
+        if self._max_duration_expired(now):
             return self._fail("fetch timeout", now, "取物时间到了，先停下了。")
         if self.state == FetchState.SEARCHING:
-            if now - self._search_started_at > self.cfg.search_timeout_sec + 5.0:
+            if self._search_timeout_expired(now, 5.0):
                 return self._fail(
                     "object search timeout",
                     now,
@@ -242,61 +209,26 @@ class FetchObjectScenario:
                 )
         return []
 
-    def cancel(
-        self, reason: str, now: float = 0.0, speech: str = ""
-    ) -> List[ScenarioEffect]:
-        if not self.active:
-            return []
-        effects = self._cancel_calls()
-        self.state = FetchState.CANCELED
-        self.detail = f"canceled: {reason}"
-        self.finished_at = float(now)
-        self.updated_at = float(now)
-        effects.append(speak(speech or "好的，不拿了。"))
-        return effects
-
     # --------------------------------------------------------------- internal
     def _reset(self, now: float) -> None:
-        self.state = FetchState.IDLE
-        self.detail = "idle"
-        self.search_state = ""
-        self.confidence = 0.0
+        super()._reset_lifecycle(now)
         self.target_pose = None
         self.approach_pose = None
-        self.started_at = float(now)
-        self.finished_at = 0.0
-        self.updated_at = float(now)
-        self._search_id = ""
-        self._search_active = False
-        self._search_started_at = 0.0
-        self._nav_id = ""
-        self._nav_active = False
-        self._nav_started_at = 0.0
-        self._arm_started_at = 0.0
-        self._milestones.clear()
 
-    def _cancel_calls(self) -> List[ScenarioEffect]:
-        effects: List[ScenarioEffect] = []
-        if self._search_active:
-            effects.append(cancel_skill("search.object", "fetch canceled"))
-        if self._nav_active:
-            effects.append(cancel_skill("navigation.navigate_to", "fetch canceled"))
+    def _cancel_calls(self, reason: str = "fetch canceled") -> List[ScenarioEffect]:
+        effects = super()._cancel_calls(reason)
         if self.state == FetchState.PICKING:
-            effects.append(cancel_skill(self.cfg.arm_pick_skill, "fetch canceled"))
+            effects.append(cancel_skill(self.cfg.arm_pick_skill, reason))
         if self.state == FetchState.PLACING:
-            effects.append(cancel_skill(self.cfg.arm_place_skill, "fetch canceled"))
-        self._search_active = False
-        self._nav_active = False
+            effects.append(cancel_skill(self.cfg.arm_place_skill, reason))
         return effects
 
     def _on_search_feedback(self) -> List[ScenarioEffect]:
         if not self.cfg.announce_milestones:
             return []
-        if self.search_state == "confirming" and "confirming" not in self._milestones:
-            self._milestones.add("confirming")
+        if self.search_state == "confirming" and self._milestone("confirming"):
             return [speak(f"好像看到{self.display_name}了，我确认一下。")]
-        if self.search_state == "approaching" and "approaching" not in self._milestones:
-            self._milestones.add("approaching")
+        if self.search_state == "approaching" and self._milestone("approaching"):
             return [speak(f"确认是{self.display_name}，正在靠近。")]
         return []
 
@@ -367,7 +299,7 @@ class FetchObjectScenario:
                 )
             self.state = FetchState.RETURNING
             self.detail = "returning to owner"
-            self._start_nav(now)
+            self._begin_nav(now, "fetch")
             return [
                 speak(f"拿到{self.display_name}了，给你送过去。"),
                 call_skill(
@@ -393,10 +325,7 @@ class FetchObjectScenario:
                     now,
                     f"东西没放稳，请过来拿一下{self.display_name}。",
                 )
-            self.state = FetchState.SUCCEEDED
-            self.detail = "delivered"
-            self.finished_at = now
-            self.updated_at = now
+            self._mark_succeeded(now, "delivered")
             return [speak(f"{self.display_name}拿来了。")]
         return []
 
@@ -405,8 +334,7 @@ class FetchObjectScenario:
     ) -> List[ScenarioEffect]:
         if self.state != FetchState.RETURNING or not self._nav_active:
             return []
-        goal_id = str(data.get("goal_id") or "")
-        if goal_id and self._nav_id and goal_id != self._nav_id:
+        if not self._is_current_nav(data):
             return []
         self._nav_active = False
         if not bool(data.get("success")):
@@ -425,30 +353,3 @@ class FetchObjectScenario:
                 display_name=self.display_name,
             )
         ]
-
-    def _start_search(self, now: float) -> None:
-        self._search_counter += 1
-        self._search_id = f"fetch_search_{self._search_counter}"
-        self._search_active = True
-        self._search_started_at = float(now)
-
-    def _start_nav(self, now: float) -> None:
-        self._nav_counter += 1
-        self._nav_id = f"fetch_nav_{self._nav_counter}"
-        self._nav_active = True
-        self._nav_started_at = float(now)
-
-    def _is_current_search(self, data: Mapping[str, Any]) -> bool:
-        task_id = str(data.get("task_id") or "")
-        return not task_id or not self._search_id or task_id == self._search_id
-
-    def _fail(
-        self, reason: str, now: float, speech: str
-    ) -> List[ScenarioEffect]:
-        effects = self._cancel_calls()
-        self.state = FetchState.FAILED
-        self.detail = str(reason or "failed")
-        self.finished_at = float(now)
-        self.updated_at = float(now)
-        effects.append(speak(speech))
-        return effects

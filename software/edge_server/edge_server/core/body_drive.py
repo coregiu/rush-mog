@@ -19,6 +19,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from .body_protocol import BodyProtocol
+
+
 @dataclass(frozen=True)
 class BodyDriveConfig:
     """ROS Twist -> Body Control 命令的量化参数。"""
@@ -32,47 +35,27 @@ class BodyDriveConfig:
     arc_period_sec: float = 0.5
 
 
-def _level(value: float, maximum: float, max_level: int) -> int:
-    max_level = max(1, int(max_level))
-    ratio = min(1.0, abs(float(value)) / max(1e-6, float(maximum)))
-    return max(1, min(max_level, int(round(ratio * max_level))))
-
-
 def _translation_command(
     vx: float,
     vy: float,
     cfg: BodyDriveConfig,
 ) -> str:
-    speed = math.hypot(vx, vy)
-    if speed <= cfg.deadband_linear:
-        return "0"
-
-    angle = math.degrees(math.atan2(vy, vx))
-    if angle >= -22.5 and angle < 22.5:
-        direction = "1"
-    elif angle >= 22.5 and angle < 67.5:
-        direction = "5"
-    elif angle >= 67.5 and angle < 112.5:
-        direction = "3"
-    elif angle >= 112.5 and angle < 157.5:
-        direction = "7"
-    elif angle >= 157.5 or angle < -157.5:
-        direction = "2"
-    elif angle >= -157.5 and angle < -112.5:
-        direction = "8"
-    elif angle >= -112.5 and angle < -67.5:
-        direction = "4"
-    else:
-        direction = "6"
-
-    return f"{direction}{_level(speed, cfg.max_linear, cfg.max_level)}"
+    return BodyProtocol.translation_command(
+        vx,
+        vy,
+        max_linear=cfg.max_linear,
+        deadband_linear=cfg.deadband_linear,
+        max_level=cfg.max_level,
+    )
 
 
 def _rotation_command(wz: float, cfg: BodyDriveConfig) -> str:
-    if abs(wz) <= cfg.deadband_angular:
-        return "0"
-    direction = "9" if wz > 0.0 else "A"
-    return f"{direction}{_level(abs(wz), cfg.max_angular, cfg.max_level)}"
+    return BodyProtocol.rotation_command(
+        wz,
+        max_angular=cfg.max_angular,
+        deadband_angular=cfg.deadband_angular,
+        max_level=cfg.max_level,
+    )
 
 
 def twist_to_body_command(
@@ -93,7 +76,7 @@ def twist_to_body_command(
     has_rotation = abs(wz) > cfg.deadband_angular
 
     if not has_translation and not has_rotation:
-        return "0"
+        return BodyProtocol.STOP
     if not has_rotation:
         return _translation_command(vx, vy, cfg)
     if not has_translation:

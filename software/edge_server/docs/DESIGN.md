@@ -303,23 +303,22 @@ endpoint 解析优先级：`scenario.*` 显式配置 > `skills.<id>.endpoint` > 
 | skill id | 层 | 传输 | endpoint | 可用 | 使用场景 |
 |---|---|---|---|---|---|
 | `speech.say` | atomic | topic | `/body/say` | ✅ | 找物/跟随/取物 |
-| `perception.targets` | atomic | topic | `/center/target_detections` | ✅ | 跟随 |
-| `localization.pose` | atomic | topic | `/center/pose` | ✅ | 跟随/取物 |
-| `map.info` | atomic | topic | `/center/map_info` | ✅ | 建图/搜索 |
 | `mapping.control` | atomic | service | `/center/map_control` | ✅ | 建图场景 |
 | `search.object` | composite | action | `/center/search_object` | ✅ | 找物/跟随/取物 |
 | `search.explore` | composite | action | `/center/explore` | ✅ | 探索/建图 |
 | `navigation.navigate_to` | composite | action | `/center/navigate_to` | ✅ | 跟随/取物/回家 |
 | `task.mission` | atomic | topic | `/center/mission_request` | ✅ | 建图/探索/导航 |
-| `safety.emergency_stop` | atomic | service | `/center/emergency_stop` | ✅ | 全局 |
-| `arm.pick` | composite | action | `""` | ❌ | 取物（待接入） |
-| `arm.place` | composite | action | `""` | ❌ | 取物（待接入） |
+
+> 目录只声明 `RosSkillExecutor` 有执行分支的能力。`/center/target_detections`、
+> `/center/pose`、`/center/map_info` 作为事件/状态 topic 直接消费；
+> `safety.emergency_stop` 在独立安全链路中处理。`arm.pick/place` 未接入前不
+> 在默认目录声明，只有配置显式启用并补齐执行适配器后才可用，否则明确失败降级。
 
 #### 2.3.3 能力实现映射
 
 | 能力 | 纯逻辑 | ROS/进程适配 | 对外契约 |
 |---|---|---|---|
-| 文字/语音输入 | 浏览器文字指令输入框（原 Web Speech 已移除）/ 外部 ASR | `command.js` → `POST /api/command`（与 dashboard 统一）；或外部节点发布 | `/edge/voice_command`、`/edge/scenario_command` |
+| 文字/语音输入 | 浏览器文字指令输入框（原 Web Speech 已移除）/ 外部 ASR | `command.js` → `POST /api/command`（与 dashboard 统一）；或外部节点发布 | `/edge/command`（主入口）；`/edge/voice_command`、`/edge/scenario_command` 为兼容层 |
 | 意图解析 | `instruction_parser.py`、`scenarios/framework.py` | `scenario_node` 内调用 | `Intent` / `MissionSpec` |
 | 语音播报/音箱 | `speaker.py` | `edge_server_node` | `/body/say`、`/api/speaker/*`、`/body/audio_status` |
 | 麦克风录音 | `microphone.py` | `edge_server_node` | `/api/microphone/*`、`/edge/audio`、`/body/mic_status` |
@@ -638,13 +637,10 @@ pick/place Action 后，场景编排无需改动。
      arm.pick:  {enabled: true, endpoint: "/arm/pick"}
      arm.place: {enabled: true, endpoint: "/arm/place"}
    ```
-5. 在 `scenario_node` 里注册 Action 适配器（或独立 arm adapter）：
-   ```python
-   node.skill_executor.register_handler("arm.pick", send_pick_goal)
-   node.skill_executor.register_handler("arm.place", send_place_goal)
-   ```
-   适配器把 Action Result 回传为
+5. 在 `RosSkillExecutor` 中补齐 `arm.pick/arm.place` 的 Action 适配分支，并把
+   Action Result 回传为
    `ScenarioEvent("skill.result", {"skill": "arm.pick", "ok": ...})`。
+   （原 `register_handler()` 半成品注册接口已删除，不保留假契约。）
 6. 场景侧已实现，无需改 `fetch_object.py`。
 
 **投放点：** `scenario.fetch.delivery_pose` 为空时使用 `instruction.home_pose`。
@@ -1461,9 +1457,9 @@ health_monitor_node
 | 1 | `web/index.html` `pressButton()` → `sendRawCmd()` | `fetch('/cmd', {method:'POST', body:'button:up:down'})`，纯文本 |
 | 2 | `edge_server/edge_web.py` `do_POST()` | 识别 `/cmd`，调 `app.control(text)` |
 | 3 | `EdgeHttpApp.control()` | 长度校验，调 `runtime.handle_command(text)` |
-| 4 | `ros_nodes/edge_server_node.py` `handle_command()` | 急停检查，`dispatch_control_message()` |
-| 5 | `edge_server/edge_control.py` `dispatch_control_message()` | 拆 `button:key:event` |
-| 6 | `edge_control.button_command()` | `up → "1"`；松开 `up → "0"` |
+| 4 | `ros_nodes/edge_server_node.py` `handle_command()` | 急停检查，`command.legacy_request()`（兼容层）转 `CommandRequest` |
+| 5 | `CommandRouter` → `_command_move()` | 拆 `button:key:event` 并经统一命令路由 |
+| 6 | `BodyProtocol.button_command()` | `up → "1"`；松开 `up → "0"` |
 | 7 | `MotionState.apply_manual()` | 记录持续运动状态；松开时清状态并发 `"0"` |
 | 8 | `EdgeServerNode._send_command()` | 0.15s 内相同命令去重；`force=True` 时跳过 |
 | 9 | `SerialLink.write()` | `serial.write("1\n")`；端口未打开直接返回 False |
@@ -1558,7 +1554,7 @@ safety_manager_node → /safety/cmd_vel_override → velocity_mux_node → /cmd_
 手柄页文字输入（手机键盘 🎤 听写可选）
   │ POST /api/command  "帮我找一下拖鞋"
   ▼
-edge_server_node ──publish──► /edge/voice_command
+edge_server_node ──publish──► /edge/command
   │
   ▼
 scenario_node（兼容名 voice_scenario_node）

@@ -5,7 +5,6 @@ import pytest
 from edge_server.edge_control import (
     MotionState,
     button_command,
-    dispatch_control_message,
     is_sustained_motion_command,
     is_valid_raw_motion_command,
     parse_body_line,
@@ -177,20 +176,15 @@ def test_motion_snapshot_source_and_age():
     assert 599 <= motion.snapshot(2.6)["age_ms"] <= 601
     # /cmd 的 raw: 来源标记为 api
     other = MotionState()
-    assert dispatch_control_message("raw:15", other, now=3.0) == "15"
+    assert other.apply_raw("15", now=3.0, source="api") == "15"
     assert other.snapshot(3.05)["source"] == "api"
     assert 49 <= other.snapshot(3.05)["age_ms"] <= 51
 
 
-def test_dispatch_control_message():
+def test_rejects_invalid_raw_commands():
     motion = MotionState()
-    assert dispatch_control_message("button:up:down", motion, now=1.0) == "1"
-    assert dispatch_control_message("button:up:up", motion, now=1.1) == "0"
-    assert dispatch_control_message("stick:left-analog:left:4", motion, now=1.2) == "34"
-    motion.clear()
-    assert dispatch_control_message("raw:95", motion, now=1.3) == "95"
-    assert dispatch_control_message("hold:1", motion, now=1.4) == ""
-    assert dispatch_control_message("raw:9A", motion, now=1.5) == ""
+    assert motion.apply_raw("hold", now=1.0) == ""
+    assert motion.apply_raw("9A", now=1.1) == ""  # 方向 9 只支持 0-9 档位，A-C 不是档位
 
 
 def test_sustained_command_detection():

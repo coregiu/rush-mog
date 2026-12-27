@@ -38,6 +38,7 @@ from edge_server.core.pose_utils import (
     wrap_angle,
 )
 from edge_server.sim.world import Landmark, World, build_room_world
+from edge_server.utils.coerce import flag, num
 from edge_server.utils.config import load_config
 from custom_msgs.msg import TargetDetection, TargetList
 
@@ -61,21 +62,21 @@ class SimSensorsNode(Node):
         super().__init__("sim_sensors_node")
         self.cfg = load_config(self)
         sim_cfg = dict(self.cfg.get("sim") or {})
-        self.publish_scan = _flag(sim_cfg, "publish_scan", True)
-        self.publish_camera = _flag(sim_cfg, "publish_camera", True)
+        self.publish_scan = flag(sim_cfg, "publish_scan", True)
+        self.publish_camera = flag(sim_cfg, "publish_camera", True)
         # 深度图与彩色图同源；默认跟随 publish_camera。
-        self.publish_depth = _flag(sim_cfg, "publish_depth", self.publish_camera)
-        self.publish_imu = _flag(sim_cfg, "publish_imu", True)
-        self.publish_targets = _flag(sim_cfg, "publish_targets", True)
-        self.publish_battery = _flag(sim_cfg, "publish_battery", True)
-        self.target_fov_deg = _num(sim_cfg, "target_fov_deg", 80.0)
-        self.target_max_range = _num(sim_cfg, "target_max_range", 5.0)
-        self.scan_range = _num(sim_cfg, "scan_range", 8.0)
-        self.scan_count = int(_num(sim_cfg, "scan_count", 360))
-        self.depth_min_m = _num(sim_cfg, "depth_min_m", 0.15)
-        self.depth_max_m = _num(sim_cfg, "depth_max_m", 8.0)
-        self.use_person_motion = _flag(sim_cfg, "person_motion", True)
-        self.person_omni = _flag(sim_cfg, "person_omni", False)
+        self.publish_depth = flag(sim_cfg, "publish_depth", self.publish_camera)
+        self.publish_imu = flag(sim_cfg, "publish_imu", True)
+        self.publish_targets = flag(sim_cfg, "publish_targets", True)
+        self.publish_battery = flag(sim_cfg, "publish_battery", True)
+        self.target_fov_deg = num(sim_cfg, "target_fov_deg", 80.0)
+        self.target_max_range = num(sim_cfg, "target_max_range", 5.0)
+        self.scan_range = num(sim_cfg, "scan_range", 8.0)
+        self.scan_count = int(num(sim_cfg, "scan_count", 360))
+        self.depth_min_m = num(sim_cfg, "depth_min_m", 0.15)
+        self.depth_max_m = num(sim_cfg, "depth_max_m", 8.0)
+        self.use_person_motion = flag(sim_cfg, "person_motion", True)
+        self.person_omni = flag(sim_cfg, "person_omni", False)
 
         self.world: World = build_room_world()
         self.bridge = CvBridge()
@@ -430,20 +431,6 @@ class SimSensorsNode(Node):
             transform.transform.rotation.w = 1.0
             transforms.append(transform)
         self.tf_static.sendTransform(transforms)
-
-
-def _num(cfg, key: str, default: float) -> float:
-    try:
-        return float(cfg.get(key, default))
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _flag(cfg, key: str, default: bool) -> bool:
-    value = cfg.get(key, default)
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def main(args=None):

@@ -22,7 +22,8 @@ from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from std_msgs.msg import String
 
-from edge_server.core.pose_utils import Pose2D, make_pose_stamped, pose_from_msg
+from edge_server.core.action_goals import ActionGoalDefaults, build_action_goal
+from edge_server.core.pose_utils import pose_from_msg
 from edge_server.core.scenarios import ScenarioEffect, ScenarioEvent
 from custom_msgs.action import Explore, NavigateTo, SearchObject
 from custom_msgs.msg import TaskRequest
@@ -64,17 +65,21 @@ class RosSkillExecutor:
         self.navigate_action = str(cfg.get("navigate_action", "/center/navigate_to"))
         self.map_service = str(cfg.get("map_service", "/center/map_control"))
         self.server_wait_sec = max(0.0, float(cfg.get("server_wait_sec", 2.0)))
-        self.default_min_confidence = float(cfg.get("min_confidence", 0.5))
-        self.default_max_duration = float(cfg.get("max_duration_sec", 300.0))
-        self.default_standoff = float(cfg.get("standoff_distance", 0.6))
-        self.default_explore_if_not_found = bool(
-            cfg.get("explore_if_not_found", True)
+        self.goal_defaults = ActionGoalDefaults(
+            search_min_confidence=float(cfg.get("min_confidence", 0.5)),
+            search_max_duration=float(cfg.get("max_duration_sec", 300.0)),
+            search_standoff_distance=float(
+                cfg.get("standoff_distance", 0.6)
+            ),
+            search_explore_if_not_found=bool(
+                cfg.get("explore_if_not_found", True)
+            ),
+            search_save_map=bool(cfg.get("save_map", False)),
+            explore_max_duration=float(cfg.get("max_duration_sec", 300.0)),
         )
-        self.default_save_map = bool(cfg.get("save_map", False))
 
         self._lock = threading.RLock()
         self._calls: Dict[str, ActiveCall] = {}
-        self._handlers: Dict[str, Callable[[Dict[str, Any]], None]] = {}
         self._counter = 0
         self._cb_group = ReentrantCallbackGroup()
 
@@ -105,12 +110,6 @@ class RosSkillExecutor:
         )
 
     # ------------------------------------------------------------------ public
-    def register_handler(
-        self, skill: str, handler: Callable[[Dict[str, Any]], None]
-    ) -> None:
-        """注册自定义 skill 适配器（例如机械臂 Action），不改场景代码。"""
-        self._handlers[str(skill)] = handler
-
     def execute(self, effects: List[ScenarioEffect]) -> None:
         for effect in effects:
             try:
@@ -192,6 +191,7 @@ class RosSkillExecutor:
     def _execute_one(self, effect: ScenarioEffect) -> None:
         if effect.kind == "speak":
             self.speak(effect.text)
+        # [DEPRECATED 兼容层｜计划 2027-06-30 删除] v3 find_object 旧效果名。
         elif effect.kind == "start_search":
             params = dict(effect.params or {})
             params.setdefault("target_label", effect.target_label)
@@ -218,19 +218,15 @@ class RosSkillExecutor:
         if skill == "speech.say":
             self.speak(str(params.get("text") or ""))
             return
-        handler = self._handlers.get(skill)
-        if handler is not None:
-            try:
-                handler(params)
-            except Exception as exc:  # noqa: BLE001
-                self._emit_failure(skill, f"skill handler failed: {exc}")
-            return
         if skill in ("arm.pick", "arm.place"):
-            # 能力目录默认关闭；这里兜底返回失败，绝不伪造抓取成功。
+            # 机械臂尚未接入；即使配置打开能力也明确失败，绝不伪造抓取成功。
             self._emit_failure(skill, "skill not available (arm not connected)")
             return
         if skill == "mapping.control":
             self._call_map(params)
+            return
+        if skill == "task.mission":
+            self._publish_mission(params)
             return
         if skill in ("search.object", "search.explore", "navigation.navigate_to"):
             call = self._new_call(skill, params)
@@ -291,7 +287,12 @@ class RosSkillExecutor:
             self._emit_canceled(call)
             return
         try:
-            goal = self._build_goal(call.skill, call.params)
+            goal = build_action_goal(
+                call.skill,
+                call.params,
+                stamp=self.node.get_clock().now().to_msg(),
+                defaults=self.goal_defaults,
+            )
             future = client.send_goal_async(
                 goal,
                 feedback_callback=lambda msg: self._on_feedback(call.call_id, msg),
@@ -302,61 +303,6 @@ class RosSkillExecutor:
         except Exception as exc:  # noqa: BLE001
             self._pop(call.call_id)
             self._emit_start_failure(call, str(exc))
-
-    def _build_goal(self, skill: str, params: Mapping[str, Any]):
-        if skill == "search.object":
-            goal = SearchObject.Goal()
-            goal.task_id = str(
-                params.get("task_id") or f"scenario_search_{int(time.time() * 1000)}"
-            )
-            goal.target_label = str(params.get("target_label") or "")
-            goal.min_confidence = float(
-                params.get("min_confidence", self.default_min_confidence)
-            )
-            goal.max_duration = float(
-                params.get("max_duration", self.default_max_duration)
-            )
-            goal.standoff_distance = float(
-                params.get("standoff_distance", self.default_standoff)
-            )
-            goal.explore_if_not_found = bool(
-                params.get(
-                    "explore_if_not_found", self.default_explore_if_not_found
-                )
-            )
-            goal.save_map = bool(params.get("save_map", self.default_save_map))
-            return goal
-        if skill == "search.explore":
-            goal = Explore.Goal()
-            goal.mission_id = str(
-                params.get("mission_id") or f"scenario_explore_{int(time.time() * 1000)}"
-            )
-            goal.max_duration = float(
-                params.get("max_duration", self.default_max_duration)
-            )
-            goal.target_coverage = float(params.get("target_coverage", 0.9))
-            return goal
-        if skill == "navigation.navigate_to":
-            goal = NavigateTo.Goal()
-            frame_id = str(params.get("frame_id") or "map")
-            pose = Pose2D(
-                float(params.get("x", 0.0)),
-                float(params.get("y", 0.0)),
-                float(params.get("yaw", 0.0)),
-                frame_id,
-            )
-            goal.target_pose = make_pose_stamped(
-                frame_id, pose, self.node.get_clock().now().to_msg()
-            )
-            goal.tolerance_xy = float(params.get("tolerance_xy", 0.30))
-            goal.tolerance_yaw = float(params.get("tolerance_yaw", 0.50))
-            goal.timeout_sec = float(params.get("timeout_sec", 60.0))
-            goal.goal_id = str(
-                params.get("goal_id") or f"scenario_nav_{int(time.time() * 1000)}"
-            )
-            goal.avoid_obstacles = bool(params.get("avoid_obstacles", True))
-            return goal
-        raise ValueError(f"unsupported action skill: {skill}")
 
     def _on_goal_response(self, call_id: str, future) -> None:
         call = self._get(call_id)

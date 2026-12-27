@@ -34,6 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from edge_server.core.event_hub import EdgeEventHub, EventHubEvent, EventSubscription
+from edge_server.utils.coerce import int_or
 
 LOGGER = logging.getLogger("edge_server.edge_web")
 
@@ -336,9 +337,9 @@ class EdgeHttpApp:
         scheme = str(fields.get("scheme", "") or "http").strip().lower()
         if scheme not in {"http", "https"}:
             raise ValueError("scheme 只能是 http/https")
-        health_port = _int_or(fields.get("health_port"), 0)
-        params_port = _int_or(fields.get("params_port"), 0)
-        infer_port = _int_or(fields.get("infer_port"), 0)
+        health_port = int_or(fields.get("health_port"), 0)
+        params_port = int_or(fields.get("params_port"), 0)
+        infer_port = int_or(fields.get("infer_port"), 0)
         if health_port <= 0:
             health_port = 8000 if module_id == "center" else 8090
         if params_port <= 0:
@@ -809,13 +810,6 @@ def _default_model_root() -> str:
         return os.path.abspath(
             os.path.join(os.path.dirname(__file__), os.pardir, "model")
         )
-
-
-def _int_or(value: Any, default: int) -> int:
-    try:
-        return int(str(value).strip())
-    except (TypeError, ValueError):
-        return default
 
 
 def _content_type(path: str) -> str:

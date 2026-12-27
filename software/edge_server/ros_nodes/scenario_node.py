@@ -1,8 +1,10 @@
 """scenario_node：L3 场景编排的 ROS 适配节点（通用，不再写死单个场景）。
 
 输入（L4 -> L3）：
-- ``/edge/scenario_command`` JSON ``{text, source, request_id}`` 或纯文本；
-- ``/edge/voice_command`` 兼容旧语音入口。
+- ``/edge/command`` 统一命令入口（主入口）；
+- ``/edge/scenario_command`` JSON ``{text, source, request_id}`` 或纯文本
+  （**兼容层，计划 2027-06-30 删除，不再扩展**）；
+- ``/edge/voice_command`` 兼容旧语音入口（**兼容层，计划 2027-06-30 删除**）。
 
 输出（L3 -> L1/L2，由 :class:`RosSkillExecutor` 执行）：
 - ``/body/say``、``/center/search_object``、``/center/navigate_to``、
@@ -55,6 +57,7 @@ from edge_server.core.scenarios import (
     call_skill,
 )
 from edge_server.core.skills import SkillCatalog
+from edge_server.utils.coerce import flag, num
 from edge_server.utils.config import load_config
 from ros_nodes.skill_executor import RosSkillExecutor
 from custom_msgs.msg import SafetyState, TargetList
@@ -121,42 +124,42 @@ class ScenarioNode(Node):
         follow_cfg = FollowConfig(
             target_label=str(follow_raw.get("target_label", "person")),
             display_name=str(follow_raw.get("display_name", "你")),
-            standoff_distance=_num(follow_raw, "standoff_distance", 1.2),
-            stop_distance=_num(follow_raw, "stop_distance", 0.8),
-            lost_timeout_sec=_num(follow_raw, "lost_timeout_sec", 3.0),
-            nav_restart_distance=_num(
+            standoff_distance=num(follow_raw, "standoff_distance", 1.2),
+            stop_distance=num(follow_raw, "stop_distance", 0.8),
+            lost_timeout_sec=num(follow_raw, "lost_timeout_sec", 3.0),
+            nav_restart_distance=num(
                 follow_raw, "nav_restart_distance", 1.0
             ),
-            nav_max_age_sec=_num(follow_raw, "nav_max_age_sec", 8.0),
-            nav_timeout_sec=_num(follow_raw, "nav_timeout_sec", 8.0),
-            replan_interval_sec=_num(
+            nav_max_age_sec=num(follow_raw, "nav_max_age_sec", 8.0),
+            nav_timeout_sec=num(follow_raw, "nav_timeout_sec", 8.0),
+            replan_interval_sec=num(
                 follow_raw, "replan_interval_sec", 1.0
             ),
-            replan_distance=_num(follow_raw, "replan_distance", 0.5),
-            retry_after_sec=_num(follow_raw, "retry_after_sec", 2.0),
-            cancel_grace_sec=_num(follow_raw, "cancel_grace_sec", 3.0),
-            search_timeout_sec=_num(follow_raw, "search_timeout_sec", 60.0),
-            max_duration_sec=_num(follow_raw, "max_duration_sec", 1800.0),
-            min_confidence=_num(follow_raw, "min_confidence", 0.5),
-            confirm_hits=int(_num(follow_raw, "confirm_hits", 2)),
-            goal_tolerance_xy=_num(follow_raw, "goal_tolerance_xy", 0.30),
-            goal_tolerance_yaw=_num(follow_raw, "goal_tolerance_yaw", 0.50),
-            announce_start=_flag(follow_raw, "announce_start", True),
-            announce_milestones=_flag(follow_raw, "announce_milestones", True),
-            announce_progress_sec=_num(
+            replan_distance=num(follow_raw, "replan_distance", 0.5),
+            retry_after_sec=num(follow_raw, "retry_after_sec", 2.0),
+            cancel_grace_sec=num(follow_raw, "cancel_grace_sec", 3.0),
+            search_timeout_sec=num(follow_raw, "search_timeout_sec", 60.0),
+            max_duration_sec=num(follow_raw, "max_duration_sec", 1800.0),
+            min_confidence=num(follow_raw, "min_confidence", 0.5),
+            confirm_hits=int(num(follow_raw, "confirm_hits", 2)),
+            goal_tolerance_xy=num(follow_raw, "goal_tolerance_xy", 0.30),
+            goal_tolerance_yaw=num(follow_raw, "goal_tolerance_yaw", 0.50),
+            announce_start=flag(follow_raw, "announce_start", True),
+            announce_milestones=flag(follow_raw, "announce_milestones", True),
+            announce_progress_sec=num(
                 follow_raw, "announce_progress_sec", 30.0
             ),
         )
         fetch_cfg = FetchConfig(
-            standoff_distance=_num(fetch_raw, "standoff_distance", 0.6),
-            max_duration_sec=_num(fetch_raw, "max_duration_sec", 300.0),
-            search_timeout_sec=_num(fetch_raw, "search_timeout_sec", 120.0),
-            min_confidence=_num(fetch_raw, "min_confidence", 0.5),
-            action_timeout_sec=_num(fetch_raw, "action_timeout_sec", 30.0),
+            standoff_distance=num(fetch_raw, "standoff_distance", 0.6),
+            max_duration_sec=num(fetch_raw, "max_duration_sec", 300.0),
+            search_timeout_sec=num(fetch_raw, "search_timeout_sec", 120.0),
+            min_confidence=num(fetch_raw, "min_confidence", 0.5),
+            action_timeout_sec=num(fetch_raw, "action_timeout_sec", 30.0),
             arm_pick_skill=str(fetch_raw.get("arm_pick_skill", "arm.pick")),
             arm_place_skill=str(fetch_raw.get("arm_place_skill", "arm.place")),
-            announce_start=_flag(fetch_raw, "announce_start", True),
-            announce_milestones=_flag(fetch_raw, "announce_milestones", True),
+            announce_start=flag(fetch_raw, "announce_start", True),
+            announce_milestones=flag(fetch_raw, "announce_milestones", True),
         )
         delivery_pose = _delivery_pose(fetch_raw.get("delivery_pose"), parser)
 
@@ -220,6 +223,7 @@ class ScenarioNode(Node):
             self, self._on_skill_event, executor_cfg
         )
 
+        # [DEPRECATED 兼容层｜计划 2027-06-30 删除] 旧语音/文本 topic；统一入口是 /edge/command。
         self.create_subscription(
             String, self.voice_topic, self.on_voice_command, 10
         )
@@ -263,6 +267,7 @@ class ScenarioNode(Node):
         self._handle_text(str(msg.data or "").strip(), "voice")
 
     def on_scenario_command(self, msg: String) -> None:
+        """兼容旧文本入口；计划 2027-06-30 删除，新代码用 /edge/command。"""
         raw = str(msg.data or "").strip()
         if not raw:
             return
@@ -662,20 +667,6 @@ class ScenarioNode(Node):
     def shutdown(self) -> None:
         self._shutdown.set()
         self.skill_executor.shutdown()
-
-
-def _num(cfg: Mapping[str, Any], key: str, default: float) -> float:
-    try:
-        return float(cfg.get(key, default))
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _flag(cfg: Mapping[str, Any], key: str, default: bool) -> bool:
-    value = cfg.get(key, default)
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _delivery_pose(raw: Any, parser: InstructionParser) -> Pose2D:

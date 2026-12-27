@@ -3,7 +3,8 @@
 场景层只做三件事：
 
 1. 听懂“找 X / 别找了”；
-2. 通过 ``start_search`` / ``cancel_search`` 效果调用基础搜索能力；
+2. 通过 ``start_search`` / ``cancel_search`` 兼容效果调用基础搜索能力
+   （旧 v3 效果名计划 2027-06-30 删除，新场景用 ``call_skill``）；
 3. 把搜索结果翻译成要播报的话。
 
 真正的探索、导航、检测、确认、接近都在基础能力层
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from .base import ScenarioBase
 from .framework import (
     Intent,
     ScenarioContext,
@@ -31,6 +33,10 @@ class ScenarioState(str, Enum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELED = "canceled"
+
+    @property
+    def active(self) -> bool:
+        return self == ScenarioState.SEARCHING
 
     @property
     def terminal(self) -> bool:
@@ -53,7 +59,7 @@ class FindObjectConfig:
     announce_progress_sec: float = 30.0
 
 
-class FindObjectScenario:
+class FindObjectScenario(ScenarioBase):
     """语音找东西的状态机。
 
     典型调用顺序::
@@ -70,54 +76,35 @@ class FindObjectScenario:
     required_skills = ("search.object", "navigation.navigate_to")
     optional_skills = ()
     emergency_speech = "已急停，停止寻找。"
+    cancel_default_speech = "好的，停止寻找。"
+    cancel_search_state = "canceled"
 
     def __init__(
         self,
         cfg: Optional[FindObjectConfig] = None,
         resolver: Optional[VoiceIntentResolver] = None,
     ):
+        super().__init__()
         self.cfg = cfg or FindObjectConfig()
         self.resolver = resolver or VoiceIntentResolver()
         self.state = ScenarioState.IDLE
         self.target_label = ""
         self.display_name = ""
-        self.detail = "idle"
-        self.search_state = ""
-        self.last_utterance = ""
-        self.confidence = 0.0
         self.explored_ratio = 0.0
-        self.started_at = 0.0
-        self.finished_at = 0.0
-        self.updated_at = 0.0
-        self.last_progress_at = 0.0
-        self._milestones: set[str] = set()
-        self._search_counter = 0
-        self._search_id = ""
 
     # ------------------------------------------------------------------ state
-    @property
-    def active(self) -> bool:
-        return self.state == ScenarioState.SEARCHING
-
     def status(self, now: float = 0.0) -> dict:
-        now = float(now)
-        end = self.finished_at if self.finished_at > 0.0 else now
-        elapsed = max(0.0, end - self.started_at) if self.started_at > 0.0 else 0.0
-        return {
-            "state": self.state.value,
-            "active": self.active,
-            "target_label": self.target_label,
-            "display_name": self.display_name,
-            "detail": self.detail,
-            "search_state": self.search_state,
-            "elapsed_sec": elapsed,
-            "confidence": float(self.confidence),
-            "explored_ratio": float(self.explored_ratio),
-            "last_utterance": self.last_utterance,
-        }
+        return self._status_dict(
+            now, explored_ratio=float(self.explored_ratio)
+        )
 
     # ------------------------------------------------------------------ input
     def handle_utterance(self, text: str, now: float = 0.0) -> List[ScenarioEffect]:
+        """v3 语音文本入口（兼容层，计划 2027-06-30 删除）。
+
+        新代码统一通过 ``Scenario.start(Intent, ...)`` 进入；此方法保留给
+        旧调用方与测试，不再扩展新的文本语义。
+        """
         now = float(now)
         command: VoiceCommand = self.resolver.resolve(text)
         self.last_utterance = str(text or "").strip()
@@ -178,8 +165,8 @@ class FindObjectScenario:
                 )
             )
 
-        self._search_counter += 1
-        self._search_id = f"find_search_{self._search_counter}"
+        self._begin_run(now)
+        self._begin_search(now, "find")
         self.state = ScenarioState.SEARCHING
         self.target_label = target_label
         self.display_name = display_name or target_label
@@ -188,11 +175,6 @@ class FindObjectScenario:
         self.search_state = "starting"
         self.confidence = 0.0
         self.explored_ratio = 0.0
-        self.started_at = now
-        self.finished_at = 0.0
-        self.updated_at = now
-        self.last_progress_at = now
-        self._milestones.clear()
 
         if self.cfg.announce_start:
             if was_active and previous_display:
@@ -275,10 +257,6 @@ class FindObjectScenario:
             )
         return []
 
-    def _is_current_search(self, data: Dict[str, Any]) -> bool:
-        task_id = str(data.get("task_id") or "")
-        return not task_id or not self._search_id or task_id == self._search_id
-
     def tick(self, now: float = 0.0) -> List[ScenarioEffect]:
         """兜底超时：能力层没回结果时，场景也不能永远停在 SEARCHING。"""
         if not self.active or self.started_at <= 0.0:
@@ -301,11 +279,9 @@ class FindObjectScenario:
     ) -> List[ScenarioEffect]:
         if not self.active:
             return []
-        self.state = ScenarioState.FAILED
-        self.detail = f"search unavailable: {reason}"
+        self._search_active = False
+        self._mark_failed(f"search unavailable: {reason}", now)
         self.search_state = "failed"
-        self.finished_at = float(now)
-        self.updated_at = float(now)
         return [
             ScenarioEffect(
                 "speak",
@@ -323,6 +299,7 @@ class FindObjectScenario:
         confidence: float = 0.0,
         now: float = 0.0,
     ) -> List[ScenarioEffect]:
+        """v3 搜索反馈入口（兼容层，计划 2027-06-30 删除）。"""
         if not self.active:
             return []
         now = float(now)
@@ -378,20 +355,19 @@ class FindObjectScenario:
         distance_m: Optional[float] = None,
         now: float = 0.0,
     ) -> List[ScenarioEffect]:
+        """v3 搜索结果入口（兼容层，计划 2027-06-30 删除）。"""
         if not self.active:
             # 已被“别找了”/急停取消，迟到的 action result 不再播报。
             return []
         now = float(now)
+        self._search_active = False
         self.confidence = float(confidence or self.confidence)
-        self.detail = str(info or ("found" if found else "failed"))
-        self.finished_at = now
-        self.updated_at = now
         if found:
-            self.state = ScenarioState.SUCCEEDED
+            self._mark_succeeded(now, str(info or "found"))
             self.search_state = "found"
             text = format_found_text(self.display_name, distance_m)
         else:
-            self.state = ScenarioState.FAILED
+            self._mark_failed(str(info or "failed"), now)
             self.search_state = "failed"
             text = format_failure_text(self.display_name, info)
         return [
@@ -403,33 +379,13 @@ class FindObjectScenario:
             )
         ]
 
-    def cancel(
-        self,
-        reason: str = "canceled",
-        now: float = 0.0,
-        speech: str = "",
-    ) -> List[ScenarioEffect]:
-        if not self.active:
-            return []
-        self.state = ScenarioState.CANCELED
-        self.detail = f"canceled: {reason}"
-        self.search_state = "canceled"
-        self.finished_at = float(now)
-        self.updated_at = float(now)
-        return [
-            ScenarioEffect(
-                "cancel_search",
-                target_label=self.target_label,
-                display_name=self.display_name,
-                reason=str(reason),
-            ),
-            ScenarioEffect(
-                "speak",
-                text=speech or "好的，停止寻找。",
-                target_label=self.target_label,
-                reason=str(reason),
-            ),
-        ]
+    def _cancel_search_effect(self, reason: str) -> ScenarioEffect:
+        return ScenarioEffect(
+            "cancel_search",
+            target_label=self.target_label,
+            display_name=self.display_name,
+            reason=str(reason),
+        )
 
 
 # ------------------------------------------------------------------ phrases
