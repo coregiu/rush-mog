@@ -47,6 +47,7 @@ from std_msgs.msg import String
 from tf2_ros import TransformBroadcaster
 
 from edge_server.core.body_drive import BodyDriveConfig, twist_to_body_command
+from edge_server.core.event_hub import EdgeEventHub
 from edge_server.core.command import (
     CATALOG,
     DEFAULT_COMMAND_TOPIC,
@@ -366,6 +367,10 @@ class EdgeServerNode(Node):
         self._event_last_at = 0.0
         self._event_last_key = ""
         self._last_ros_event_command = ""
+        # 统一业务/事件 SSE：有界队列、慢客户端丢旧保新、关键事件不丢。
+        self.event_hub = EdgeEventHub()
+        self._event_signatures: Dict[str, str] = {}
+        self._event_signatures_lock = threading.Lock()
 
         # 蓝牙音箱：自动连接 + 语音播报；配置缺失/禁用时不影响底盘控制。
         try:
@@ -697,6 +702,11 @@ class EdgeServerNode(Node):
             self.on_camera_stats_timer,
             clock=self._steady_clock,
         )
+        self._health_stream_timer = self.create_timer(
+            5.0,
+            self.on_health_stream_timer,
+            clock=self._steady_clock,
+        )
         self.speaker.start()
 
         self.get_logger().info(
@@ -763,21 +773,76 @@ class EdgeServerNode(Node):
         command: str = "",
         source: str = "",
         status: str = "info",
+        critical: Optional[bool] = None,
     ) -> None:
-        """写入运行事件环形缓冲（最新在前）。"""
+        """写入运行事件环形缓冲（最新在前）并推送到统一 SSE 事件流。"""
+        event_kind = str(kind)[:16]
+        event_status = str(status)[:16]
         with self._events_lock:
             self._event_seq += 1
-            self._events.appendleft(
-                {
-                    "id": int(self._event_seq),
-                    "ts_ms": int(time.time() * 1000.0),
-                    "kind": str(kind)[:16],
-                    "text": str(text)[:160],
-                    "command": str(command)[:8],
-                    "source": str(source)[:16],
-                    "status": str(status)[:16],
-                }
+            event = {
+                "id": int(self._event_seq),
+                "ts_ms": int(time.time() * 1000.0),
+                "kind": event_kind,
+                "text": str(text)[:160],
+                "command": str(command)[:8],
+                "source": str(source)[:16],
+                "status": event_status,
+            }
+            self._events.appendleft(event)
+        if critical is None:
+            critical = event_kind in {"speaker", "safety", "error", "cliff"} or (
+                event_status == "error"
             )
+        try:
+            self.event_hub.publish("event", event, critical=bool(critical))
+        except Exception:  # noqa: BLE001 - 事件流失败不影响控制/记录
+            pass
+
+    @staticmethod
+    def _volatile_stripped(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {
+                key: EdgeServerNode._volatile_stripped(item)
+                for key, item in value.items()
+                if key
+                not in {
+                    "age_ms",
+                    "updated_ms",
+                    "checked_ms",
+                    "server_time_ms",
+                    "uptime_sec",
+                    "elapsed_sec",
+                }
+            }
+        if isinstance(value, (list, tuple)):
+            return [EdgeServerNode._volatile_stripped(item) for item in value]
+        return value
+
+    def _signature_changed(self, key: str, payload: Any) -> bool:
+        try:
+            signature = json.dumps(
+                self._volatile_stripped(payload),
+                sort_keys=True,
+                ensure_ascii=False,
+                default=str,
+            )
+        except Exception:  # noqa: BLE001
+            signature = repr(payload)
+        with self._event_signatures_lock:
+            if self._event_signatures.get(key) == signature:
+                return False
+            self._event_signatures[key] = signature
+        return True
+
+    def _publish_device_event(self, key: str, payload: Mapping[str, Any]) -> None:
+        data = dict(payload)
+        if not self._signature_changed(f"device:{key}", data):
+            return
+        try:
+            self.event_hub.publish("device", {key: data}, critical=False)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _record_command_event(
         self, command: str, source: str, *, delivered: bool = True
@@ -897,7 +962,18 @@ class EdgeServerNode(Node):
                 f"寻找场景 {state} {display} {detail}".strip(),
                 source="scenario",
                 status="info",
+                critical=state in {"succeeded", "failed", "canceled"},
             )
+        try:
+            snapshot = self.scenario_status()
+            if self._signature_changed("scenario", snapshot):
+                self.event_hub.publish(
+                    "scenario",
+                    snapshot,
+                    critical=state in {"succeeded", "failed", "canceled"},
+                )
+        except Exception:  # noqa: BLE001 - SSE 推送失败不影响场景缓存
+            pass
 
     def scenario_status(self) -> dict:
         """``GET /api/scenario``：最近一次场景状态 + 最近命令文本。"""
@@ -941,6 +1017,9 @@ class EdgeServerNode(Node):
             self.pub_mic_status.publish(
                 String(data=json.dumps(mic_payload, ensure_ascii=False))
             )
+        self._publish_device_event("speaker", payload)
+        if self.microphone.enabled:
+            self._publish_device_event("microphone", mic_payload)
 
     def on_power_timer(self) -> None:
         if not self.power.enabled:
@@ -949,6 +1028,19 @@ class EdgeServerNode(Node):
         self.pub_power_status.publish(
             String(data=json.dumps(payload, ensure_ascii=False))
         )
+        self._publish_device_event("power", payload)
+
+    def on_health_stream_timer(self) -> None:
+        """低频健康摘要事件：仅内容变化时推送，避免空转。"""
+        payload = self.health_snapshot()
+        if payload.get("ros") is None:
+            return
+        if not self._signature_changed("health", payload):
+            return
+        try:
+            self.event_hub.publish("health", payload, critical=False)
+        except Exception:  # noqa: BLE001
+            pass
 
     def on_camera_stats_timer(self) -> None:
         """每 5 s 打一次图传吞吐，定位到底是回调丢帧还是编码慢。"""
@@ -2145,6 +2237,10 @@ class EdgeServerNode(Node):
         with self._state_lock:
             telemetry = self.telemetry
         return telemetry.to_dict()
+
+    def health_snapshot(self) -> dict:
+        """SSE ``health`` 快照/变化事件共用的摘要结构。"""
+        return {"ok": True, "ros": self._ros_health()}
 
     def _ros_health(self) -> Optional[dict]:
         now = time.monotonic()

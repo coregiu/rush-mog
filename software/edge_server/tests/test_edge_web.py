@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from edge_server.core.event_hub import EdgeEventHub
 from edge_server.edge_web import EdgeHttpApp, EdgeHttpServer, MjpegServer
 
 
@@ -21,6 +22,7 @@ class FakeRuntime:
     def __init__(self):
         self.commands = []
         self.params = {"stream_fps": 10, "motion_keepalive_ms": 200}
+        self.event_hub = EdgeEventHub()
         self.speaker_actions = []
         self.speaker_payload = {
             "ok": True,
@@ -454,6 +456,131 @@ def test_body_and_modules(web_server):
     status, _, body = request(port, "/api/modules/edge/params")
     assert status == 200
     assert json.loads(body)["params"][0]["key"] == "stream_fps"
+
+
+def read_sse_until(response, predicate, timeout=3.0):
+    """读取 SSE 文本流直到 predicate(event) 为真，返回解析出的事件列表。"""
+    events = []
+    event_id = None
+    event_type = None
+    data_lines = []
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        raw = response.readline()
+        if not raw:
+            break
+        line = raw.decode("utf-8").rstrip("\r\n")
+        if not line:
+            if event_type is not None or data_lines:
+                data_text = "\n".join(data_lines)
+                try:
+                    data = json.loads(data_text) if data_text else None
+                except ValueError:
+                    data = data_text
+                event = {"id": event_id, "event": event_type, "data": data}
+                events.append(event)
+                event_id = None
+                event_type = None
+                data_lines = []
+                if predicate(event):
+                    return events
+            continue
+        if line.startswith(":"):
+            continue
+        field, _, value = line.partition(":")
+        value = value[1:] if value.startswith(" ") else value
+        if field == "id":
+            event_id = int(value)
+        elif field == "event":
+            event_type = value
+        elif field == "data":
+            data_lines.append(value)
+    return events
+
+
+def test_task_state_api(web_server):
+    port, _ = web_server
+    status, _, body = request(port, "/api/task-state?limit=5")
+    assert status == 200
+    payload = json.loads(body)
+    assert payload["ok"] is True
+    assert payload["scenario"]["interface"] == "scenario"
+    assert payload["scenario"]["scenario"]["display_name"] == "拖鞋"
+    assert payload["events"]["events"][0]["source"] == "web"
+
+
+def test_event_stream_sse_multi_client_and_reconnect(web_server):
+    port, runtime = web_server
+    connections = []
+    try:
+        responses = []
+        for _ in range(2):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+            connections.append(conn)
+            conn.request(
+                "GET", "/api/stream", headers={"Accept": "text/event-stream"}
+            )
+            response = conn.getresponse()
+            assert response.status == 200
+            assert response.getheader("Content-Type", "").startswith(
+                "text/event-stream"
+            )
+            snapshots = read_sse_until(
+                response, lambda item: item["event"] == "health"
+            )
+            types = {item["event"] for item in snapshots}
+            assert {"scenario", "device", "health"} <= types
+            responses.append(response)
+
+        announcement = runtime.event_hub.publish(
+            "event",
+            {"id": 1, "kind": "speaker", "text": "语音播报: 找到人了"},
+            critical=True,
+        )
+        terminal = runtime.event_hub.publish(
+            "scenario",
+            {"scenario": {"state": "succeeded"}},
+            critical=True,
+        )
+        for response in responses:
+            live = read_sse_until(
+                response, lambda item: item["id"] == terminal.id
+            )
+            ids = [item["id"] for item in live if item["id"] is not None]
+            assert ids == [announcement.id, terminal.id]
+            assert live[-1]["event"] == "scenario"
+            assert live[-1]["data"]["scenario"]["state"] == "succeeded"
+
+        # 断线重连：携带 Last-Event-ID 只补发遗漏事件，不重复旧事件。
+        connections[0].close()
+        missed = runtime.event_hub.publish(
+            "event",
+            {"id": 2, "kind": "speaker", "text": "迟到的播报"},
+            critical=True,
+        )
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+        connections.append(conn)
+        conn.request(
+            "GET",
+            "/api/stream",
+            headers={
+                "Accept": "text/event-stream",
+                "Last-Event-ID": str(terminal.id),
+            },
+        )
+        response = conn.getresponse()
+        assert response.status == 200
+        replayed = read_sse_until(
+            response, lambda item: item["id"] == missed.id
+        )
+        replay_ids = [
+            item["id"] for item in replayed if item["id"] is not None
+        ]
+        assert missed.id in replay_ids
+        assert all(event_id > terminal.id for event_id in replay_ids)
+    finally:
+        for conn in connections:
+            conn.close()
 
 
 def test_body_stream_sse(web_server):

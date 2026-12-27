@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
+from edge_server.core.event_hub import EdgeEventHub, EventHubEvent, EventSubscription
+
 LOGGER = logging.getLogger("edge_server.edge_web")
 
 _MODULE_ID = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
@@ -56,6 +58,12 @@ _STATIC_ALIASES = {
 _BODY_STREAM_INTERVAL_SEC = 0.1
 _BODY_STREAM_RETRY_MS = 1000
 _BODY_STREAM_WRITE_TIMEOUT_SEC = 10.0
+
+# 统一业务/事件流：SSE 心跳 + 重连补发 + 慢客户端有界队列。
+_EVENT_STREAM_RETRY_MS = 2000
+_EVENT_STREAM_HEARTBEAT_SEC = 15.0
+_EVENT_STREAM_WRITE_TIMEOUT_SEC = 10.0
+_EVENT_STREAM_POLL_SEC = 1.0
 
 # 浏览器/手机掉线后，死连接会一直占着 ThreadingHTTPServer 的 handler 线程
 # （实测一次 dashboard 反复刷新能留下 40+ 条 ESTAB，SSE 线程还在 20Hz 空转，
@@ -142,6 +150,23 @@ def _json_bytes(payload: Mapping[str, Any]) -> bytes:
 
 def _json_quote(value: Any) -> str:
     return json.dumps(str(value or ""), ensure_ascii=False)
+
+
+def _sse_bytes(event_type: str, data: Mapping[str, Any], event_id: Optional[int] = None) -> bytes:
+    kind = re.sub(r"[^A-Za-z0-9_-]", "", str(event_type or "event")) or "event"
+    lines = []
+    if event_id is not None:
+        lines.append(f"id: {int(event_id)}")
+    lines.append(f"event: {kind}")
+    lines.append(
+        "data: "
+        + json.dumps(dict(data), ensure_ascii=False, separators=(",", ":"))
+    )
+    return ("\n".join(lines) + "\n\n").encode("utf-8")
+
+
+def _sse_hub_event(event: EventHubEvent) -> bytes:
+    return _sse_bytes(event.type, event.data, event.id)
 
 
 def _now_ms() -> int:
@@ -587,6 +612,87 @@ class EdgeHttpApp:
         if handler is None:
             raise RuntimeError("场景状态接口未启用")
         return handler()
+
+    @property
+    def event_hub(self) -> Optional[EdgeEventHub]:
+        """运行时的统一事件中心（无则 SSE 不可用）。"""
+        hub = getattr(self.runtime, "event_hub", None)
+        return hub if hub is not None else None
+
+    def task_state_payload(self, limit: int = 40) -> dict:
+        """``GET /api/task-state``：场景状态 + 事件快照合并接口。"""
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "server_time_ms": int(time.time() * 1000.0),
+        }
+        try:
+            payload["scenario"] = self.scenario_payload()
+        except Exception as exc:  # noqa: BLE001
+            payload["scenario"] = None
+            payload["scenario_error"] = str(exc)
+        events_handler = getattr(self.runtime, "events", None)
+        events_payload: Dict[str, Any] = {"ok": True, "count": 0, "events": []}
+        if events_handler is not None:
+            try:
+                raw = events_handler(int(limit))
+                if isinstance(raw, dict):
+                    events_payload = raw
+            except Exception as exc:  # noqa: BLE001
+                events_payload = {
+                    "ok": False,
+                    "count": 0,
+                    "events": [],
+                    "error": {"code": "events_failed", "message": str(exc)},
+                }
+        payload["events"] = events_payload
+        return payload
+
+    def stream_snapshot_events(
+        self, allowed: Optional[set] = None
+    ) -> List[Tuple[str, Dict[str, Any]]]:
+        """SSE 建连/重连时的当前状态快照（不占用事件 id）。"""
+        kinds = allowed if allowed is not None else {"scenario", "event", "device", "health"}
+        snapshots: List[Tuple[str, Dict[str, Any]]] = []
+        if "scenario" in kinds:
+            try:
+                snapshots.append(("scenario", self.scenario_payload()))
+            except Exception:  # noqa: BLE001
+                pass
+        if "device" in kinds:
+            device: Dict[str, Any] = {}
+            for key, method_name in (
+                ("speaker", "speaker_status"),
+                ("microphone", "microphone_status"),
+                ("power", "power_status"),
+            ):
+                method = getattr(self.runtime, method_name, None)
+                if method is None:
+                    continue
+                try:
+                    device[key] = method()
+                except Exception:  # noqa: BLE001
+                    continue
+            if device:
+                snapshots.append(("device", device))
+        if "health" in kinds:
+            method = getattr(self.runtime, "health_snapshot", None)
+            health: Optional[Dict[str, Any]] = None
+            if callable(method):
+                try:
+                    health = dict(method())
+                except Exception:  # noqa: BLE001
+                    health = None
+            if health is None:
+                try:
+                    modules = self.local_modules()
+                except Exception:  # noqa: BLE001
+                    modules = []
+                ros = next(
+                    (item for item in modules if item.get("id") == "ros"), None
+                )
+                health = {"ok": True, "ros": ros}
+            snapshots.append(("health", health))
+        return snapshots
 
     # ------------------------------------------------------------- power
     def power_payload(self) -> dict:
@@ -1039,6 +1145,25 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/body/stream":
             self._stream_body(head_only=head_only)
+            return
+
+        if path in {"/api/stream", "/api/task/stream", "/api/system/stream"}:
+            allowed = None
+            if path == "/api/task/stream":
+                allowed = {"scenario", "event"}
+            elif path == "/api/system/stream":
+                allowed = {"device", "health"}
+            self._stream_events(head_only=head_only, allowed=allowed)
+            return
+
+        if path == "/api/task-state":
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            raw_limit = (query.get("limit") or ["40"])[-1]
+            try:
+                limit = max(1, min(120, int(raw_limit)))
+            except (TypeError, ValueError):
+                limit = 40
+            self._send_json(200, app.task_state_payload(limit), head_only=head_only)
             return
 
         if path == "/api/radar":
@@ -1526,6 +1651,76 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             return
         except Exception:  # noqa: BLE001
             LOGGER.exception("body stream failed")
+
+    def _stream_events(
+        self, *, head_only: bool, allowed: Optional[set] = None
+    ) -> None:
+        """``GET /api/stream``：统一业务/事件 SSE（快照 + 心跳 + 断线回放）。"""
+        app = self._app()
+        hub = app.event_hub
+        if hub is None:
+            self._send_json(
+                404,
+                app.error_payload("stream_unavailable", "事件流不可用"),
+                head_only=head_only,
+            )
+            return
+        parsed = urllib.parse.urlsplit(self.path or "/")
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        raw_last = (
+            str(self.headers.get("Last-Event-ID", "") or "").strip()
+            or str((query.get("last_event_id") or [""])[-1]).strip()
+        )
+        last_event_id: Optional[int] = None
+        if raw_last:
+            try:
+                last_event_id = int(raw_last)
+            except (TypeError, ValueError):
+                last_event_id = None
+        subscription, replay = hub.subscribe(last_event_id=last_event_id)
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        if head_only:
+            hub.unsubscribe(subscription)
+            return
+        try:
+            self.connection.settimeout(_EVENT_STREAM_WRITE_TIMEOUT_SEC)
+            self.wfile.write(f"retry: {_EVENT_STREAM_RETRY_MS}\n\n".encode("ascii"))
+            self.wfile.flush()
+            # 先补发断线期间遗漏的事件，再发送当前快照，保证客户端拿到最新状态。
+            for item in replay:
+                if allowed is None or item.type in allowed:
+                    self.wfile.write(_sse_hub_event(item))
+            for kind, payload in app.stream_snapshot_events(allowed):
+                self.wfile.write(_sse_bytes(kind, payload))
+            self.wfile.flush()
+            last_write = time.monotonic()
+            stop_event = getattr(self.server, "stop_event", None)
+            while stop_event is None or not stop_event.is_set():
+                event = subscription.get(timeout=_EVENT_STREAM_POLL_SEC)
+                if event is not None:
+                    if allowed is None or event.type in allowed:
+                        self.wfile.write(_sse_hub_event(event))
+                        self.wfile.flush()
+                        last_write = time.monotonic()
+                    continue
+                now = time.monotonic()
+                if now - last_write >= _EVENT_STREAM_HEARTBEAT_SEC:
+                    self.wfile.write(b": heartbeat\n\n")
+                    self.wfile.flush()
+                    last_write = now
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            return
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("event stream failed")
+        finally:
+            hub.unsubscribe(subscription)
 
     # ------------------------------------------------------------- response
     def _send_json(

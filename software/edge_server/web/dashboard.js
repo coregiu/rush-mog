@@ -2,6 +2,8 @@
  * 数据源：
  *   GET  /api/modules                       Edge Server 模块注册表 + ROS 子系统
  *   GET  /api/body/stream                   SSE：STM32 编码器遥测实时推送（约 20Hz）
+ *   GET  /api/stream                        SSE：scenario/event/device/health 统一业务事件流
+ *   GET  /api/task-state                    场景状态 + 事件合并快照（SSE 不可用时的轮询兜底）
  *   GET  /api/body                          遥测快照（SSE 不可用时的 250ms/1s 兜底）
  *   GET  /api/radar                         /map + /scan + /center/pose 雷达地图快照
  *   GET  /stream                            MJPEG 相机流（302 -> :8080/stream）
@@ -19,6 +21,8 @@ const API = {
   edgeParams: '/api/modules/edge/params',
   body: '/api/body',
   bodyStream: '/api/body/stream',
+  eventStream: '/api/stream',
+  taskState: '/api/task-state',
   radar: '/api/radar',
   // 所有控制入口统一走 command（text 会被解析成 two-layer command）
   scenario: '/api/command',
@@ -135,7 +139,11 @@ const state = {
   motion: null,
   events: [],
   eventTotal: 0,
+  lastEventId: 0,
   eventsPolling: false,
+  eventStream: null,
+  eventStreamReady: false,
+  eventStreamFailures: 0,
   speaker: null,
   speakerPolling: false,
   speakerTimer: null,
@@ -2031,14 +2039,16 @@ async function pollScenarioStatus() {
     const active = scenarioTaskIsActive(state.scenario);
     const wasActive = Boolean(state.scenarioWasActive);
     state.scenarioWasActive = active;
-    if (active) {
-      pollEvents();
-    } else if (wasActive) {
-      // 任务结束时补抓最后一句播报，随后不再轮询 /api/events。
-      pollEvents();
-      window.setTimeout(() => {
-        if (!scenarioTaskIsActive(state.scenario)) pollEvents();
-      }, 700);
+    if (!state.eventStreamReady) {
+      if (active) {
+        pollEvents();
+      } else if (wasActive) {
+        // 任务结束时补抓最后一句播报，随后不再轮询 /api/events。
+        pollEvents();
+        window.setTimeout(() => {
+          if (!scenarioTaskIsActive(state.scenario)) pollEvents();
+        }, 700);
+      }
     }
   }
 }
@@ -2073,8 +2083,10 @@ async function executeScenario(text) {
       toast(`场景指令已发送：${command}`, 'ok');
       setScenarioLatest(`▶ ${command} · ${detail || parsed || '已发送'}`);
     }
-    pollEvents();
-    window.setTimeout(() => { pollScenarioStatus(); }, 700);
+    if (!state.eventStreamReady) {
+      pollEvents();
+      window.setTimeout(() => { pollScenarioStatus(); }, 700);
+    }
   } catch (error) {
     setScenarioResult('执行失败', 'error');
     const message = (error && error.message) || '场景指令失败';
@@ -2571,6 +2583,10 @@ async function pollEvents() {
     const data = await fetchJson('/api/events?limit=40', {}, 2500);
     state.events = (data && Array.isArray(data.events)) ? data.events : [];
     state.eventTotal = data && data.count != null ? Number(data.count) : state.events.length;
+    state.lastEventId = state.events.reduce(
+      (max, event) => Math.max(max, Number(event && event.id) || 0),
+      state.lastEventId,
+    );
     renderOpsEvents();
     renderScenarioLatest(state.events);
   } catch (error) {
@@ -2578,6 +2594,125 @@ async function pollEvents() {
   } finally {
     state.eventsPolling = false;
   }
+}
+
+function parseSseData(event) {
+  try {
+    return JSON.parse(String((event && event.data) || ''));
+  } catch (error) {
+    return null;
+  }
+}
+
+function applyScenarioSnapshot(payload) {
+  state.scenario = payload;
+  state.scenarioError = '';
+  state.scenarioWasActive = scenarioTaskIsActive(payload);
+  renderScenarioStatus();
+}
+
+function applyEventUpdate(event) {
+  if (!event || typeof event !== 'object') return;
+  const eventId = Number(event.id) || 0;
+  if (eventId && state.events.some((item) => Number(item && item.id) === eventId)) {
+    return;
+  }
+  state.events.unshift(event);
+  if (state.events.length > 40) state.events.length = 40;
+  if (eventId > state.lastEventId) {
+    state.eventTotal += 1;
+    state.lastEventId = eventId;
+  }
+  renderOpsEvents();
+  renderScenarioLatest(state.events);
+}
+
+function applyDeviceUpdate(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  let hardwareChanged = false;
+  if (payload.speaker) {
+    state.speaker = payload.speaker;
+    state.speakerError = '';
+    renderSpeaker();
+    hardwareChanged = true;
+  }
+  if (payload.microphone) {
+    state.microphone = payload.microphone;
+    state.microphoneError = '';
+    renderMicrophone();
+    hardwareChanged = true;
+  }
+  if (payload.power) {
+    state.power = payload.power;
+    state.powerError = '';
+    hardwareChanged = true;
+  }
+  if (hardwareChanged) renderHardware();
+}
+
+function stopEventStream() {
+  const source = state.eventStream;
+  state.eventStream = null;
+  state.eventStreamReady = false;
+  if (source) {
+    try {
+      source.close();
+    } catch (error) {
+      // EventSource 已经关闭时忽略。
+    }
+  }
+}
+
+function startEventStream() {
+  stopEventStream();
+  state.eventStreamFailures = 0;
+  if (typeof window.EventSource !== 'function') return;
+  let source = null;
+  try {
+    source = new window.EventSource(API.eventStream);
+  } catch (error) {
+    return;
+  }
+  state.eventStream = source;
+  source.onopen = () => {
+    if (state.eventStream !== source) return;
+    state.eventStreamReady = true;
+    state.eventStreamFailures = 0;
+  };
+  source.addEventListener('scenario', (event) => {
+    if (state.eventStream !== source) return;
+    const payload = parseSseData(event);
+    if (payload) applyScenarioSnapshot(payload);
+  });
+  source.addEventListener('event', (event) => {
+    if (state.eventStream !== source) return;
+    const payload = parseSseData(event);
+    if (payload) applyEventUpdate(payload);
+  });
+  source.addEventListener('device', (event) => {
+    if (state.eventStream !== source) return;
+    const payload = parseSseData(event);
+    if (payload) applyDeviceUpdate(payload);
+  });
+  source.addEventListener('health', (event) => {
+    if (state.eventStream !== source) return;
+    const payload = parseSseData(event);
+    if (payload && payload.ros) {
+      state.health.ros = payload.ros;
+      renderAll();
+    }
+  });
+  source.onerror = () => {
+    if (state.eventStream !== source) return;
+    // EventSource 默认自动重连；未连上期间恢复 REST 轮询兜底。
+    state.eventStreamReady = false;
+    state.eventStreamFailures += 1;
+  };
+}
+
+function ensureEventStream() {
+  if (state.eventStream) return;
+  startEventStream();
 }
 
 function speakerPanelStatus(speaker) {
@@ -3002,19 +3137,19 @@ function startPolling() {
     if (!document.hidden) pollBody();
   }, 1000);
   state.speakerTimer = setInterval(() => {
-    if (!document.hidden) pollSpeaker();
+    if (!document.hidden && !state.eventStreamReady) pollSpeaker();
   }, 3000);
   state.microphoneTimer = setInterval(() => {
-    if (!document.hidden) pollMicrophone();
+    if (!document.hidden && !state.eventStreamReady) pollMicrophone();
   }, 3000);
   state.powerTimer = setInterval(() => {
-    if (!document.hidden) pollPower();
+    if (!document.hidden && !state.eventStreamReady) pollPower();
   }, 3000);
   state.radarTimer = setInterval(() => {
     if (!document.hidden) pollRadar();
   }, 2000);
   state.scenarioTimer = setInterval(() => {
-    if (!document.hidden) pollScenarioStatus();
+    if (!document.hidden && !state.eventStreamReady) pollScenarioStatus();
   }, 3000);
   pollBody();
   pollEvents();
@@ -3025,6 +3160,7 @@ function startPolling() {
   pollScenarioStatus();
   poll();
   startBodyStream();
+  startEventStream();
 }
 
 function stopPolling() {
@@ -3044,11 +3180,12 @@ function stopPolling() {
   state.scenarioTimer = null;
   stopBodyStream();
   stopFastBodyPolling();
+  stopEventStream();
 }
 
 function bindEvents() {
   const refresh = $('#refresh-btn');
-  if (refresh) refresh.addEventListener('click', () => { ensureBodyStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); connectVideo(); poll(); });
+  if (refresh) refresh.addEventListener('click', () => { ensureBodyStream(); ensureEventStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); connectVideo(); poll(); });
   bindSpeakerEvents();
   bindMicrophoneEvents();
   bindScenarioEvents();
@@ -3089,10 +3226,10 @@ function bindEvents() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) { ensureBodyStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); poll(); }
+    if (!document.hidden) { ensureBodyStream(); ensureEventStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); poll(); }
   });
 
-  window.addEventListener('online', () => { ensureBodyStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); connectVideo(); poll(); });
+  window.addEventListener('online', () => { ensureBodyStream(); ensureEventStream(); pollBody(); pollEvents(); pollSpeaker(); pollMicrophone(); pollPower(); pollRadar(); pollScenarioStatus(); connectVideo(); poll(); });
 }
 
 function init() {
