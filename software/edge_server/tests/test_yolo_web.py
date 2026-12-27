@@ -1,6 +1,8 @@
 """``/yolo`` 页面与 ``/api/yolo`` 路由测试（假 runtime，不依赖 ROS/onnxruntime）。"""
 
+import http.client
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -147,6 +149,40 @@ def test_get_yolo_detections_renews_lease(yolo_server):
     assert runtime.detection_reads == 1
 
 
+@pytest.mark.parametrize(
+    "path", ["/api/yolo/detections/stream", "/api/yolo/stream"]
+)
+def test_yolo_detections_sse_stream_renews_lease(yolo_server, path):
+    port, runtime = yolo_server
+    runtime.enabled = True
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+    try:
+        conn.request(
+            "GET",
+            path,
+            headers={"Accept": "text/event-stream"},
+        )
+        response = conn.getresponse()
+        assert response.status == 200
+        assert response.getheader("Content-Type", "").startswith("text/event-stream")
+        assert response.getheader("Cache-Control") == "no-store"
+        payloads = []
+        deadline = time.time() + 3.0
+        while len(payloads) < 2 and time.time() < deadline:
+            line = response.readline()
+            if not line:
+                break
+            text = line.decode("utf-8").strip()
+            if text.startswith("data:"):
+                payloads.append(json.loads(text[len("data:"):].strip()))
+        assert len(payloads) >= 2
+        assert payloads[0]["detections"][0]["label"] == "person"
+        assert payloads[0]["enabled"] is True
+        assert runtime.detection_reads >= 2
+    finally:
+        conn.close()
+
+
 def test_post_yolo_updates_and_returns_status(yolo_server):
     port, runtime = yolo_server
     status, _, body = request(
@@ -198,6 +234,9 @@ def test_yolo_unavailable_without_runtime(tmp_path):
         assert json.loads(body)["error"]["code"] == "yolo_unavailable"
         status, _, _ = request(port, "/api/yolo/detections")
         assert status == 503
+        status, _, body = request(port, "/api/yolo/detections/stream")
+        assert status == 503
+        assert json.loads(body)["error"]["code"] == "yolo_unavailable"
         status, _, _ = request(
             port,
             "/api/yolo",

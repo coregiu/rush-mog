@@ -36,6 +36,7 @@
     const api = {
         status: () => request('/api/yolo'),
         detections: () => request('/api/yolo/detections'),
+        detectionsStream: '/api/yolo/detections/stream',
         update: (fields) => request('/api/yolo', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

@@ -37,6 +37,7 @@ let taskStream = null;
 let taskStreamReady = false;
 let taskStreamFailures = 0;
 let taskSnapshotChecked = false;
+let taskYoloActive = false;
 
 function setCommandStatus(text) {
     if (commandStatus) {
@@ -50,21 +51,11 @@ function pushStatus(text) {
     }
 }
 
-// 执行“找东西”命令时自动打开页面视频监控和 YOLO 识别；
-// 找人/跟随走机器人自身检测链路，不在这里抢 Edge 的 YOLO 算力。
-const FIND_UTTERANCE_RE = /(找|寻找|搜索|look\s*for|find|where\s+is|在哪)/i;
-const PERSON_OR_FOLLOW_RE = /(人|person|follow|跟)/i;
 const SPEECH_EVENT_RE = /(语音播报|语音播放失败|播报被拒绝)/;
 
-function isFindUtterance(text) {
-    return FIND_UTTERANCE_RE.test(String(text || ''));
-}
-
-function shouldAutoEnableYolo(text) {
-    return isFindUtterance(text) && !PERSON_OR_FOLLOW_RE.test(String(text || ''));
-}
-
-function ensureYoloEnabled() {
+// 执行“找东西”场景时自动打开 YOLO 叠框；取消/完成/失败时关闭。
+function enableTaskYolo() {
+    taskYoloActive = true;
     const controller = window.RushYolo;
     if (controller && typeof controller.enable === 'function') {
         try {
@@ -83,6 +74,39 @@ function ensureYoloEnabled() {
         body: JSON.stringify({ enabled: true }),
         cache: 'no-store'
     }).catch(() => {});
+}
+
+function disableTaskYolo() {
+    if (!taskYoloActive) return;
+    taskYoloActive = false;
+    const controller = window.RushYolo;
+    if (controller && typeof controller.disable === 'function') {
+        try {
+            const result = controller.disable();
+            if (result && typeof result.catch === 'function') {
+                result.catch(() => {});
+            }
+        } catch (error) {
+            console.warn('自动关闭 YOLO 失败:', error);
+        }
+        return;
+    }
+    fetch('/api/yolo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+        cache: 'no-store'
+    }).catch(() => {});
+}
+
+function payloadHasCommand(payload, name) {
+    const parsed = String((payload && payload.parsed) || '');
+    if (parsed === name || parsed.startsWith(`${name}.`)) return true;
+    const commands = Array.isArray(payload && payload.commands) ? payload.commands : [];
+    return commands.some((item) => {
+        const command = String((item && item.command) || '');
+        return command === name || command.startsWith(`${name}.`);
+    });
 }
 
 // ==================== 统一命令响应处理 ====================
@@ -112,6 +136,7 @@ function applyCommandPayload(text, payload) {
 
     if (!accepted) {
         stopTaskMonitoring();
+        disableTaskYolo();
         const message = resultMessage(payload) || '指令未执行';
         if (hasScenarioCommand(payload) && scenarioOnline === false) {
             setCommandStatus('场景节点未在线');
@@ -126,15 +151,22 @@ function applyCommandPayload(text, payload) {
     pushStatus(`⌨️ ${text}`);
     if (parsed === 'stop' || parsed === 'cancel') {
         stopTaskMonitoring();
+        disableTaskYolo();
         setCommandStatus(`⏹ ${text}`);
         return;
     }
     if (hasScenarioCommand(payload)) {
         if (scenarioOnline === false) {
             stopTaskMonitoring();
+            disableTaskYolo();
             setCommandStatus('场景节点未在线');
             pushStatus('⚠️ 场景节点未在线');
         } else {
+            if (payloadHasCommand(payload, 'scenario.find')) {
+                enableTaskYolo();
+            } else {
+                disableTaskYolo();
+            }
             const message = resultMessage(payload) || '已转交场景节点';
             setCommandStatus(`▶ ${text} · ${message}`);
             startTaskMonitoring(payload.request_id || '');
@@ -149,10 +181,6 @@ function applyCommandPayload(text, payload) {
 async function executeCommand(plainText) {
     const text = String(plainText || '').trim();
     if (!text || commandBusy) return false;
-
-    if (shouldAutoEnableYolo(text)) {
-        ensureYoloEnabled();
-    }
 
     commandBusy = true;
     const controller = new AbortController();
@@ -313,16 +341,27 @@ function applyTaskScenario(payload) {
     const scenario = payload && payload.scenario;
     if (!scenario) return;
     if (scenarioMismatch(scenario)) return;
+    const scenarioName = String(scenario.scenario || '');
     if (scenarioIsActive(scenario)) {
+        const wasActive = taskActive;
         taskActive = true;
         taskSeenActive = true;
         taskEndedAt = 0;
+        if (!wasActive && scenarioName === 'find_object') {
+            enableTaskYolo();
+        }
         const latest = latestEventResult(taskRecentEvents);
         const text = latest || scenarioStateText(scenario);
         if (text) setCommandStatus(text);
         return;
     }
     if (!taskActive && !taskSeenActive && !taskRequestId) return;
+    if (
+        taskYoloActive
+        || (scenarioName === 'find_object' && (taskActive || taskSeenActive || taskRequestId))
+    ) {
+        disableTaskYolo();
+    }
     const latest = latestEventResult(taskRecentEvents);
     const fallback = scenarioStateText(scenario);
     if (latest) {
@@ -492,6 +531,7 @@ function startTaskStream() {
 // 避免界面还显示“正在找…”而服务端已经停止。
 window.addEventListener('rush-stop', () => {
     stopTaskMonitoring();
+    disableTaskYolo();
     if (commandAbort) {
         try { commandAbort.abort(); } catch (error) { /* ignore */ }
         commandAbort = null;

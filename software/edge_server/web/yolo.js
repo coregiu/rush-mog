@@ -1,6 +1,8 @@
 // 手柄页的 YOLO 快捷开关：推理在树莓派 Edge Server 上（/api/yolo），
-// 页面只负责轮询检测框 + 在预览画面上叠框。详细参数/大画面见 /yolo。
-// 执行找东西指令时，command.js 会通过 window.RushYolo.enable() 自动打开识别。
+// 页面通过 SSE /api/yolo/detections/stream 接收检测框并叠框；旧服务/断线
+// 时回退到 /api/yolo/detections 轮询。详细参数/大画面见 /yolo。
+// 执行找东西指令时，command.js 会通过 window.RushYolo.enable() 自动打开识别，
+// 取消寻找或找到目标后通过 disable() 自动关闭。
 //
 // 相机画面左下角的 YOLO 状态文本（command.js 的文字指令状态显示在输入框下方，
 // 不再复用这个元素）。
@@ -27,9 +29,15 @@ const yoloStatusText = document.getElementById('yolo-status-text');
     }
 
     const POLL_MS = 400;
+    const STREAM_URL = (Yolo.api && Yolo.api.detectionsStream)
+        || '/api/yolo/detections/stream';
     let enabled = false;
     let busy = false;
-    let timer = null;
+    let pendingTarget = null;
+    let eventSource = null;
+    let streamReady = false;
+    let fallbackTimer = null;
+    let fallbackBusy = false;
 
     function setDot(kind) {
         const map = {
@@ -90,20 +98,38 @@ const yoloStatusText = document.getElementById('yolo-status-text');
             clearOverlay();
         }
 
+        if (enabled) {
+            if (!eventSource && !fallbackTimer) {
+                startDetectionStream();
+            }
+        } else {
+            stopDetectionStream();
+        }
         if (enabled && !wasEnabled) {
-            schedule(0);
+            setDot('wait');
+            yoloStatusText.textContent = 'YOLO 连接中…';
         }
     }
 
-    function schedule(delay) {
-        window.clearTimeout(timer);
-        timer = window.setTimeout(poll, delay);
+    function clearFallback() {
+        if (fallbackTimer) {
+            window.clearTimeout(fallbackTimer);
+            fallbackTimer = null;
+        }
     }
 
-    async function poll() {
-        if (!enabled) {
-            return;
-        }
+    function scheduleFallback(delay) {
+        clearFallback();
+        if (!enabled) return;
+        fallbackTimer = window.setTimeout(() => {
+            fallbackTimer = null;
+            pollFallback();
+        }, delay);
+    }
+
+    async function pollFallback() {
+        if (!enabled || streamReady || fallbackBusy) return;
+        fallbackBusy = true;
         try {
             const payload = await Yolo.api.detections();
             apply(payload);
@@ -111,15 +137,72 @@ const yoloStatusText = document.getElementById('yolo-status-text');
             setDot('bad');
             yoloStatusText.textContent = 'YOLO 连接失败';
             console.warn('YOLO 轮询失败:', error);
+        } finally {
+            fallbackBusy = false;
         }
-        if (enabled) {
-            schedule(POLL_MS);
+        if (enabled && !streamReady) {
+            scheduleFallback(POLL_MS);
         }
+    }
+
+    function stopDetectionStream() {
+        const source = eventSource;
+        eventSource = null;
+        streamReady = false;
+        clearFallback();
+        if (source) {
+            try { source.close(); } catch (error) { /* ignore */ }
+        }
+    }
+
+    function startDetectionStream() {
+        if (eventSource) return;
+        if (typeof window.EventSource !== 'function') {
+            scheduleFallback(0);
+            return;
+        }
+        let source = null;
+        try {
+            source = new window.EventSource(STREAM_URL);
+        } catch (error) {
+            scheduleFallback(0);
+            return;
+        }
+        eventSource = source;
+        source.onopen = () => {
+            if (eventSource !== source) return;
+            streamReady = true;
+            clearFallback();
+        };
+        source.onmessage = (event) => {
+            if (eventSource !== source) return;
+            let payload = null;
+            try {
+                payload = JSON.parse(String(event.data || ''));
+            } catch (error) {
+                return;
+            }
+            if (payload) apply(payload);
+        };
+        source.onerror = () => {
+            if (eventSource !== source) return;
+            if (!enabled) return;
+            // EventSource 默认自动重连；断线期间用 REST 快照轮询兜底。
+            streamReady = false;
+            setDot('wait');
+            yoloStatusText.textContent = 'YOLO 重连中…';
+            scheduleFallback(POLL_MS);
+        };
     }
 
     async function setEnabled(next) {
         const target = Boolean(next);
-        if (busy || target === enabled) {
+        if (busy) {
+            // 场景可能在模型加载/切换中立刻结束：记录最后一次目标，完成后补发。
+            pendingTarget = target;
+            return enabled;
+        }
+        if (target === enabled) {
             return enabled;
         }
         busy = true;
@@ -131,6 +214,11 @@ const yoloStatusText = document.getElementById('yolo-status-text');
             }
             const payload = await Yolo.api.update({ enabled: target });
             apply(payload);
+            if (enabled) {
+                startDetectionStream();
+            } else {
+                stopDetectionStream();
+            }
             if (typeof updateStatus === 'function') {
                 updateStatus(enabled ? '🦞 YOLO ON' : '🦞 YOLO OFF');
             }
@@ -140,6 +228,11 @@ const yoloStatusText = document.getElementById('yolo-status-text');
             console.warn('YOLO 切换失败:', error);
         } finally {
             busy = false;
+            const queued = pendingTarget;
+            pendingTarget = null;
+            if (queued !== null && queued !== enabled) {
+                setEnabled(queued).catch(() => {});
+            }
         }
         return enabled;
     }
@@ -175,6 +268,7 @@ const yoloStatusText = document.getElementById('yolo-status-text');
     const originalStopCameraStream = stopCameraStream;
     stopCameraStream = function () {
         originalStopCameraStream();
+        stopDetectionStream();
         if (enabled) {
             enabled = false;
             Yolo.api.update({ enabled: false }).catch(() => {});
