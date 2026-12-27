@@ -307,12 +307,23 @@ Deployment and operations: software/center_server/deploy/DEPLOY.md
 
 ---
 
+## Version Notes
+
+This project offers two hardware options. The above describes the Raspberry Pi
+version; there is also an earlier ESP32 version. The ESP32 version supports
+vehicle control, visual monitoring, and YOLO recognition at low cost. Although
+the Raspberry Pi version is the project's final choice, the ESP32 version can
+also be tried as a low-cost, fun alternative. See
+[hardware/README_esp32.md](hardware/README_esp32.md) and
+[software/edge_server_esp32](software/edge_server_esp32/README.md).
+
 ## Repository Map
 
 | Directory | Contents |
 |---|---|
 | [`software/body_control`](software/body_control) | STM32 firmware: motors, encoders, arm, serial protocol |
 | [`software/edge_server`](software/edge_server) | Raspberry Pi Edge Server + ROS 2: web, video, SLAM/navigation/search |
+| [`software/edge_server_esp32`](software/edge_server_esp32) | ESP32 Edge Server: web, video, SLAM/navigation/search |
 | [`software/center_server`](software/center_server) | SmolVLA HTTP inference center |
 | [`software/custom_msgs`](software/custom_msgs) | ROS 2 custom messages, services, and actions |
 | [`hardware`](hardware) | Target architecture, BOM, PCB, assembly, wiring, power/safety |
