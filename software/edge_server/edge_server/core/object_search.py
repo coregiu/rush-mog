@@ -56,6 +56,8 @@ class SearchConfig:
     explore_coverage: float = 0.9
     target_min_distance: float = 0.25
     max_approach_failures: int = 3
+    # 找物（find_object）：候选目标出现即原地停住确认，确认后不再靠近。
+    stop_on_target: bool = False
 
 
 @dataclass
@@ -160,6 +162,15 @@ class SearchCoordinator:
             self.detail = reason
         self.nav_active = False
 
+    def should_hold_for_confirmation(self) -> bool:
+        """候选目标已出现但尚未确认时，底盘应原地停住等待识别。"""
+        return bool(
+            not self.explore_only
+            and not self.state.terminal
+            and self.candidate is not None
+            and self.confirmed is None
+        )
+
     # ------------------------------------------------------------------ decide
     def decide(self, now: float) -> SearchDecision:
         now = float(now)
@@ -182,13 +193,28 @@ class SearchCoordinator:
             if self.confirmed is None or self.confirmed.track_id != self.candidate.track_id:
                 self.confirmed = self.candidate
                 self.approach_failures = 0
-                self.state = SearchState.APPROACHING
-                self.detail = f"target confirmed: {self.confirmed.label} {self.confirmed.track_id}"
+                if self.cfg.stop_on_target:
+                    self.state = SearchState.CONFIRMING
+                    self.detail = (
+                        f"target confirmed: {self.confirmed.label} "
+                        f"{self.confirmed.track_id} (holding position)"
+                    )
+                else:
+                    self.state = SearchState.APPROACHING
+                    self.detail = (
+                        f"target confirmed: {self.confirmed.label} "
+                        f"{self.confirmed.track_id}"
+                    )
                 if self.nav_active:
                     self.cancel_nav_once = True
-                    return SearchDecision("cancel", None, "target confirmed, cancel exploration")
+                    reason = (
+                        "target confirmed, stop and hold"
+                        if self.cfg.stop_on_target
+                        else "target confirmed, cancel exploration"
+                    )
+                    return SearchDecision("cancel", None, reason)
 
-        # 2) 接近已确认目标
+        # 2) 已确认目标：找物原地保持并结束，其他场景继续接近
         if self.confirmed is not None:
             lost = now - self.confirmed.last_seen
             if lost > self.cfg.target_lost_timeout:
@@ -199,6 +225,18 @@ class SearchCoordinator:
                 if self.nav_active:
                     self.cancel_nav_once = True
                     return SearchDecision("cancel", None, "target lost")
+            elif self.cfg.stop_on_target:
+                self.state = SearchState.FOUND
+                distance = None
+                if self.pose is not None and self.confirmed.position is not None:
+                    distance = target_distance(self.pose, self.confirmed.position)
+                if distance is not None:
+                    self.detail = (
+                        f"target confirmed at {distance:.2f} m; holding position"
+                    )
+                else:
+                    self.detail = "target confirmed; holding position"
+                return SearchDecision("found", None, self.detail)
             else:
                 self.state = SearchState.APPROACHING
                 if self.pose is not None and self.confirmed.position is not None:

@@ -26,6 +26,7 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
+from std_msgs.msg import Bool
 from tf2_ros import Buffer, TransformListener
 
 from edge_server.core.nav_supervisor import (
@@ -72,6 +73,7 @@ class NavigationNode(Node):
         self.pose_timeout = float(nav_cfg.get("pose_timeout_sec", 1.0))
         self.blocked_timeout = float(nav_cfg.get("blocked_timeout_sec", 5.0))
         self.cmd_topic = str(nav_cfg.get("cmd_topic", "/nav/cmd_vel"))
+        self.hold_topic = str(nav_cfg.get("hold_topic", "/nav/hold"))
         self.status_rate = max(0.5, float(nav_cfg.get("status_rate", 2.0)))
 
         self.goal_validator = GoalValidator(
@@ -122,12 +124,22 @@ class NavigationNode(Node):
         self.map_ready = False
         self.emergency_stop = False
         self.active = False
+        self._hold = False
+        self._hold_until = 0.0
         self._last_status = 0.0
 
         self.tf_buffer = Buffer(cache_time=rclpy.duration.Duration(seconds=10.0))
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
         self._cb_group = ReentrantCallbackGroup()
+        # 搜索确认目标期间由 object_search_node 置位：暂停底盘并持续零速。
+        self.create_subscription(
+            Bool,
+            self.hold_topic,
+            self.on_nav_hold,
+            10,
+            callback_group=self._cb_group,
+        )
         self.nav2_client = None
         if NavigateToPose is not None and self.backend in ("auto", "nav2"):
             try:
@@ -185,6 +197,31 @@ class NavigationNode(Node):
         self.emergency_stop = bool(msg.emergency_stop)
         if self.emergency_stop and not was and self.active:
             self.get_logger().warn("emergency stop during navigation")
+
+    def on_nav_hold(self, msg: Bool):
+        hold = bool(msg.data)
+        if hold:
+            # 搜索节点在保持期间会周期重发 True；1s 未续期自动释放，避免卡死。
+            if not self._hold:
+                self.get_logger().info("navigation held: target under confirmation")
+            self._hold = True
+            self._hold_until = time.monotonic() + 1.0
+            self._publish_zero()
+            return
+        if self._hold:
+            self.get_logger().info("navigation hold released")
+        self._hold = False
+        self._hold_until = 0.0
+
+    def _hold_active(self) -> bool:
+        if not self._hold:
+            return False
+        if time.monotonic() <= self._hold_until:
+            return True
+        self._hold = False
+        self._hold_until = 0.0
+        self.get_logger().warn("navigation hold timed out")
+        return False
 
     def on_scan(self, msg: LaserScan):
         if not self._scan_seen:
@@ -314,6 +351,11 @@ class NavigationNode(Node):
             if self.emergency_stop:
                 self._publish_zero()
                 return False, "emergency stop", self._current_pose()
+            if self._hold_active():
+                # 识别确认期间只发零速，绝不继续下发导航速度。
+                self._publish_zero()
+                time.sleep(0.05)
+                continue
             if (now - started) > goal.timeout_sec:
                 self._publish_zero()
                 return False, f"timeout after {goal.timeout_sec:.0f}s", self._current_pose()

@@ -6,6 +6,7 @@ float64 max_duration
 float64 standoff_distance
 bool explore_if_not_found
 bool save_map
+bool stop_on_target
 ---
 # Result
 bool found

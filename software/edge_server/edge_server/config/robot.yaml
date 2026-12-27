@@ -454,6 +454,8 @@ edge_server:
     standoff_distance: 0.6
     explore_if_not_found: true
     save_map: false
+    # 找物：看到候选目标立刻原地停下确认，确认后保持原地不靠近
+    stop_on_target: true
     announce_start: true
     announce_milestones: true
     announce_progress_sec: 30.0

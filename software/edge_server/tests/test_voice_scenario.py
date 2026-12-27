@@ -75,6 +75,7 @@ def test_find_object_success_flow():
     assert [e.kind for e in effects] == ["speak", "start_search"]
     assert effects[0].text == "好的，我去找拖鞋。"
     assert effects[1].target_label == "slipper"
+    assert effects[1].params["stop_on_target"] is True
     assert scenario.active
     assert scenario.status(101.0)["state"] == "searching"
 

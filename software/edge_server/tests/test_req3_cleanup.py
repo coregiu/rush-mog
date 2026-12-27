@@ -113,11 +113,13 @@ def test_action_goal_factory_fields():
         min_confidence=defaults.search_min_confidence,
         max_duration=defaults.search_max_duration,
         standoff_distance=defaults.search_standoff_distance,
+        stop_on_target=True,
     )
     assert search.task_id == "t1"
     assert search.target_label == "cup"
     assert search.min_confidence == 0.5
     assert search.standoff_distance == 0.6
+    assert search.stop_on_target is True
 
     explore = build_explore_goal(mission_id="m1")
     assert explore.mission_id == "m1"
@@ -133,10 +135,11 @@ def test_action_goal_factory_fields():
 
     built = build_action_goal(
         "search.object",
-        {"task_id": "t2", "target_label": "bottle"},
+        {"task_id": "t2", "target_label": "bottle", "stop_on_target": True},
         defaults=defaults,
     )
     assert built.task_id == "t2"
     assert built.target_label == "bottle"
+    assert built.stop_on_target is True
     with pytest.raises(ValueError):
         build_action_goal("unknown.skill", {})

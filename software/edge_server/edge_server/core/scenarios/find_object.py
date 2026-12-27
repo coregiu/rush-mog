@@ -54,6 +54,8 @@ class FindObjectConfig:
     standoff_distance: float = 0.6
     explore_if_not_found: bool = True
     save_map: bool = False
+    # 找物场景：看到候选目标就原地停下确认，确认后不靠近，保持原地。
+    stop_on_target: bool = True
     announce_start: bool = True
     announce_milestones: bool = True
     announce_progress_sec: float = 30.0
@@ -198,6 +200,7 @@ class FindObjectScenario(ScenarioBase):
                     "standoff_distance": self.cfg.standoff_distance,
                     "explore_if_not_found": self.cfg.explore_if_not_found,
                     "save_map": self.cfg.save_map,
+                    "stop_on_target": self.cfg.stop_on_target,
                     "task_id": self._search_id,
                 },
             )

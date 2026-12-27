@@ -32,6 +32,7 @@ class ActionGoalDefaults:
     search_standoff_distance: float = DEFAULT_SEARCH_STANDOFF_DISTANCE
     search_explore_if_not_found: bool = True
     search_save_map: bool = False
+    search_stop_on_target: bool = False
     explore_max_duration: float = DEFAULT_EXPLORE_MAX_DURATION
     explore_target_coverage: float = DEFAULT_EXPLORE_TARGET_COVERAGE
     nav_tolerance_xy: float = DEFAULT_NAV_TOLERANCE_XY
@@ -53,6 +54,7 @@ def build_search_object_goal(
     standoff_distance: float = DEFAULT_SEARCH_STANDOFF_DISTANCE,
     explore_if_not_found: bool = True,
     save_map: bool = False,
+    stop_on_target: bool = False,
 ):
     from custom_msgs.action import SearchObject
 
@@ -64,6 +66,7 @@ def build_search_object_goal(
     goal.standoff_distance = float(standoff_distance)
     goal.explore_if_not_found = bool(explore_if_not_found)
     goal.save_map = bool(save_map)
+    goal.stop_on_target = bool(stop_on_target)
     return goal
 
 
@@ -138,6 +141,9 @@ def build_action_goal(
                 )
             ),
             save_map=bool(data.get("save_map", cfg.search_save_map)),
+            stop_on_target=bool(
+                data.get("stop_on_target", cfg.search_stop_on_target)
+            ),
         )
     if skill == "search.explore":
         return build_explore_goal(

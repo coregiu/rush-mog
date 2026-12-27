@@ -86,6 +86,7 @@ edge_server:
     standoff_distance: 0.6
     explore_if_not_found: true
     save_map: false
+    stop_on_target: true
     announce_start: true
     announce_milestones: true
     announce_progress_sec: 30.0

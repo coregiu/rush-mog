@@ -284,6 +284,40 @@ def test_search_coordinator_explores_then_finds():
     assert coord.state == SearchState.FOUND
 
 
+def test_search_coordinator_stop_on_target_holds_position():
+    cfg = SearchConfig(
+        confirm_hits=2,
+        confirm_time=0.4,
+        stop_on_target=True,
+        replan_delay=0.0,
+    )
+    coord = SearchCoordinator(cfg, target_label="cup", now=0.0, max_duration=100.0)
+    coord.update_pose(Pose2D(0.0, 0.0, 0.0, "map"))
+    coord.update_map(0.2, [Frontier(2.0, 0.0, 10)], now=0.0)
+    decision = coord.decide(1.0)
+    assert decision.action == "navigate"
+    coord.update_nav(active=True)
+
+    # 第一帧候选目标：未满足确认条件，但必须原地停住并取消探索导航。
+    coord.update_track(_track("trk_1", "cup", 2.0, 0.0, hits=1, now=1.2))
+    assert coord.should_hold_for_confirmation() is True
+    decision = coord.decide(1.2)
+    assert decision.action == "cancel"
+    assert coord.state == SearchState.CONFIRMING
+
+    coord.update_nav(active=False, result="canceled", now=1.3)
+    decision = coord.decide(1.3)
+    assert decision.action == "wait"
+
+    # 原地确认完成后直接 FOUND，不再下发 approach 导航。
+    coord.update_pose(Pose2D(1.4, 0.0, 0.0, "map"))
+    coord.update_track(_track("trk_1", "cup", 2.0, 0.0, hits=2, now=1.6))
+    decision = coord.decide(1.6)
+    assert decision.action == "found"
+    assert coord.state == SearchState.FOUND
+    assert "holding position" in coord.detail
+
+
 def test_search_coordinator_blacklists_failed_frontier():
     cfg = SearchConfig(replan_delay=0.0, blacklist_sec=30.0)
     coord = SearchCoordinator(cfg, target_label="cup", now=0.0, max_duration=100.0)

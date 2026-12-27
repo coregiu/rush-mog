@@ -22,6 +22,7 @@ from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalRespons
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
+from std_msgs.msg import Bool
 
 from edge_server.core.action_goals import build_navigate_goal
 from edge_server.core.object_search import SearchConfig, SearchCoordinator, SearchState
@@ -72,11 +73,13 @@ class ObjectSearchNode(Node):
             min_confidence=float(cfg.get("min_confidence", 0.5)),
             explore_coverage=self.default_target_coverage,
             max_approach_failures=int(cfg.get("max_approach_failures", 3)),
+            stop_on_target=bool(cfg.get("stop_on_target", False)),
         )
         self.rate = max(1.0, float(cfg.get("rate_hz", 5.0)))
 
         self.pub_status = self.create_publisher(SearchStatus, "/center/search_status", 10)
         self.pub_nav_zero = self.create_publisher(Twist, "/nav/cmd_vel", 10)
+        self.pub_nav_hold = self.create_publisher(Bool, "/nav/hold", 10)
         self._cb_group = ReentrantCallbackGroup()
         self.create_subscription(MapInfo, "/center/map_info", self.on_map_info, 10)
         self.create_subscription(
@@ -142,6 +145,10 @@ class ObjectSearchNode(Node):
         self._nav_result: str | None = None
         self._nav_result_goal: Pose2D | None = None
         self._nav_deadline = 0.0
+        self._nav_hold = False
+        self._nav_cancel_until = 0.0
+        self._active_target_label = ""
+        self._wake_event = threading.Event()
         self._last_feedback = 0.0
         self._steady_clock = create_steady_clock()
         self.get_logger().info("object_search_node started")
@@ -183,9 +190,13 @@ class ObjectSearchNode(Node):
             and self._pose.frame_id in ("map", "odom")
             else None
         )
+        active_label = self._active_target_label
         for det in msg.detections:
             if det.confidence < self.cfg_search.min_confidence:
                 continue
+            if active_label and det.label == active_label:
+                # 搜索循环正在 sleep 时也立即唤醒，候选目标出现后马上刹车。
+                self._wake_event.set()
             position = None
             frame = ""
             if det.position_frame in ("map", "odom"):
@@ -277,6 +288,7 @@ class ObjectSearchNode(Node):
             standoff_distance=float(
                 request.standoff_distance or self.cfg_search.standoff_distance
             ),
+            stop_on_target=bool(getattr(request, "stop_on_target", False)),
         )
         coordinator = SearchCoordinator(
             cfg,
@@ -326,6 +338,9 @@ class ObjectSearchNode(Node):
         self._tracks.clear()
         self._nav_result = None
         self._nav_active = False
+        self._nav_cancel_until = 0.0
+        self._active_target_label = coordinator.target_label
+        self._wake_event.clear()
         started = time.monotonic()
         success = False
         info = "canceled"
@@ -354,31 +369,53 @@ class ObjectSearchNode(Node):
                 coordinator.update_map(self._known_ratio(), self._frontiers, now=now)
                 coordinator.update_track(self._best_track(coordinator.target_label))
 
+                # 候选目标一出现就硬停：等待旧导航取消完成期间也保持零速。
+                hold = bool(
+                    coordinator.should_hold_for_confirmation()
+                    or now < self._nav_cancel_until
+                )
                 decision = coordinator.decide(now)
                 if decision.action in ("navigate", "approach"):
-                    if not self._nav_active and decision.goal is not None:
+                    if hold:
+                        self._apply_nav_hold(True)
+                    elif not self._nav_active and decision.goal is not None:
+                        self._apply_nav_hold(False)
                         remaining = max(10.0, coordinator.max_duration - (now - started))
                         self._send_nav_goal(decision.goal, remaining)
+                    else:
+                        self._apply_nav_hold(False)
                 elif decision.action == "cancel":
+                    self._apply_nav_hold(hold)
                     self._cancel_nav()
                     coordinator.update_nav(active=False, result="canceled", now=now)
                 elif decision.action == "found":
+                    self._apply_nav_hold(hold)
                     success = True
                     info = decision.reason
                     break
                 elif decision.action == "failed":
+                    self._apply_nav_hold(hold)
                     success = False
                     info = decision.reason
                     break
+                else:
+                    self._apply_nav_hold(hold)
 
                 self._publish_status(coordinator, now)
                 self._publish_feedback(goal_handle, coordinator, explore_only, now)
-                time.sleep(1.0 / self.rate)
+                self._wake_event.wait(1.0 / self.rate)
+                self._wake_event.clear()
 
             if save_map and success:
                 self._save_map()
         finally:
             self._cancel_nav()
+            if self._nav_hold:
+                remaining = self._nav_cancel_until - time.monotonic()
+                if remaining > 0.0:
+                    time.sleep(min(0.3, remaining))
+            self._apply_nav_hold(False)
+            self._active_target_label = ""
             self._publish_status(coordinator, time.monotonic())
             with self._lock:
                 self._active = False
@@ -470,16 +507,46 @@ class ObjectSearchNode(Node):
 
     def _cancel_nav(self):
         handle = self._nav_goal_handle
+        future = self._nav_future
+        was_active = bool(
+            handle is not None or future is not None or self._nav_active
+        )
         self._nav_goal_handle = None
         self._nav_future = None
         self._nav_result_future = None
         self._nav_active = False
+        if was_active:
+            # 留出导航节点处理 cancel 的时间，期间保持 hold，避免又发出一帧非零速度。
+            self._nav_cancel_until = time.monotonic() + 0.3
         if handle is not None:
             try:
                 handle.cancel_goal_async()
             except Exception:  # noqa: BLE001
                 pass
+        elif future is not None and not future.done():
+            future.add_done_callback(self._cancel_late_nav)
         self.pub_nav_zero.publish(Twist())
+
+    def _cancel_late_nav(self, future):
+        """goal 在取消请求之后才被接受时，补发一次取消。"""
+        try:
+            handle = future.result()
+            if handle is not None and handle.accepted:
+                handle.cancel_goal_async()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _apply_nav_hold(self, hold: bool):
+        hold = bool(hold)
+        if hold == self._nav_hold:
+            if hold:
+                self.pub_nav_hold.publish(Bool(data=True))
+                self.pub_nav_zero.publish(Twist())
+            return
+        self._nav_hold = hold
+        self.pub_nav_hold.publish(Bool(data=hold))
+        if hold:
+            self.pub_nav_zero.publish(Twist())
 
     # ---------------------------------------------------------------- helpers
     def _map_ready(self) -> bool:

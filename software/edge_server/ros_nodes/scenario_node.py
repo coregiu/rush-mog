@@ -113,6 +113,7 @@ class ScenarioNode(Node):
                 scenario_cfg.get("explore_if_not_found", True)
             ),
             save_map=bool(scenario_cfg.get("save_map", False)),
+            stop_on_target=flag(scenario_cfg, "stop_on_target", True),
             announce_start=bool(scenario_cfg.get("announce_start", True)),
             announce_milestones=bool(
                 scenario_cfg.get("announce_milestones", True)
