@@ -6,8 +6,8 @@
 // 也不再分别直连 /cmd 或旧的场景/语音适配接口。
 //
 // 命令框下方只在 command-status 中展示最新一次执行结果；
-// 任务执行期间才轮询 /api/scenario 与 /api/events 获取最新过程/播报，
-// 任务结束或没有任务时立即停止 events 轮询。
+// 任务执行期间通过 GET /api/stream（SSE）实时接收 scenario/event；
+// EventSource 不可用或断线时用 GET /api/task-state 轮询兜底。
 
 const commandForm = document.getElementById('command-form');
 const commandInput = document.getElementById('command-input');
@@ -15,6 +15,8 @@ const commandStatus = document.getElementById('command-status');
 
 const COMMAND_API = '/api/command';
 const SCENARIO_STATUS_API = '/api/scenario';
+const TASK_STATE_API = '/api/task-state';
+const EVENT_STREAM_API = '/api/stream';
 const EVENTS_API = '/api/events?limit=10';
 
 const ACTIVE_SCENARIO_STATES = new Set([
@@ -25,12 +27,17 @@ const ACTIVE_SCENARIO_STATES = new Set([
 
 let commandBusy = false;
 let commandAbort = null;
-let taskPollTimer = null;
-let taskPollBusy = false;
-let taskPollCount = 0;
+
 let taskRequestId = '';
 let taskSeenActive = false;
-let taskEndChecks = 0;
+let taskActive = false;
+let taskEndedAt = 0;
+let taskRecentEvents = [];
+let taskFallbackTimer = null;
+let taskFallbackBusy = false;
+let taskStream = null;
+let taskStreamReady = false;
+let taskStreamFailures = 0;
 
 function setCommandStatus(text) {
     if (commandStatus) {
@@ -226,44 +233,53 @@ function formatLatestEvent(event) {
     return '';
 }
 
-async function fetchLatestEventResult() {
-    try {
-        const response = await fetch(EVENTS_API, { cache: 'no-store' });
-        if (!response.ok) return '';
-        const payload = await response.json();
-        const events = Array.isArray(payload && payload.events) ? payload.events : [];
-        const candidates = [];
-        events.forEach((event, index) => {
-            const text = formatLatestEvent(event);
-            if (!text) return;
-            candidates.push({
-                event,
-                index,
-                text,
-                ts: Number(event && event.ts_ms) || 0,
-            });
+function latestEventResult(events) {
+    const candidates = [];
+    (Array.isArray(events) ? events : []).forEach((event, index) => {
+        const text = formatLatestEvent(event);
+        if (!text) return;
+        candidates.push({
+            event,
+            index,
+            text,
+            ts: Number(event && event.ts_ms) || 0,
         });
-        if (!candidates.length) return '';
-        candidates.sort((a, b) => (
-            (b.ts - a.ts) || (a.index - b.index)
-        ));
-        const newest = candidates[0];
-        const newestKind = String((newest.event && newest.event.kind) || '').toLowerCase();
-        // 场景状态事件（如 succeeded/failed）可能比最后一句播报晚几百毫秒到达；
-        // 此时优先展示紧邻的语音播报，保留“找到人 + 距离”的完整结果。
-        const speech = candidates.find((item) => isSpeechEvent(item.event));
-        if (
-            speech
-            && (newestKind === 'voice' || newestKind === 'scenario')
-            && Math.abs(newest.ts - speech.ts) <= 3000
-        ) {
-            return speech.text;
-        }
-        return newest.text;
-    } catch (error) {
-        // 网络抖动时保留当前 command-status
+    });
+    if (!candidates.length) return '';
+    candidates.sort((a, b) => (
+        (b.ts - a.ts) || (a.index - b.index)
+    ));
+    const newest = candidates[0];
+    const newestKind = String((newest.event && newest.event.kind) || '').toLowerCase();
+    // 场景状态事件（如 succeeded/failed）可能比最后一句播报晚几百毫秒到达；
+    // 此时优先展示紧邻的语音播报，保留“找到人 + 距离”的完整结果。
+    const speech = candidates.find((item) => isSpeechEvent(item.event));
+    if (
+        speech
+        && (newestKind === 'voice' || newestKind === 'scenario')
+        && Math.abs(newest.ts - speech.ts) <= 3000
+    ) {
+        return speech.text;
     }
-    return '';
+    return newest.text;
+}
+
+function rememberTaskEvent(event) {
+    if (!event || typeof event !== 'object') return;
+    const eventId = Number(event.id) || 0;
+    if (eventId && taskRecentEvents.some((item) => Number(item && item.id) === eventId)) {
+        return;
+    }
+    taskRecentEvents.unshift(event);
+    if (taskRecentEvents.length > 12) taskRecentEvents.length = 12;
+}
+
+function mergeTaskEvents(events) {
+    const list = Array.isArray(events) ? events : [];
+    // 接口返回最新在前；从旧到新插入，最终仍保持最新在前。
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+        rememberTaskEvent(list[index]);
+    }
 }
 
 function scenarioStateText(scenario) {
@@ -288,105 +304,200 @@ function scenarioStateText(scenario) {
     return '';
 }
 
-function stopTaskMonitoring() {
-    if (taskPollTimer) {
-        clearTimeout(taskPollTimer);
-        taskPollTimer = null;
-    }
-    taskPollBusy = false;
-    taskPollCount = 0;
-    taskRequestId = '';
-    taskSeenActive = false;
-    taskEndChecks = 0;
+function scenarioMismatch(scenario) {
+    if (!taskRequestId) return false;
+    const requestId = String((scenario && scenario.last_request_id) || '');
+    return Boolean(requestId) && requestId !== taskRequestId;
 }
 
-function scheduleTaskPoll(delay) {
-    if (taskPollTimer) {
-        clearTimeout(taskPollTimer);
-    }
-    taskPollTimer = setTimeout(pollTaskStatus, delay);
-}
-
-async function pollTaskStatus() {
-    if (taskPollBusy) return;
-    taskPollBusy = true;
-    taskPollCount += 1;
-    if (taskPollCount > 240) { // 最长约 6 分钟
-        taskPollBusy = false;
-        stopTaskMonitoring();
+function applyTaskScenario(payload) {
+    const scenario = payload && payload.scenario;
+    if (!scenario) return;
+    if (scenarioMismatch(scenario)) return;
+    if (scenarioIsActive(scenario)) {
+        taskActive = true;
+        taskSeenActive = true;
+        taskEndedAt = 0;
+        const latest = latestEventResult(taskRecentEvents);
+        const text = latest || scenarioStateText(scenario);
+        if (text) setCommandStatus(text);
         return;
     }
+    if (!taskActive && !taskSeenActive && !taskRequestId) return;
+    const latest = latestEventResult(taskRecentEvents);
+    const fallback = scenarioStateText(scenario);
+    if (latest) {
+        setCommandStatus(latest);
+    } else if (fallback) {
+        setCommandStatus(fallback);
+    }
+    taskActive = false;
+    taskSeenActive = false;
+    taskRequestId = '';
+    taskEndedAt = Date.now();
+    if (!taskStreamReady) scheduleTaskFallback(700);
+}
+
+function applyTaskEvent(event) {
+    if (!event || typeof event !== 'object') return;
+    rememberTaskEvent(event);
+    if (!taskActive && !taskSeenActive && !taskRequestId) {
+        // 任务终态后短暂窗口内继续接收最后一句语音播报。
+        if (!taskEndedAt || Date.now() - taskEndedAt > 3000) return;
+        const kind = String(event.kind || '').toLowerCase();
+        if (!isSpeechEvent(event) && kind !== 'scenario' && kind !== 'voice') return;
+    }
+    const latest = latestEventResult(taskRecentEvents);
+    if (latest) setCommandStatus(latest);
+}
+
+function clearTaskFallback() {
+    if (taskFallbackTimer) {
+        clearTimeout(taskFallbackTimer);
+        taskFallbackTimer = null;
+    }
+    taskFallbackBusy = false;
+}
+
+function scheduleTaskFallback(delay) {
+    if (taskFallbackTimer) {
+        clearTimeout(taskFallbackTimer);
+    }
+    taskFallbackTimer = setTimeout(() => {
+        taskFallbackTimer = null;
+        pollTaskFallback().catch(() => {});
+    }, delay);
+}
+
+async function fetchTaskSnapshot() {
     try {
-        const response = await fetch(SCENARIO_STATUS_API, { cache: 'no-store' });
-        if (!response.ok) {
-            scheduleTaskPoll(2000);
-            return;
-        }
-        const payload = await response.json();
-        const scenario = payload && payload.scenario;
-        if (!scenario) {
-            scheduleTaskPoll(2000);
-            return;
-        }
-        const active = scenarioIsActive(scenario);
-        const sameRequest = !taskRequestId
-            || !scenario.last_request_id
-            || scenario.last_request_id === taskRequestId;
-        if (!sameRequest && !active && !taskSeenActive) {
-            // 新指令刚转发，场景状态还没切换到新 request_id；再等几次。
-            if (taskPollCount < 6) {
-                scheduleTaskPoll(1000);
-            } else {
-                stopTaskMonitoring();
-            }
-            return;
-        }
-        if (active) {
-            taskSeenActive = true;
-            taskEndChecks = 0;
-            const latest = await fetchLatestEventResult();
-            if (latest) {
-                setCommandStatus(latest);
-            } else {
-                const text = scenarioStateText(scenario);
-                if (text) setCommandStatus(text);
-            }
-            scheduleTaskPoll(1500);
-        } else {
-            // 任务已结束/取消：再等一小段时间补抓最后一句播报（如“找到人了，
-            // 就在前面大约 0.7 米”），抓到后立即停止 events 轮询。
-            const latest = await fetchLatestEventResult();
-            const fallback = scenarioStateText(scenario);
-            if (latest) {
-                setCommandStatus(latest);
-            } else if (fallback) {
-                setCommandStatus(fallback);
-            }
-            taskEndChecks += 1;
-            if (taskEndChecks < 2) {
-                scheduleTaskPoll(700);
-            } else {
-                stopTaskMonitoring();
-            }
+        const response = await fetch(TASK_STATE_API, { cache: 'no-store' });
+        if (response.ok) return await response.json();
+        if (response.status !== 404) {
+            throw new Error(`HTTP ${response.status}`);
         }
     } catch (error) {
-        if (taskPollCount < 20) {
-            scheduleTaskPoll(2000);
-        } else {
-            stopTaskMonitoring();
+        if (!error || String(error.message || '').indexOf('404') === -1) {
+            throw error;
         }
-    } finally {
-        taskPollBusy = false;
     }
+    // 兼容旧版 Edge Server：退回两个独立快照接口。
+    const [scenarioResponse, eventsResponse] = await Promise.all([
+        fetch(SCENARIO_STATUS_API, { cache: 'no-store' }),
+        fetch(EVENTS_API, { cache: 'no-store' }),
+    ]);
+    if (!scenarioResponse.ok) {
+        throw new Error(`HTTP ${scenarioResponse.status}`);
+    }
+    const scenario = await scenarioResponse.json();
+    let events = { events: [] };
+    if (eventsResponse.ok) {
+        try { events = await eventsResponse.json(); } catch (error) { events = { events: [] }; }
+    }
+    return { ok: true, scenario, events };
+}
+
+async function pollTaskFallback() {
+    if (taskFallbackBusy) return;
+    taskFallbackBusy = true;
+    try {
+        const payload = await fetchTaskSnapshot();
+        const scenarioEnvelope = payload && payload.scenario;
+        const eventsPayload = payload && payload.events;
+        if (eventsPayload && Array.isArray(eventsPayload.events)) {
+            mergeTaskEvents(eventsPayload.events);
+        }
+        if (scenarioEnvelope && scenarioEnvelope.scenario) {
+            applyTaskScenario(scenarioEnvelope);
+        }
+    } catch (error) {
+        // 网络抖动时保留当前 command-status，下一轮继续。
+    } finally {
+        taskFallbackBusy = false;
+    }
+    const keep = taskActive
+        || Boolean(taskRequestId)
+        || taskSeenActive
+        || Boolean(taskEndedAt && Date.now() - taskEndedAt < 1800);
+    if (keep) {
+        scheduleTaskFallback(1200);
+    }
+}
+
+function stopTaskMonitoring() {
+    clearTaskFallback();
+    taskRequestId = '';
+    taskSeenActive = false;
+    taskActive = false;
+    taskEndedAt = 0;
+    taskRecentEvents = [];
 }
 
 function startTaskMonitoring(requestId = '') {
-    stopTaskMonitoring();
+    clearTaskFallback();
     taskRequestId = String(requestId || '');
-    taskPollCount = 0;
     taskSeenActive = false;
-    taskEndChecks = 0;
-    scheduleTaskPoll(600);
+    taskActive = false;
+    taskEndedAt = 0;
+    taskRecentEvents = [];
+    if (!taskStreamReady) {
+        scheduleTaskFallback(600);
+    }
+}
+
+// ==================== EventSource 优先 / 轮询兜底 ====================
+function stopTaskStream() {
+    const source = taskStream;
+    taskStream = null;
+    taskStreamReady = false;
+    if (source) {
+        try { source.close(); } catch (error) { /* ignore */ }
+    }
+}
+
+function startTaskStream() {
+    stopTaskStream();
+    taskStreamFailures = 0;
+    if (typeof window.EventSource !== 'function') return;
+    let source = null;
+    try {
+        source = new window.EventSource(EVENT_STREAM_API);
+    } catch (error) {
+        return;
+    }
+    taskStream = source;
+    source.onopen = () => {
+        if (taskStream !== source) return;
+        taskStreamReady = true;
+        taskStreamFailures = 0;
+        clearTaskFallback();
+    };
+    source.addEventListener('scenario', (event) => {
+        if (taskStream !== source) return;
+        let payload = null;
+        try { payload = JSON.parse(String(event.data || '')); } catch (error) { return; }
+        if (payload) applyTaskScenario(payload);
+    });
+    source.addEventListener('event', (event) => {
+        if (taskStream !== source) return;
+        let payload = null;
+        try { payload = JSON.parse(String(event.data || '')); } catch (error) { return; }
+        if (payload) applyTaskEvent(payload);
+    });
+    source.onerror = () => {
+        if (taskStream !== source) return;
+        // EventSource 默认会自动重连；断线期间用 /api/task-state 轮询兜底。
+        taskStreamReady = false;
+        taskStreamFailures += 1;
+        if (
+            taskActive
+            || taskSeenActive
+            || taskRequestId
+            || (taskEndedAt && Date.now() - taskEndedAt < 3000)
+        ) {
+            scheduleTaskFallback(800);
+        }
+    };
 }
 
 // 页面 Stop 键（index.html 的全局 stop）也会取消正在轮询的任务，
@@ -400,18 +511,30 @@ window.addEventListener('rush-stop', () => {
     setCommandStatus('⏹ 已停止全部指令');
 });
 
-// 页面打开时仅检查一次场景状态；已有任务在执行才启动轮询，空闲时不调用 events。
+startTaskStream();
+
+// 页面打开时检查一次任务快照（/api/task-state，旧服务回退 /api/scenario），
+// 已有任务在执行才展示最新过程；空闲时不轮询。
 (async function resumeActiveTask() {
     try {
-        const response = await fetch(SCENARIO_STATUS_API, { cache: 'no-store' });
-        if (!response.ok) return;
-        const payload = await response.json();
-        const scenario = payload && payload.scenario;
-        if (scenarioIsActive(scenario)) {
-            startTaskMonitoring(scenario.last_request_id || '');
+        const payload = await fetchTaskSnapshot();
+        const scenarioEnvelope = payload && payload.scenario;
+        const scenario = scenarioEnvelope && scenarioEnvelope.scenario;
+        const eventsPayload = payload && payload.events;
+        if (eventsPayload && Array.isArray(eventsPayload.events)) {
+            mergeTaskEvents(eventsPayload.events);
+        }
+        if (scenario && scenarioIsActive(scenario)) {
+            taskRequestId = String(scenario.last_request_id || '');
+            taskActive = true;
+            taskSeenActive = true;
+            const latest = latestEventResult(taskRecentEvents);
+            const text = latest || scenarioStateText(scenario);
+            if (text) setCommandStatus(text);
+            if (!taskStreamReady) scheduleTaskFallback(1200);
         }
     } catch (error) {
-        // 空闲/离线时保持初始提示，不轮询
+        // 空闲/离线时保持初始提示，不轮询。
     }
 })();
 
