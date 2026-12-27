@@ -268,6 +268,19 @@ class EdgeServerNode(Node):
         self._health_lock = threading.Lock()
         self._jpeg_lock = threading.Lock()
         self._params_lock = threading.Lock()
+        # 回调组隔离：控制/安全/命令/各设备定时器互不排队。未显式指定时
+        # 所有订阅和 timer 都落在节点默认的 MutuallyExclusiveCallbackGroup，
+        # 一次 vcgencmd/pactl 阻塞就会拖住 /cmd_vel 等安全路径。
+        self._control_group = MutuallyExclusiveCallbackGroup()
+        self._safety_group = MutuallyExclusiveCallbackGroup()
+        self._command_group = MutuallyExclusiveCallbackGroup()
+        self._odom_group = MutuallyExclusiveCallbackGroup()
+        self._status_group = MutuallyExclusiveCallbackGroup()
+        self._keepalive_group = MutuallyExclusiveCallbackGroup()
+        self._speaker_group = MutuallyExclusiveCallbackGroup()
+        self._power_group = MutuallyExclusiveCallbackGroup()
+        self._health_group = MutuallyExclusiveCallbackGroup()
+        self._radar_group = MutuallyExclusiveCallbackGroup()
 
         self.telemetry = BodyTelemetry()
         self._last_uptime_ms: Optional[int] = None
@@ -281,6 +294,14 @@ class EdgeServerNode(Node):
         self._ros_command_at = 0.0
         self._health_cache: Optional[dict] = None
         self._health_cache_at = 0.0
+        self._health_refresh_wakeup = threading.Event()
+        self._health_stop_event = threading.Event()
+        self._health_worker = threading.Thread(
+            target=self._health_loop,
+            name="edge-health-refresh",
+            daemon=True,
+        )
+        self._health_worker.start()
         self._jpeg_seq = 0
         self._jpeg_bytes: Optional[bytes] = None
         self._jpeg_at = 0.0
@@ -386,6 +407,7 @@ class EdgeServerNode(Node):
             self.speaker.say_topic,
             self.on_say,
             10,
+            callback_group=self._command_group,
         )
         self.pub_audio_status = self.create_publisher(
             String,
@@ -434,12 +456,14 @@ class EdgeServerNode(Node):
             self.command_result_topic,
             self.on_command_result,
             10,
+            callback_group=self._command_group,
         )
         self.create_subscription(
             NavStatus,
             self.nav_status_topic,
             self.on_nav_status,
             10,
+            callback_group=self._command_group,
         )
         voice_status_qos = QoSProfile(
             depth=1,
@@ -451,8 +475,12 @@ class EdgeServerNode(Node):
             self.scenario_status_topic,
             self.on_scenario_status,
             voice_status_qos,
+            callback_group=self._command_group,
         )
+        # 电源采样默认后台线程执行，status() 只读缓存，不再阻塞 ROS/HTTP 线程。
+        power_cfg.setdefault("async_refresh", True)
         self.power = PowerMonitor(power_cfg)
+        self.power.start()
         self.power_status_topic = str(
             power_cfg.get("status_topic", "/body/power_status")
             or "/body/power_status"
@@ -521,9 +549,19 @@ class EdgeServerNode(Node):
         self.pub_joint = self.create_publisher(JointState, "/joint_states", 20)
         self.pub_status = self.create_publisher(String, "/base/status", 10)
         self.pub_cliff = self.create_publisher(String, "/body/cliff_status", 10)
-        self.create_subscription(Twist, "/cmd_vel", self.on_cmd_vel, 10)
         self.create_subscription(
-            SafetyState, "/center/safety_state", self.on_safety, 10
+            Twist,
+            "/cmd_vel",
+            self.on_cmd_vel,
+            10,
+            callback_group=self._control_group,
+        )
+        self.create_subscription(
+            SafetyState,
+            "/center/safety_state",
+            self.on_safety,
+            10,
+            callback_group=self._safety_group,
         )
         self.tf_broadcaster = TransformBroadcaster(self) if self.publish_tf else None
 
@@ -656,18 +694,21 @@ class EdgeServerNode(Node):
                 str(radar_cfg.get("map_topic", "/map") or "/map"),
                 self.on_radar_map,
                 map_qos,
+                callback_group=self._radar_group,
             )
             self.create_subscription(
                 LaserScan,
                 str(radar_cfg.get("scan_topic", "/scan") or "/scan"),
                 self.on_radar_scan,
                 qos_profile_sensor_data,
+                callback_group=self._radar_group,
             )
             self.create_subscription(
                 PoseWithCovarianceStamped,
                 str(radar_cfg.get("pose_topic", "/center/pose") or "/center/pose"),
                 self.on_radar_pose,
                 10,
+                callback_group=self._radar_group,
             )
             self.get_logger().info("radar map: /map + /scan -> /api/radar")
 
@@ -675,36 +716,43 @@ class EdgeServerNode(Node):
         self._odom_timer = self.create_timer(
             1.0 / max(5.0, float(base_cfg.get("odom_rate_hz", 20.0))),
             self.on_odom_timer,
+            callback_group=self._odom_group,
             clock=self._steady_clock,
         )
         self._status_timer = self.create_timer(
             1.0,
             self.on_status_timer,
+            callback_group=self._status_group,
             clock=self._steady_clock,
         )
         self._keepalive_timer = self.create_timer(
             0.1,
             self.on_keepalive_timer,
+            callback_group=self._keepalive_group,
             clock=self._steady_clock,
         )
         self._speaker_timer = self.create_timer(
             1.0 / max(0.1, self.speaker.status_rate_hz),
             self.on_speaker_timer,
+            callback_group=self._speaker_group,
             clock=self._steady_clock,
         )
         self._power_timer = self.create_timer(
             1.0 / self.power_status_rate_hz,
             self.on_power_timer,
+            callback_group=self._power_group,
             clock=self._steady_clock,
         )
         self._cam_stat_timer = self.create_timer(
             5.0,
             self.on_camera_stats_timer,
+            callback_group=self._status_group,
             clock=self._steady_clock,
         )
         self._health_stream_timer = self.create_timer(
             5.0,
             self.on_health_stream_timer,
+            callback_group=self._health_group,
             clock=self._steady_clock,
         )
         self.speaker.start()
@@ -1007,7 +1055,8 @@ class EdgeServerNode(Node):
             return
         payload = self.speaker.status()
         if payload.get("connected") and not self.microphone.supported:
-            self.microphone.refresh_capabilities()
+            # pactl list cards 放到后台线程，不在 ROS 定时器里阻塞。
+            self.microphone.schedule_capability_refresh()
         mic_payload = self.microphone.status()
         payload["microphone"] = mic_payload
         self.pub_audio_status.publish(
@@ -2242,11 +2291,7 @@ class EdgeServerNode(Node):
         """SSE ``health`` 快照/变化事件共用的摘要结构。"""
         return {"ok": True, "ros": self._ros_health()}
 
-    def _ros_health(self) -> Optional[dict]:
-        now = time.monotonic()
-        with self._health_lock:
-            if self._health_cache is not None and (now - self._health_cache_at) < 1.5:
-                return self._health_cache
+    def _fetch_ros_health(self) -> Optional[dict]:
         url = str(
             (self.cfg.get("edge") or {}).get("ros_health_url") or ""
         ) or edge_health_url()
@@ -2259,10 +2304,29 @@ class EdgeServerNode(Node):
                 parsed = payload
         except Exception:  # noqa: BLE001
             parsed = None
-        with self._health_lock:
-            self._health_cache = parsed
-            self._health_cache_at = now
         return parsed
+
+    def _health_loop(self) -> None:
+        """后台刷新 ROS health 缓存，HTTP/ROS 线程只读缓存不发起网络请求。"""
+        while not self._health_stop_event.is_set():
+            parsed = self._fetch_ros_health()
+            now = time.monotonic()
+            with self._health_lock:
+                self._health_cache = parsed
+                self._health_cache_at = now
+            if self._health_stop_event.is_set():
+                break
+            self._health_refresh_wakeup.wait(timeout=1.5)
+            self._health_refresh_wakeup.clear()
+
+    def _ros_health(self) -> Optional[dict]:
+        now = time.monotonic()
+        with self._health_lock:
+            cached = self._health_cache
+            cache_at = self._health_cache_at
+        if cached is None or (now - cache_at) >= 1.5:
+            self._health_refresh_wakeup.set()
+        return cached
 
     def local_modules(self) -> List[dict]:
         health = self._ros_health()
@@ -2615,6 +2679,18 @@ class EdgeServerNode(Node):
     # ------------------------------------------------------------- lifecycle
     def destroy_node(self) -> None:
         try:
+            self._health_stop_event.set()
+            self._health_refresh_wakeup.set()
+            worker = self._health_worker
+            if worker is not None and worker.is_alive():
+                worker.join(timeout=1.0)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.power.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             self._cancel_auto_stop()
         except Exception:  # noqa: BLE001
             pass
@@ -2685,9 +2761,9 @@ def _param(key, label, value_literal, value_type, group, editable, unit, minimum
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = EdgeServerNode()
-    # 相机订阅在独立 callback group；用 2 线程 executor，1 Hz 的电源/音箱
-    # 阻塞回调（vcgencmd/pactl 子进程）不再拖住相机回调。
-    executor = MultiThreadedExecutor(num_threads=2)
+    # 控制/安全/命令/相机/雷达/电源/音箱/健康各自独立 callback group；
+    # 配合 6 线程 executor，任何单个慢回调都不会拖住 /cmd_vel 安全路径。
+    executor = MultiThreadedExecutor(num_threads=6)
     executor.add_node(node)
     try:
         executor.spin()

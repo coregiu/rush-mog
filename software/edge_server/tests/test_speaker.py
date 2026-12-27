@@ -420,6 +420,22 @@ def test_say_validation_and_disabled(tmp_path):
     assert manager.status()["status"] == "disabled"
 
 
+def test_status_never_runs_subprocess(tmp_path):
+    class ExplodingRunner:
+        def run(self, *args, **kwargs):
+            raise AssertionError("status() must not invoke external commands")
+
+    manager = SpeakerManager(
+        {"enabled": True, "audio_dir": str(tmp_path)},
+        runner=ExplodingRunner(),
+        which=fake_which,
+        temp_dir=str(tmp_path / "tmp"),
+    )
+    status = manager.status()
+    assert status["ok"] is True
+    assert status["enabled"] is True
+
+
 def test_prepend_wav_silence(tmp_path):
     import wave
 

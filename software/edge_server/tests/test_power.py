@@ -1,5 +1,7 @@
 """树莓派电源监控核心逻辑测试（不依赖真实 vcgencmd/sysfs）。"""
 
+import time
+
 import pytest
 
 from edge_server.core.power import (
@@ -30,7 +32,9 @@ class FakeRunner:
         return CommandResult(0, "", "")
 
 
-def make_monitor(tmp_path, runner=None, alarm="0", enabled=True):
+def make_monitor(
+    tmp_path, runner=None, alarm="0", enabled=True, async_refresh=False
+):
     model = tmp_path / "model"
     model.write_text("Raspberry Pi 4 Model B Rev 1.4\x00", encoding="utf-8")
     alarm_path = tmp_path / "in0_lcrit_alarm"
@@ -39,6 +43,7 @@ def make_monitor(tmp_path, runner=None, alarm="0", enabled=True):
         {
             "enabled": enabled,
             "sample_interval_sec": 10,
+            "async_refresh": async_refresh,
             "model_path": str(model),
             "alarm_path": str(alarm_path),
         },
@@ -131,3 +136,33 @@ def test_cache_avoids_repeated_commands(tmp_path):
     assert len(runner.calls) == 3  # get_throttled + measure_volts + measure_temp
     monitor.status(force=True)
     assert len(runner.calls) == 6
+
+
+def test_async_refresh_status_never_blocks_on_subprocess(tmp_path):
+    runner = FakeRunner()
+    monitor = make_monitor(tmp_path, runner, async_refresh=True)
+    started = time.monotonic()
+    status = monitor.status()
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.2
+    assert status["status"] == "starting"
+    assert status["refreshing"] is True
+    assert runner.calls == []  # status() 本身绝不触发 vcgencmd
+
+    monitor.start()
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            status = monitor.status()
+            if status.get("available"):
+                break
+            time.sleep(0.02)
+        assert status["available"] is True
+        assert status["core_voltage_v"] == 0.85
+        assert len(runner.calls) == 3
+        # 后续读取走后台缓存，不增加子进程调用。
+        monitor.status()
+        monitor.status()
+        assert len(runner.calls) == 3
+    finally:
+        monitor.stop()
