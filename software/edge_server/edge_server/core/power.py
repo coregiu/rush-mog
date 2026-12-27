@@ -125,40 +125,69 @@ class PowerMonitor:
         self._read_text = read_text if read_text is not None else _read_text_file
         self._clock = clock
         self._wall_clock = wall_clock
+        self.async_refresh = bool(cfg.get("async_refresh", False))
         self._lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
         self._cache: Optional[Dict[str, Any]] = None
         self._cache_at = 0.0
+        self._refresh_wakeup = threading.Event()
+        self._stop_event = threading.Event()
+        self._refresh_thread: Optional[threading.Thread] = None
 
-    # ------------------------------------------------------------- status
-    def status(self, *, force: bool = False) -> Dict[str, Any]:
-        now = float(self._clock())
-        with self._lock:
-            if (
-                not force
-                and self._cache is not None
-                and (now - self._cache_at) < self.sample_interval_sec
-            ):
-                payload = dict(self._cache)
-                payload["age_ms"] = int(max(0.0, now - self._cache_at) * 1000.0)
-                return payload
+    # ------------------------------------------------------------- lifecycle
+    def start(self) -> None:
+        """启动后台采样线程（``async_refresh=true`` 时由节点调用）。"""
+        if not self.async_refresh:
+            return
+        thread = self._refresh_thread
+        if thread is not None and thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._refresh_wakeup.clear()
+        self._refresh_thread = threading.Thread(
+            target=self._refresh_loop,
+            name="edge-power-refresh",
+            daemon=True,
+        )
+        self._refresh_thread.start()
 
-        payload = self._read_status()
-        with self._lock:
-            self._cache = dict(payload)
-            self._cache_at = now
-        payload = dict(payload)
-        payload["age_ms"] = 0
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._refresh_wakeup.set()
+        thread = self._refresh_thread
+        self._refresh_thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+
+    def _refresh_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self._refresh_once()
+            except Exception:  # noqa: BLE001 - 后台采样失败不影响主流程
+                LOGGER.exception("power refresh failed")
+            if self._stop_event.is_set():
+                break
+            self._refresh_wakeup.wait(timeout=self.sample_interval_sec)
+            self._refresh_wakeup.clear()
+
+    def _refresh_once(self) -> Dict[str, Any]:
+        with self._refresh_lock:
+            payload = self._read_status()
+            now = float(self._clock())
+            with self._lock:
+                self._cache = dict(payload)
+                self._cache_at = now
         return payload
 
-    def _read_status(self) -> Dict[str, Any]:
-        now_wall = float(self._wall_clock())
-        base: Dict[str, Any] = {
+    @staticmethod
+    def _base_payload(now_wall: float) -> Dict[str, Any]:
+        return {
             "ok": True,
-            "enabled": bool(self.enabled),
+            "enabled": True,
             "available": False,
             "source": "rpi",
             "model": "",
-            "status": "disabled" if not self.enabled else "unknown",
+            "status": "unknown",
             "healthy": False,
             "online": False,
             "undervoltage": False,
@@ -176,6 +205,58 @@ class PowerMonitor:
             "error": "",
             "checked_ms": int(now_wall * 1000.0),
         }
+
+    # ------------------------------------------------------------- status
+    def status(self, *, force: bool = False) -> Dict[str, Any]:
+        now = float(self._clock())
+        if self.async_refresh and not force:
+            # 非阻塞：只读后台缓存，过期时唤醒采样线程，绝不在 ROS/HTTP 线程跑 vcgencmd。
+            with self._lock:
+                cached = dict(self._cache) if self._cache is not None else None
+                cache_at = self._cache_at
+            if cached is None:
+                payload = self._base_payload(float(self._wall_clock()))
+                payload["enabled"] = bool(self.enabled)
+                payload["status"] = "disabled" if not self.enabled else "starting"
+                payload["age_ms"] = -1
+                payload["refreshing"] = True
+                return payload
+            age = max(0.0, now - cache_at)
+            thread = self._refresh_thread
+            if (
+                age >= self.sample_interval_sec
+                and thread is not None
+                and thread.is_alive()
+            ):
+                self._refresh_wakeup.set()
+            cached["age_ms"] = int(age * 1000.0)
+            return cached
+
+        with self._lock:
+            if (
+                not force
+                and self._cache is not None
+                and (now - self._cache_at) < self.sample_interval_sec
+            ):
+                payload = dict(self._cache)
+                payload["age_ms"] = int(max(0.0, now - self._cache_at) * 1000.0)
+                return payload
+
+        with self._refresh_lock:
+            payload = self._read_status()
+            updated_at = float(self._clock())
+            with self._lock:
+                self._cache = dict(payload)
+                self._cache_at = updated_at
+        payload = dict(payload)
+        payload["age_ms"] = 0
+        return payload
+
+    def _read_status(self) -> Dict[str, Any]:
+        now_wall = float(self._wall_clock())
+        base = self._base_payload(now_wall)
+        base["enabled"] = bool(self.enabled)
+        base["status"] = "disabled" if not self.enabled else "unknown"
         if not self.enabled:
             return base
 

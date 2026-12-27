@@ -3,6 +3,7 @@
 import audioop
 import os
 import stat
+import threading
 import time
 import wave
 
@@ -128,6 +129,37 @@ def test_capabilities_false_without_hfp(tmp_path):
     manager = make_manager(tmp_path, speaker=speaker)
     assert manager.refresh_capabilities(force=True) is False
     assert manager.status()["available"] is False
+
+
+def test_schedule_capability_refresh_nonblocking(tmp_path):
+    speaker = FakeSpeaker()
+    original = speaker.card_profiles
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_profiles():
+        started.set()
+        release.wait(timeout=2.0)
+        return original()
+
+    speaker.card_profiles = slow_profiles
+    manager = make_manager(tmp_path, speaker=speaker)
+    before = time.monotonic()
+    assert manager.schedule_capability_refresh() is True
+    assert time.monotonic() - before < 0.2
+    assert started.wait(timeout=1.0)
+    # 后台线程还在 pactl 里等待时，status() 立即返回且不阻塞。
+    quick = time.monotonic()
+    assert manager.status()["available"] is False
+    assert time.monotonic() - quick < 0.2
+    release.set()
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and not manager.supported:
+        time.sleep(0.01)
+    assert manager.supported is True
+    assert manager.status()["available"] is True
+    # 能力检查带节流，不会重复起后台线程。
+    assert manager.schedule_capability_refresh() is False
 
 
 def test_disabled_and_disconnected(tmp_path):

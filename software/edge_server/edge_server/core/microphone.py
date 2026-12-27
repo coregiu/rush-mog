@@ -145,6 +145,7 @@ class MicrophoneManager:
         self._restore_profile = ""
         self._finalized = True
         self._last_capability_check = 0.0
+        self._capability_refresh_running = False
         self._last_event = ""
 
         try:
@@ -198,6 +199,34 @@ class MicrophoneManager:
             self._supported = bool(supported)
             self._available = bool(supported and speaker_status.get("connected"))
         return supported
+
+    def schedule_capability_refresh(self) -> bool:
+        """后台刷新 HFP 能力，避免 ``pactl list cards`` 阻塞 ROS 定时器。"""
+        now = time.monotonic()
+        with self._lock:
+            if not self.enabled:
+                return False
+            if (now - self._last_capability_check) < self.capability_interval_sec:
+                return False
+            if self._capability_refresh_running:
+                return False
+            self._capability_refresh_running = True
+        thread = threading.Thread(
+            target=self._capability_refresh_worker,
+            name="edge-mic-capabilities",
+            daemon=True,
+        )
+        thread.start()
+        return True
+
+    def _capability_refresh_worker(self) -> None:
+        try:
+            self.refresh_capabilities(force=True)
+        except Exception:  # noqa: BLE001 - 后台探测失败保留旧状态
+            LOGGER.exception("microphone capability refresh failed")
+        finally:
+            with self._lock:
+                self._capability_refresh_running = False
 
     def status(self) -> Dict[str, Any]:
         speaker_status = self._speaker.status()
