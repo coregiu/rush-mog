@@ -71,6 +71,13 @@ _YOLO_STREAM_INTERVAL_SEC = 0.25
 _YOLO_STREAM_RETRY_MS = 1000
 _YOLO_STREAM_WRITE_TIMEOUT_SEC = 10.0
 
+# dashboard 的雷达/模块健康流（替代 2s/5s 轮询）。
+_RADAR_STREAM_INTERVAL_SEC = 1.0
+_RADAR_STREAM_RETRY_MS = 2000
+_MODULES_STREAM_INTERVAL_SEC = 2.0
+_MODULES_STREAM_RETRY_MS = 2000
+_PERIODIC_STREAM_WRITE_TIMEOUT_SEC = 10.0
+
 # 浏览器/手机掉线后，死连接会一直占着 ThreadingHTTPServer 的 handler 线程
 # （实测一次 dashboard 反复刷新能留下 40+ 条 ESTAB，SSE 线程还在 20Hz 空转，
 # edge_server 因此吃掉 0.7 个核，相机也随 CPU 竞争掉到 3Hz）。
@@ -498,6 +505,41 @@ class EdgeHttpApp:
             "edge": self.runtime.edge_module(),
             "modules": modules,
             "count": len(modules),
+        }
+
+    def modules_stream_payload(self) -> dict:
+        """``/api/modules/stream``：模块注册表 + 各模块 health 合并快照。"""
+        modules = self.modules_payload_with_reported()
+        health: Dict[str, Any] = {}
+        errors: Dict[str, str] = {}
+        for module in modules.get("modules", []):
+            module_id = str(module.get("id") or "")
+            if not module_id:
+                continue
+            try:
+                status, payload = self.proxy_module(module_id, "health")
+            except Exception as exc:  # noqa: BLE001
+                health[module_id] = None
+                errors[module_id] = str(exc)
+                continue
+            if status == 200 and isinstance(payload, dict):
+                health[module_id] = payload
+                continue
+            health[module_id] = None
+            message = ""
+            if isinstance(payload, dict):
+                error = payload.get("error")
+                if isinstance(error, dict):
+                    message = str(error.get("message") or "")
+                elif error:
+                    message = str(error)
+            errors[module_id] = message or f"HTTP {status}"
+        return {
+            "ok": True,
+            "server_time_ms": int(time.time() * 1000.0),
+            "modules": modules,
+            "health": health,
+            "health_errors": errors,
         }
 
     # ------------------------------------------------------------- params
@@ -1169,6 +1211,17 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, app.task_state_payload(limit), head_only=head_only)
             return
 
+        if path == "/api/radar/stream":
+            self._stream_periodic_json(
+                app.radar_payload,
+                interval=_RADAR_STREAM_INTERVAL_SEC,
+                retry_ms=_RADAR_STREAM_RETRY_MS,
+                error_code="radar",
+                error_label="雷达地图不可用",
+                head_only=head_only,
+            )
+            return
+
         if path == "/api/radar":
             try:
                 payload = app.radar_payload()
@@ -1406,6 +1459,17 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, payload, head_only=head_only)
             return
 
+        if path == "/api/modules/stream":
+            self._stream_periodic_json(
+                app.modules_stream_payload,
+                interval=_MODULES_STREAM_INTERVAL_SEC,
+                retry_ms=_MODULES_STREAM_RETRY_MS,
+                error_code="modules",
+                error_label="模块状态不可用",
+                head_only=head_only,
+            )
+            return
+
         if path == "/api/modules":
             self._send_json(200, app.modules_payload_with_reported(), head_only=head_only)
             return
@@ -1628,6 +1692,65 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
         return self.server.edge_app  # type: ignore[attr-defined]
 
     # ------------------------------------------------------------- SSE
+    def _stream_periodic_json(
+        self,
+        getter: Callable[[], Mapping[str, Any]],
+        *,
+        interval: float,
+        retry_ms: int,
+        error_code: str,
+        error_label: str,
+        head_only: bool,
+    ) -> None:
+        """通用 SSE：按固定间隔推送 JSON 快照（radar 等）。"""
+        app = self._app()
+        try:
+            payload = getter()
+        except RuntimeError as exc:
+            self._send_json(
+                503,
+                app.error_payload(f"{error_code}_unavailable", str(exc)),
+                head_only=head_only,
+            )
+            return
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("%s stream failed", error_code)
+            self._send_json(
+                500,
+                app.error_payload(f"{error_code}_failed", f"{error_label}: {exc}"),
+                head_only=head_only,
+            )
+            return
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        if head_only:
+            return
+        try:
+            self.connection.settimeout(_PERIODIC_STREAM_WRITE_TIMEOUT_SEC)
+            self.wfile.write(f"retry: {int(retry_ms)}\n\n".encode("ascii"))
+            self.wfile.write(_sse_data_bytes(payload))
+            self.wfile.flush()
+            stop_event = getattr(self.server, "stop_event", None)
+            while stop_event is None or not stop_event.is_set():
+                if stop_event is not None:
+                    if stop_event.wait(interval):
+                        break
+                else:
+                    time.sleep(interval)
+                payload = getter()
+                self.wfile.write(_sse_data_bytes(payload))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            return
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("%s stream failed", error_code)
+
     def _stream_yolo_detections(self, *, head_only: bool) -> None:
         """``GET /api/yolo/detections/stream``：YOLO 检测结果 SSE 流。"""
         app = self._app()
