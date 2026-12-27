@@ -6,7 +6,7 @@
 // 也不再分别直连 /cmd 或旧的场景/语音适配接口。
 //
 // 命令框下方只在 command-status 中展示最新一次执行结果；
-// 任务执行期间通过 GET /api/stream（SSE）实时接收 scenario/event；
+// 任务执行期间通过 GET /api/task/stream（SSE，scenario + event）实时接收状态；
 // EventSource 不可用或断线时用 GET /api/task-state 轮询兜底。
 
 const commandForm = document.getElementById('command-form');
@@ -14,10 +14,8 @@ const commandInput = document.getElementById('command-input');
 const commandStatus = document.getElementById('command-status');
 
 const COMMAND_API = '/api/command';
-const SCENARIO_STATUS_API = '/api/scenario';
 const TASK_STATE_API = '/api/task-state';
-const EVENT_STREAM_API = '/api/stream';
-const EVENTS_API = '/api/events?limit=10';
+const EVENT_STREAM_API = '/api/task/stream';
 
 const ACTIVE_SCENARIO_STATES = new Set([
     'waiting_map', 'exploring', 'confirming', 'approaching',
@@ -38,6 +36,7 @@ let taskFallbackBusy = false;
 let taskStream = null;
 let taskStreamReady = false;
 let taskStreamFailures = 0;
+let taskSnapshotChecked = false;
 
 function setCommandStatus(text) {
     if (commandStatus) {
@@ -370,31 +369,11 @@ function scheduleTaskFallback(delay) {
 }
 
 async function fetchTaskSnapshot() {
-    try {
-        const response = await fetch(TASK_STATE_API, { cache: 'no-store' });
-        if (response.ok) return await response.json();
-        if (response.status !== 404) {
-            throw new Error(`HTTP ${response.status}`);
-        }
-    } catch (error) {
-        if (!error || String(error.message || '').indexOf('404') === -1) {
-            throw error;
-        }
+    const response = await fetch(TASK_STATE_API, { cache: 'no-store' });
+    if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
     }
-    // 兼容旧版 Edge Server：退回两个独立快照接口。
-    const [scenarioResponse, eventsResponse] = await Promise.all([
-        fetch(SCENARIO_STATUS_API, { cache: 'no-store' }),
-        fetch(EVENTS_API, { cache: 'no-store' }),
-    ]);
-    if (!scenarioResponse.ok) {
-        throw new Error(`HTTP ${scenarioResponse.status}`);
-    }
-    const scenario = await scenarioResponse.json();
-    let events = { events: [] };
-    if (eventsResponse.ok) {
-        try { events = await eventsResponse.json(); } catch (error) { events = { events: [] }; }
-    }
-    return { ok: true, scenario, events };
+    return response.json();
 }
 
 async function pollTaskFallback() {
@@ -458,11 +437,15 @@ function stopTaskStream() {
 function startTaskStream() {
     stopTaskStream();
     taskStreamFailures = 0;
-    if (typeof window.EventSource !== 'function') return;
+    if (typeof window.EventSource !== 'function') {
+        resumeActiveTask();
+        return;
+    }
     let source = null;
     try {
         source = new window.EventSource(EVENT_STREAM_API);
     } catch (error) {
+        resumeActiveTask();
         return;
     }
     taskStream = source;
@@ -470,6 +453,7 @@ function startTaskStream() {
         if (taskStream !== source) return;
         taskStreamReady = true;
         taskStreamFailures = 0;
+        taskSnapshotChecked = true;
         clearTaskFallback();
     };
     source.addEventListener('scenario', (event) => {
@@ -489,6 +473,10 @@ function startTaskStream() {
         // EventSource 默认会自动重连；断线期间用 /api/task-state 轮询兜底。
         taskStreamReady = false;
         taskStreamFailures += 1;
+        if (!taskSnapshotChecked) {
+            taskSnapshotChecked = true;
+            resumeActiveTask();
+        }
         if (
             taskActive
             || taskSeenActive
@@ -513,9 +501,9 @@ window.addEventListener('rush-stop', () => {
 
 startTaskStream();
 
-// 页面打开时检查一次任务快照（/api/task-state，旧服务回退 /api/scenario），
+// EventSource 不可用/首次连接失败时的兜底：读取一次 /api/task-state 快照，
 // 已有任务在执行才展示最新过程；空闲时不轮询。
-(async function resumeActiveTask() {
+async function resumeActiveTask() {
     try {
         const payload = await fetchTaskSnapshot();
         const scenarioEnvelope = payload && payload.scenario;
@@ -536,7 +524,7 @@ startTaskStream();
     } catch (error) {
         // 空闲/离线时保持初始提示，不轮询。
     }
-})();
+}
 
 // ==================== 输入框事件 ====================
 function submitCommandInput() {
