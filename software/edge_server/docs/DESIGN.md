@@ -266,8 +266,9 @@ software/edge_server/
 │   ├── object_search_node.py      # L2b 搜索能力
 │   └── ...
 └── config/
-    ├── robot.yaml                 # 实车：scenario/skills 配置
-    └── config.yaml                # 仿真/桌面
+    ├── robot.yaml                 # 实车完整基线
+    ├── debug.yaml                 # 桌面调试薄覆盖（extends robot.yaml）
+    └── sim.yaml                   # 仿真薄覆盖（extends robot.yaml）
 ```
 
 ### 2.3 能力目录（SkillCatalog）
@@ -952,7 +953,7 @@ software/
 │   │   ├── sim/                   # 无硬件仿真：body、body_sim、world
 │   │   ├── drivers/icm45686.py    # ICM-45686 6 轴寄存器级 I2C 驱动
 │   │   ├── utils/                 # 配置、时钟、日志
-│   │   └── config/                # config.yaml（仿真）、robot.yaml（实车）
+│   │   └── config/                # robot.yaml（基线）、debug.yaml、sim.yaml
 │   ├── ros_nodes/                 # ROS 节点入口（scenario_node / skill_executor / ...）
 │   ├── web/                       # 手柄页 / dashboard / JS / CSS
 │   ├── launch/                    # edge_server / robot_bringup / slam / nav2 / lidar / astra
@@ -1017,7 +1018,7 @@ software/
 ### 4.4 启动命令
 
 ```bash
-# 仿真/桌面（默认 config.yaml）
+# 桌面调试（默认 debug.yaml，extends robot.yaml）
 ros2 launch edge_server edge_server.launch.py
 
 # 实车（robot.yaml + 底盘串口）
@@ -1886,7 +1887,7 @@ vTaskStartScheduler()
 
 ```text
 ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SERVER_CONFIG）
-                      >  install/.../config/config.yaml
+                      >  install/.../config/debug.yaml
 ```
 
 所有节点共享 `edge_server:` 顶层命名空间；日志用 `rclpy`/stdlib logging，不依赖 loguru。
@@ -1903,12 +1904,13 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 
 | 文件/位置 | 用途 |
 |---|---|
-| `config/config.yaml` | 仿真/桌面默认；`/edge/*` 话题、`perception.enabled=false`、`base.enabled=false` |
-| `config/robot.yaml` | 实车覆盖；`/scan`、`/camera/color/image_raw`、`/camera/depth/image_raw`、Edge Web 80/8080 |
+| `config/robot.yaml` | 实车**完整基线**；`/scan`、`/camera/color/image_raw`、`/camera/depth/image_raw`、Edge Web 80/8080 |
+| `config/debug.yaml` | 桌面调试薄覆盖（`extends: robot.yaml`）；`/edge/*` 话题、`perception.enabled=false`、`base.enabled=false` |
+| `config/sim.yaml` | 无硬件仿真薄覆盖（`extends: robot.yaml`）；PTY 底盘、仿真传感器；端口由 `sim_stack.launch.py` env 设置 |
 | `config/ekf.yaml` | robot_localization |
 | `config/slam_toolbox.yaml` | slam_toolbox |
 | `config/nav2_params.yaml` | Nav2 Humble 起步配置 |
-| `/opt/edge_server/config/deploy.yaml` | 本机运行配置，远程专用，**不随 rsync 更新** |
+| `/opt/edge_server/config/deploy.yaml` | 本机运行配置，远程专用，**不随 rsync 更新**；`extends` 安装目录 `robot.yaml`，只写本机差异 |
 
 | 配置项 | 本机值/说明 |
 |---|---|
@@ -1919,7 +1921,8 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | 遥测状态文件 | `edge.state_file` = `/var/lib/edge_server/edge_params.json` |
 | 健康网关 | `health.http` = `127.0.0.1:8090` |
 
-改 `deploy.yaml` 后必须 `systemctl restart edge_server`；改仓库 `robot.yaml` 不会自动影响这台机器。
+改 `deploy.yaml` 后必须 `systemctl restart edge_server`；改仓库 `robot.yaml` 需重新同步并
+`colcon build` 更新安装目录里的继承源后才会影响这台机器。
 
 ### 9.3 关键参数
 
@@ -2251,7 +2254,7 @@ python3 tests/scenario_chain_check.py
 | `ros_nodes/voice_scenario_node.py` | 561 行 → 18 行兼容壳 |
 | `setup.py` | 新增 `scenario_node`，`voice_scenario_node` 指向同一 main |
 | `launch/edge_server.launch.py` | executable 改 `scenario_node`，参数名不变 |
-| `config/robot.yaml` / `config/config.yaml` | 增加 scenario.follow/fetch/skills，更新 expected_nodes |
+| `config/robot.yaml` / `config/debug.yaml` | 增加 scenario.follow/fetch/skills，更新 expected_nodes |
 | `web/dashboard.js` / `web/command.js` | 识别 following/lost/picking/returning 等新状态；只改显示，不改接口 |
 
 ### 15.3 兼容性

@@ -28,7 +28,7 @@ def resolve_config_path(node) -> str:
         )
     if not path:
         path = os.path.join(
-            get_package_share_directory("edge_server"), "config", "config.yaml"
+            get_package_share_directory("edge_server"), "config", "debug.yaml"
         )
     return path
 

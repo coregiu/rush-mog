@@ -372,7 +372,8 @@ curl -X POST http://127.0.0.1:8090/ros/params \
 只读项：`device.<id>.topic`、`device.<id>.message_type`。修改 `topic`/`message_type`
 需要改 YAML 并重启节点（涉及重新订阅）。
 
-> 参数是**运行时生效**：重启 `health_monitor_node` 后回到 `config.yaml`/`robot.yaml` 的值。
+> 参数是**运行时生效**：重启 `health_monitor_node` 后回到当前 YAML（`debug.yaml`/`sim.yaml`/
+> `robot.yaml` 或部署机 `deploy.yaml`）的值。
 > 参数修改接口在配置 `api_key` 时与 `/ros/health` 一样需要鉴权。
 
 ---
@@ -534,7 +535,7 @@ string metrics_json
 | `power` | power | `/body/power_status` | 否 | 1 Hz | JSON；`online=false` 或 `status=error/degraded` 判非法 |
 | `odom` | odometry | `/odom` | 是 | 20 Hz | 非有限位姿判非法 |
 
-仿真默认（`config.yaml`）使用 `/edge/video`、`/edge/radar`、`/edge/audio`、`/robot/odometry`、`/robot/joint_states`，`base`/`battery` 关闭。详见配置文件注释。
+桌面调试默认（`debug.yaml`，继承 `robot.yaml`）使用 `/edge/video`、`/edge/radar`、`/edge/audio`、`/robot/odometry`、`/robot/joint_states`，`base`/`battery` 关闭。仿真栈的 `sim.yaml` 同样继承 `robot.yaml`，使用实车话题 `/scan`、`/camera/color/image_raw` 等。详见配置文件注释。
 
 ### 6.2 反馈缺口与建议协议
 

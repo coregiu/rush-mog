@@ -387,22 +387,33 @@ ros2 launch edge_server sim_stack.launch.py start_slam:=false start_sensors:=fal
 
 ## 8. 配置继承
 
-`config/sim.yaml`：
+运行态只有一个完整基线 `config/robot.yaml`；仿真和桌面调试都只写薄覆盖：
 
 ```yaml
+# config/sim.yaml（仿真栈）
 edge_server:
   extends: "robot.yaml"
   base:
+    transport: "edge_serial"
     port: "/tmp/rush-mog-body"
   edge:
-    web: {port: 8081, stream_port: 8082}
+    camera: {enabled: true, topic: "/camera/color/image_raw", fps: 10}
     speaker: {enabled: false, microphone: {enabled: false}}
     power: {enabled: false}
-  health:
-    http: {port: 8091}
+    state_file: "/tmp/rush-mog-sim/edge_params.json"
+  vla_engine: {backend: "stub"}
+  navigation: {backend: "direct"}
+  perception: {enabled: false}
   sim:
     publish_targets: true
 ```
+
+端口/健康 URL 不在 `sim.yaml` 重复定义，由 `sim_stack.launch.py` 的环境变量
+（8081/8082/8091）统一覆盖，避免两处维护；因此 `sim.yaml` 用于 `sim_stack.launch.py`，
+单独用 `edge_server.launch.py config_file:=sim.yaml` 时端口会回落到 `robot.yaml` 的 80/8080。
+
+桌面调试（fake_edge_publisher）用 `config/debug.yaml`，同样 `extends: robot.yaml`，
+只覆盖 `/edge/*` 话题、`base.enabled=false` 和无硬件开关。
 
 加载逻辑在 `edge_server/utils/config.py`：字典深合并，列表整体覆盖，
 相对路径按当前 YAML 所在目录解析，循环继承报错。单测：
@@ -473,6 +484,7 @@ Renode 可以加载 `main_control.elf` 模拟 STM32F103 + USART3，把 PTY 接�
 | `edge_server/sim/world.py` | 2D 世界/射线/目标可见性 |
 | `ros_nodes/sim_sensors_node.py` | 仿真传感器节点 |
 | `edge_server/config/sim.yaml` | 仿真配置（extends robot.yaml） |
+| `edge_server/config/debug.yaml` | 桌面调试配置（extends robot.yaml） |
 | `launch/sim_stack.launch.py` | 一键启动 |
 | `edge_server/utils/config.py` | 配置继承 |
 | `tests/test_sim_body.py` | body 模型单测 |

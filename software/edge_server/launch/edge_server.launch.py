@@ -137,7 +137,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "config_file",
                 default_value="",
-                description="Path to config.yaml (empty = installed default)",
+                description="Path to YAML config (empty = installed debug.yaml)",
             ),
             DeclareLaunchArgument(
                 "use_sim_time", default_value="false", description="Use /clock"

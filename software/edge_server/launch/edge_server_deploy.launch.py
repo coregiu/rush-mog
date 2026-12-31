@@ -13,7 +13,7 @@
         config_file:=/opt/edge_server/config/deploy.yaml
 
 配置优先级（未显式传 `config_file` 时）：
-    环境变量 EDGE_SERVER_CONFIG > <install>/share/edge_server/config/config.yaml
+    环境变量 EDGE_SERVER_CONFIG > <install>/share/edge_server/config/debug.yaml
 """
 
 import os

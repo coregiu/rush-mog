@@ -4,7 +4,8 @@
 #   ros2 launch edge_server sim_stack.launch.py
 #   ros2 launch edge_server sim_stack.launch.py config_file:=<本文件> start_slam:=true
 #
-# 端口避开真车 systemd 的 80/8080/8090，默认网页 8081、MJPEG 8082、健康 8091。
+# 端口/URL 由 sim_stack.launch.py 的环境变量统一设置（网页 8081、MJPEG 8082、
+# 健康 8091），这里不再重复定义，避免 env 与 YAML 两处维护。
 edge_server:
   extends: "robot.yaml"
 
@@ -15,10 +16,6 @@ edge_server:
     publish_tf: true                # 仿真无 EKF，由 edge_server_node 发 odom->base_link
 
   edge:
-    web:
-      host: "0.0.0.0"
-      port: 8081
-      stream_port: 8082
     camera:
       enabled: true
       topic: "/camera/color/image_raw"
@@ -30,8 +27,6 @@ edge_server:
     power:
       enabled: false                # 非树莓派主机无 vcgencmd/rpi_volt
     state_file: "/tmp/rush-mog-sim/edge_params.json"
-    ros_health_url: "http://127.0.0.1:8091/ros/health"
-    ros_params_url: "http://127.0.0.1:8091/ros/params"
 
   imu:
     enabled: false                  # sim_sensors_node 发布 /imu/data，不启动 imu_node
@@ -53,8 +48,6 @@ edge_server:
     enabled: false                  # 目标由 sim_sensors_node 以真值发布
 
   health:
-    http:
-      port: 8091
     expected_nodes:
       - bridge_node
       - vla_inference_node

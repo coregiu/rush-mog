@@ -139,12 +139,16 @@ ssh ubuntu@$EDGE_SERVER_IP 'bash -lc "
 
 ## 3. 启动
 
-### 3.1 仿真/桌面联调（默认 config.yaml）
+### 3.1 桌面联调（默认 debug.yaml）
+
+`debug.yaml` 继承 `robot.yaml` 完整基线，只覆盖 fake_edge_publisher/桌面联调差异
+（`/edge/*` 话题、`base.enabled=false`、端口 8081/8082）；无硬件仿真栈用 `sim.yaml`，
+见 §5.11。
 
 ```bash
 ros2 launch edge_server edge_server.launch.py
 # 或指定配置：
-ros2 launch edge_server edge_server.launch.py config_file:=/path/to/config.yaml
+ros2 launch edge_server edge_server.launch.py config_file:=/path/to/debug.yaml
 ```
 
 启动核心节点（可选节点按 launch 参数裁剪）：
@@ -1088,11 +1092,15 @@ curl -s http://<pi>/api/scenario | python3 -m json.tool   # state=searching/foun
 
 | 文件 | 用途 |
 |---|---|
-| `config.yaml` | 仿真/桌面默认；`/edge/*` 话题；`base.enabled=false`；Edge Web 使用 8081/8082 |
-| `robot.yaml` | 实车；`/scan`、`/camera/color/image_raw`、`/camera/depth/image_raw`；Edge Web 80/8080 |
+| `robot.yaml` | **实车完整基线**；`/scan`、`/camera/color/image_raw`、`/camera/depth/image_raw`；Edge Web 80/8080 |
+| `debug.yaml` | 桌面调试薄覆盖（`extends: robot.yaml`）；`/edge/*` 话题；`base.enabled=false`；Edge Web 8081/8082 |
+| `sim.yaml` | 无硬件仿真薄覆盖（`extends: robot.yaml`）；PTY 底盘、仿真传感器；端口由 `sim_stack.launch.py` 环境变量设为 8081/8082/8091 |
 | `ekf.yaml` | `robot_localization` |
 | `slam_toolbox.yaml` | `slam_toolbox` |
 | `nav2_params.yaml` | Nav2 Humble 起步配置 |
+
+部署机运行配置 `/opt/edge_server/config/deploy.yaml` 不在仓库里，用 `extends` 继承安装目录的
+`robot.yaml`，现场只写本机差异（见 [docs/DEPLOY.md](docs/DEPLOY.md) §2.5）。
 
 关键参数：
 
@@ -1275,7 +1283,7 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
 ```text
 software/edge_server/          # ROS 包根目录
 ├── edge_server/               # Python 包
-│   ├── config/                # config.yaml / robot.yaml / ekf.yaml / slam_toolbox.yaml / nav2_params.yaml
+│   ├── config/                # robot.yaml（基线）/ debug.yaml / sim.yaml / ekf.yaml / slam_toolbox.yaml / nav2_params.yaml
 │   ├── core/                  # 纯算法，可单测（含 health_monitor.py）
 │   ├── core/scenarios/        # L3 场景编排：framework / find / follow / fetch（不依赖 ROS）
 │   ├── drivers/               # ICM-45686

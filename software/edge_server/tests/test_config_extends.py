@@ -69,6 +69,28 @@ def test_extends_cycle_raises(tmp_path):
         load_config_file(str(a))
 
 
+def test_repo_debug_and_sim_extend_robot():
+    from pathlib import Path
+
+    config_dir = Path(__file__).resolve().parents[1] / "edge_server" / "config"
+    robot = load_config_file(str(config_dir / "robot.yaml"))
+    debug = load_config_file(str(config_dir / "debug.yaml"))
+    sim = load_config_file(str(config_dir / "sim.yaml"))
+
+    assert debug["sensor_topics"]["image"] == "/edge/video"
+    assert debug["sensor_topics"]["laser"] == "/edge/radar"
+    assert debug["sensor_topics"]["odom"] == "/robot/odometry"
+    assert debug["sensor_topics"]["joint_states"] == "/robot/joint_states"
+    assert debug["base"]["enabled"] is False
+    assert debug["base"]["port"] == robot["base"]["port"]
+    assert debug["health"]["devices"]["camera"]["topic"] == "/edge/video"
+
+    assert sim["base"]["port"] == "/tmp/rush-mog-body"
+    assert sim["vla_engine"]["backend"] == "stub"
+    assert "extends" not in debug
+    assert "extends" not in sim
+
+
 def test_deep_merge_does_not_mutate_inputs():
     base = {"a": {"x": 1, "lst": [1, 2]}, "b": 2}
     overlay = {"a": {"x": 3}, "c": 4}

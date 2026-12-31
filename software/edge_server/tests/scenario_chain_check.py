@@ -19,7 +19,7 @@
 
     # 指定配置
     PYTHONPATH=.:$PYTHONPATH python3 tests/scenario_chain_check.py \
-        --config edge_server/config/config.yaml
+        --config edge_server/config/debug.yaml
 """
 
 import argparse

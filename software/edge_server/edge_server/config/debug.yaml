@@ -1,0 +1,74 @@
+# 桌面调试配置：继承 robot.yaml（完整基线），只覆盖 fake_edge_publisher/桌面联调差异。
+# 用法：
+#   ros2 launch edge_server edge_server.launch.py            # 默认 debug.yaml
+#   python3 tests/fake_edge_publisher.py
+edge_server:
+  extends: "robot.yaml"
+  sensor_topics:
+    image: "/edge/video"
+    laser: "/edge/radar"
+    odom: "/robot/odometry"
+    joint_states: "/robot/joint_states"
+  base:
+    enabled: false
+
+  # 桌面无硬件：关闭串口/雷达/IMU/感知/蓝牙/电源监控
+  lidar:
+    enabled: false
+  imu:
+    enabled: false
+  perception:
+    enabled: false
+  edge:
+    web:
+      host: "127.0.0.1"
+      port: 8081
+      stream_port: 8082
+      yolo:
+        enabled: false
+    camera:
+      enabled: false
+    speaker:
+      enabled: false
+      microphone:
+        enabled: false
+    power:
+      enabled: false
+
+  # 健康检查只看 fake_edge_publisher 提供的话题，其余硬件显式禁用
+  health:
+    expected_nodes: [bridge_node, vla_inference_node, action_generator_node, reverse_operation_node, safety_manager_node, task_manager_node, scenario_node, health_monitor_node]
+    devices:
+      camera:
+        topic: "/edge/video"
+        message_type: "sensor_msgs/msg/Image"
+        expected_rate_hz: 10.0
+        required: true
+      depth_camera:
+        enabled: false
+      lidar:
+        topic: "/edge/radar"
+        required: true
+      imu:
+        required: false
+        timeout_sec: 1.0
+      microphone:
+        enabled: false
+      speaker:
+        enabled: false
+      arm:
+        topic: "/robot/joint_states"
+        joint_names: ["j1", "j2", "j3", "j4", "j5"]
+        required: true
+      power:
+        enabled: false
+      base:
+        enabled: false
+      cliff:
+        enabled: false
+      battery:
+        enabled: false
+      odom:
+        topic: "/robot/odometry"
+        expected_rate_hz: 10.0
+        required: true

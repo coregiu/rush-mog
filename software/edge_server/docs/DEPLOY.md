@@ -99,11 +99,13 @@ ssh $PI 'sudo systemctl restart edge_server'
 
 配置优先级（`edge_server/utils/config.py`）：
 ```text
-ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG  >  install/.../config/config.yaml
+ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG  >  install/.../config/debug.yaml
 ```
-仓库里的 `edge_server/config/robot.yaml` 是版本管理的实车默认值；部署机以 `deploy.yaml` 为准，改
-`robot.yaml` 不会影响已部署机器。仓库里的 `launch/edge_server.launch.py` 是全量联调启动文件，
-服务用的是 `launch/edge_server_deploy.launch.py`（只两个节点）。
+仓库里的 `edge_server/config/robot.yaml` 是版本管理的实车**完整基线**；`debug.yaml`（桌面
+调试）和 `sim.yaml`（无硬件仿真）都通过 `extends: robot.yaml` 只写差异。部署机运行配置
+`deploy.yaml` 同样通过 `extends` 继承安装目录的 `robot.yaml`，现场只覆盖本机差异；改仓库
+`robot.yaml` 需同步并构建后才会影响部署机。仓库里的 `launch/edge_server.launch.py` 是全量
+联调启动文件，服务用的是 `launch/edge_server_deploy.launch.py`（只两个节点）。
 
 ### 1.3 本地开发目录 → 部署目录
 ```text
@@ -462,39 +464,73 @@ ssh $HOST 'bash -lc "source /opt/ros/humble/setup.bash && source /opt/edge_serve
 
 ### 2.5 运行配置 deploy.yaml（P5）
 
-远程运行配置**不在仓库里**：由 `robot.yaml` 复制后按环境裁剪，`EDGE_SERVER_CONFIG` 指向它，
-优先级高于 `install/.../config/robot.yaml`（§1.2）。改完只需重启服务，不用重新构建。
+运行态以仓库 `robot.yaml` 为**唯一完整基线**；远程运行配置**不在仓库里**，
+`/opt/edge_server/config/deploy.yaml` 只写本机差异，通过 `extends` 继承
+**安装目录的** `robot.yaml`（与 README §5.14 一致）：
 
-**1) 复制**
+```yaml
+edge_server:
+  extends: "/opt/edge_server/install/edge_server/share/edge_server/config/robot.yaml"
+```
+
+`EDGE_SERVER_CONFIG` 指向它，优先级高于安装目录默认配置（§1.2）。改完只需重启服务，
+不用重新构建；改仓库 `robot.yaml` 后需同步并 `colcon build` 才会进入安装目录。
+**不要照抄整份 `robot.yaml` 当副本**，否则两份基线会逐渐漂移。
+
+**1) 创建/更新**（已有 `deploy.yaml` 先备份；只保留本机差异）
 
 ```bash
 cd /opt/edge_server
 mkdir -p config
-cp src/edge_server/edge_server/config/robot.yaml config/deploy.yaml
+[ -f config/deploy.yaml ] && \
+  cp config/deploy.yaml config/deploy.yaml.bak-$(date +%Y%m%d-%H%M%S)
+cat > config/deploy.yaml <<'YAML'
+edge_server:
+  extends: "/opt/edge_server/install/edge_server/share/edge_server/config/robot.yaml"
+
+  # 本机硬件/现场差异；未列出的键全部继承安装目录的 robot.yaml
+  base:
+    port: "/dev/ttyAMA1"            # 实车 UART3；USB 串口按实际改
+  edge:
+    speaker:
+      models:
+        newmine: {device_mac: "..."}   # 留空则按名称扫描
+      audio_dir: "/var/lib/edge_server/audio"
+      connect_interval_sec: 30
+      microphone:
+        record_dir: "/var/lib/edge_server/audio/mic"
+    state_file: "/var/lib/edge_server/edge_params.json"
+  health:
+    check_nodes: false              # 部署模式只起网页+健康网关
+    safety_required: false
+    strict_unknown: true
+    devices:
+      camera: {required: false}
+      lidar: {required: false}
+      imu: {required: false}
+      base: {required: false}
+      odom: {required: false}
+YAML
 ```
 
-> `deploy.yaml` 里**不需要再填 Edge/Center 的 IP**：`vla_engine.remote.discovery_url`、
-> `remote.host`、`edge.ros_health_url/ros_params_url`、`edge.web.*` 会由
-> `/etc/rush-mog-center/rush-mog.env` 在加载后覆盖。下面只按硬件裁剪功能开关即可。
+> 本机没有 `/etc/rush-mog-center/rush-mog.env` 时，`vla_engine.remote.discovery_url`
+> 和 `remote.host` 不会被 env 注入，需要作为本机差异写在 `deploy.yaml`
+> （如 `discovery_url: "http://127.0.0.1/api/center"`、`host: "<center-ip>"`）。
+> 有该 env 文件时这些 IP/URL 都由 env 在加载后覆盖，不用写进 YAML。
 
-**2) 按环境裁剪**（在 `/opt/edge_server/config` 下执行）
+**2) 按环境裁剪**
 
-| 场景 | 命令 | 不改的后果 |
+只覆盖本机与 `robot.yaml` 不同的项，常用差异项：
+
+| 场景 | 在 `deploy.yaml` 覆盖 | 不改的后果 |
 |---|---|---|
-| 所有环境：状态文件进 `/var/lib` | `sed -i 's#^    state_file: .*#    state_file: "/var/lib/edge_server/edge_params.json"#' deploy.yaml` | 参数写进 `~/.config/...`，换运行用户后丢失 |
-| 实车 UART3 串口 | `sed -i 's#^    port: "/dev/ttyUSB0".*#    port: "/dev/ttyAMA1"#' deploy.yaml` | 串口打不开，`serial_connected=false` |
-| 有蓝牙音箱 | `sed -i 's#^      audio_dir: .*#      audio_dir: "/var/lib/edge_server/audio"#' deploy.yaml` | 素材/录音散落到 `~/.local/share`，systemd 下可能不可写 |
-| 无蓝牙音箱 | `sed -i '/^    speaker:/,/^    power:/ s/^      enabled: true/      enabled: false/' deploy.yaml`<br>`sed -i '/^      microphone:/,/^      tts:/ s/^        enabled: true/        enabled: false/' deploy.yaml` | 每 20 s 重连失败，日志刷屏 |
-| 非树莓派（无 vcgencmd） | `sed -i '/^    power:/,/^    ros_health_url:/ s/^      enabled: true/      enabled: false/' deploy.yaml` | `vcgencmd: not found`，电源模块恒 error |
-| 部署模式（只跑两个节点） | `sed -i 's/^    check_nodes: true/    check_nodes: false/; s/^    safety_required: true/    safety_required: false/' deploy.yaml` | 15 个未启动节点让整体健康恒为 `error` |
-| 无硬件但要显示 `degraded` | 见下方 awk | 缺相机/雷达/IMU 直接把整体打成 `error` |
-
-```bash
-# 未接入的硬件标为可选：camera / lidar / imu / base / odom
-awk '/^      [a-z_]+:$/ {dev=$1; sub(":","",dev)}
-     /^        required: true/ {if (dev ~ /^(camera|lidar|imu|base|odom)$/) sub("required: true","required: false")}
-     {print}' deploy.yaml > deploy.yaml.new && mv deploy.yaml.new deploy.yaml
-```
+| 所有环境：状态文件进 `/var/lib` | `edge.state_file: "/var/lib/edge_server/edge_params.json"` | 参数写进 `~/.config/...`，换运行用户后丢失 |
+| 实车 UART3 串口 | `base.port: "/dev/ttyAMA1"` | 串口打不开，`serial_connected=false` |
+| 有蓝牙音箱 | `edge.speaker.audio_dir: "/var/lib/edge_server/audio"`、`microphone.record_dir: ...` | 素材/录音散落到 `~/.local/share`，systemd 下可能不可写 |
+| 无蓝牙音箱 | `edge.speaker.enabled: false`、`edge.speaker.microphone.enabled: false` | 每 20 s 重连失败，日志刷屏 |
+| 非树莓派（无 vcgencmd） | `edge.power.enabled: false` | `vcgencmd: not found`，电源模块恒 error |
+| 部署模式（只跑两个节点） | `health.check_nodes: false`、`health.safety_required: false` | 15 个未启动节点让整体健康恒为 `error` |
+| 无硬件但要显示 `degraded` | `health.strict_unknown: true`，并把未接硬件 `health.devices.<id>.required` 设为 `false` | 缺相机/雷达/IMU 直接把整体打成 `error` |
 
 **为什么要同时动 `required` 和 `strict_unknown`**（`edge_server/core/health_monitor.py` 的判定）：
 
@@ -504,12 +540,14 @@ awk '/^      [a-z_]+:$/ {dev=$1; sub(":","",dev)}
 | `false` | `true` | `degraded` | 硬件未接的开发机/半成品车（本次采用） |
 | `false` | `false` | `ok` | 慎用：什么都没接也显示正常 |
 
-**3) 门槛：YAML 能被解析且关键值正确**
+**3) 门槛：继承后的有效配置可解析且关键值正确**
 
 ```bash
+source /opt/ros/humble/setup.bash
+source /opt/edge_server/install/setup.bash
 python3 - <<'PY'
-import yaml
-c = yaml.safe_load(open('/opt/edge_server/config/deploy.yaml'))['edge_server']
+from edge_server.utils.config import load_config_file
+c = load_config_file('/opt/edge_server/config/deploy.yaml')
 e = c['edge']
 print('web      ', e['web']['port'], e['web']['stream_port'])
 print('base     ', c['base']['port'], c['base']['baud'])
@@ -521,9 +559,10 @@ print('required ', {k: v.get('required') for k, v in c['health']['devices'].item
 PY
 ```
 
-期望（本次开发机）：`web 80 8080`、`base /dev/ttyAMA1 115200`、
-`state /var/lib/edge_server/edge_params.json`、`speaker False mic False power False`、
-`health False False True`。
+期望：上面打印的端口/串口/状态文件与 `deploy.yaml` 的覆盖一致；未覆盖项显示安装目录
+`robot.yaml` 的值（例如 `web 80 8080`、`base /dev/ttyAMA1 115200`、
+`state /var/lib/edge_server/edge_params.json`）。当前部署模式为
+`health False False True`，`speaker/power` 按本机是否接入硬件决定。
 
 > 接好硬件后建议把 `camera/lidar/imu/base/odom` 的 `required` 改回 `true`：缺设备直接 `error`
 > 比 `degraded` 更早暴露问题。
@@ -1913,8 +1952,9 @@ curl -o /dev/null -w '%{http_code} %{time_total}\n' http://$EDGE_SERVER_IP/dashb
 ### 8.2 配置键
 | 配置 | 位置 | 本机值 |
 |---|---|---|
-| 运行配置 | `/opt/edge_server/config/deploy.yaml` | 远程专用，不随 rsync 更新 |
-| 仓库实车配置 | `edge_server/config/robot.yaml` | 版本管理，默认值 |
+| 运行配置 | `/opt/edge_server/config/deploy.yaml` | 远程专用，不随 rsync 更新；`extends` 安装目录 `robot.yaml`，只写本机差异 |
+| 仓库实车基线 | `edge_server/config/robot.yaml` | 版本管理，完整基线（deploy 的继承源） |
+| 仓库调试/仿真 | `edge_server/config/{debug,sim}.yaml` | 均 `extends: robot.yaml`，只写调试/仿真差异 |
 | 串口 | `base.port` / `base.baud` | `/dev/ttyAMA1` / `115200` |
 | 手动控制重发 | `edge.motion.resend_manual` | `false`（按下只发一次；`true`=旧行为） |
 | 手动/raw 刷新周期 | `edge.motion.keepalive_ms` | `200` |
@@ -1922,7 +1962,8 @@ curl -o /dev/null -w '%{http_code} %{time_total}\n' http://$EDGE_SERVER_IP/dashb
 | 遥测状态文件 | `edge.state_file` | `/var/lib/edge_server/edge_params.json` |
 | 健康网关 | `health.http` | `127.0.0.1:8090` |
 
-改 `deploy.yaml` 后必须 `systemctl restart edge_server`；改仓库 `robot.yaml` 不会自动影响这台机器。
+改 `deploy.yaml` 后必须 `systemctl restart edge_server`；改仓库 `robot.yaml` 需重新同步并
+`colcon build` 后才会更新安装目录里的继承源，再重启服务生效。
 
 ### 8.3 GPIO / UART 接线（UART3）
 Pi 通过 40Pin 的 GPIO4/5 连 STM32 USART3，不是 USB 串口：

@@ -39,7 +39,13 @@ from edge_server.core.pose_utils import Pose2D, make_pose_stamped, pose_from_msg
 from edge_server.core.state_machine import State, TaskStateMachine, mission_entry_event
 from edge_server.utils.clock import create_steady_clock
 from edge_server.utils.config import load_config
-from custom_msgs.action import ExecuteMission, ExecuteTask
+from custom_msgs.action import (
+    ExecuteMission,
+    ExecuteTask,
+    Explore,
+    NavigateTo,
+    SearchObject,
+)
 from custom_msgs.msg import (
     InferenceResult,
     LocalizationStatus,

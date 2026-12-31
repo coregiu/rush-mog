@@ -16,7 +16,7 @@ def generate_launch_description():
                 default_value=PathJoinSubstitution(
                     [FindPackageShare("edge_server"), "config", "robot.yaml"]
                 ),
-                description="Robot config.yaml (imu.* section)",
+                description="Robot config (robot.yaml, imu.* section)",
             ),
             Node(
                 package="edge_server",
