@@ -19,7 +19,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "params_file",
                 default_value=PathJoinSubstitution(
-                    [FindPackageShare("edge_server"), "config", "ekf.yaml"]
+                    [FindPackageShare("edge_server"), "config", "robot.yaml"]
                 ),
             ),
             Node(

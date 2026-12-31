@@ -91,6 +91,31 @@ def test_repo_debug_and_sim_extend_robot():
     assert "extends" not in sim
 
 
+def test_robot_yaml_contains_external_ros_param_blocks():
+    import yaml
+    from pathlib import Path
+
+    config_path = (
+        Path(__file__).resolve().parents[1] / "edge_server" / "config" / "robot.yaml"
+    )
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    for node in (
+        "edge_server",
+        "ekf_filter_node",
+        "slam_toolbox",
+        "amcl",
+        "bt_navigator",
+        "controller_server",
+        "planner_server",
+        "velocity_smoother",
+    ):
+        assert "ros__parameters" in raw[node], node
+    assert raw["ekf_filter_node"]["ros__parameters"]["two_d_mode"] is True
+    assert raw["slam_toolbox"]["ros__parameters"]["scan_topic"] == "/scan"
+    assert raw["amcl"]["ros__parameters"]["base_frame_id"] == "base_link"
+    assert raw["edge_server"]["ros__parameters"]["base"]["enabled"] is True
+
+
 def test_deep_merge_does_not_mutate_inputs():
     base = {"a": {"x": 1, "lst": [1, 2]}, "b": 2}
     overlay = {"a": {"x": 3}, "c": 4}

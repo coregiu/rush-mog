@@ -1589,7 +1589,7 @@ curl -s http://127.0.0.1:8090/ros/health | python3 -m json.tool | grep -A5 '"id"
 | `map_manager_node` | 由全栈/`robot_bringup` 启动；联调已验证 `/center/map_control` 可用 |
 | `/scan` 驱动 | `lidar_node` 已部署；当前无雷达硬件，`/scan` 无 publisher |
 | TF | `edge_server_node` 发布 `odom→base_link`；`lidar_node` 发布 `base_link→laser_link`（雷达启动时） |
-| EKF | `robot_localization` 已安装，`ekf.launch.py` + `ekf.yaml` 可用；默认不启动，避免和 `base.publish_tf` 抢 TF |
+| EKF | `robot_localization` 已安装，`ekf.launch.py` 读取 `robot.yaml` 的 `ekf_filter_node` 段；默认不启动，避免和 `base.publish_tf` 抢 TF |
 | Nav2 | `nav2_bringup` 未安装；`navigation_node` 自动回退内置直航 |
 
 启动顺序：

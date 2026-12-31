@@ -39,7 +39,8 @@ def load_config(node) -> Dict[str, Any]:
     继承规则：
     - 相对路径按当前 YAML 所在目录解析；
     - 字典递归深合并，列表/标量由子配置整体覆盖；
-    - ``extends`` 本身不会出现在最终配置里。
+    - ``extends`` 本身不会出现在最终配置里；
+    - ``edge_server.ros__parameters`` 与旧的直接 ``edge_server`` 写法都支持。
 
     加载顺序：env 文件 -> YAML（含 extends）-> env 拓扑覆盖。
     """
@@ -100,6 +101,12 @@ def load_config_file(
     raw = root.get("edge_server", root.get("center_server", root))
     if not isinstance(raw, Mapping):
         raise ValueError(f"edge_server config must be a mapping: {path}")
+    # robot.yaml 同时是合法 ROS 2 --params-file：自有参数放在
+    # edge_server.ros__parameters 下；调试/部署薄覆盖也统一用该格式。
+    # 兼容旧的 edge_server: {...} 直接写法。
+    ros_params = raw.get("ros__parameters")
+    if isinstance(ros_params, Mapping):
+        raw = ros_params
     cfg: Dict[str, Any] = copy.deepcopy(dict(raw))
 
     extends = cfg.pop("extends", None)

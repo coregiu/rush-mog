@@ -74,9 +74,9 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "slam_params_file",
                 default_value=PathJoinSubstitution(
-                    [FindPackageShare("edge_server"), "config", "slam_toolbox.yaml"]
+                    [FindPackageShare("edge_server"), "config", "robot.yaml"]
                 ),
-                description="slam_toolbox 参数",
+                description="slam_toolbox 参数（robot.yaml 的 slam_toolbox 段）",
             ),
             DeclareLaunchArgument("start_slam", default_value="true"),
             DeclareLaunchArgument("start_scenario", default_value="true"),

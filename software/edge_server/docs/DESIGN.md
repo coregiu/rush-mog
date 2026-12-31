@@ -1154,7 +1154,7 @@ map ──(AMCL / slam_toolbox)──> odom ──(robot_localization EKF)──
 - EKF 发布 `odom→base_link`，融合 `/odom` + `/imu/data`；
 - 两者不要同时发布 `map→odom`。
 
-#### 5.6.2 EKF 配置（`config/ekf.yaml`）
+#### 5.6.2 EKF 配置（`robot.yaml` 的 `ekf_filter_node.ros__parameters`）
 
 - `two_d_mode: true`，`world_frame: odom`；
 - `odom0`：`x,y,yaw,vx,vy,vyaw`；
@@ -1234,7 +1234,7 @@ Nav2 集成：
 
 - `nav2_msgs` 是可选依赖（懒加载）；未安装时自动 direct；
 - Nav2 最终速度必须重映射到 `/nav/cmd_vel`（`launch/nav2_stack.launch.py` 用 `SetRemap`），否则会和 mux 抢 `/cmd_vel`；
-- `nav2_params.yaml` 为麦轮/2D 激光起步配置，需实车调参。
+- `robot.yaml` 顶层的 Nav2 节点块为麦轮/2D 激光起步配置，需实车调参。
 
 ### 5.8 目标检测与定位（`target_detector_node`）
 
@@ -1904,12 +1904,9 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 
 | 文件/位置 | 用途 |
 |---|---|
-| `config/robot.yaml` | 实车**完整基线**；`/scan`、`/camera/color/image_raw`、`/camera/depth/image_raw`、Edge Web 80/8080 |
+| `config/robot.yaml` | **唯一完整基线**；`edge_server.ros__parameters`（`/scan`、`/camera/color/image_raw`、`/camera/depth/image_raw`、Edge Web 80/8080）+ 顶层 `ekf_filter_node` / `slam_toolbox` / Nav2 各节点块 |
 | `config/debug.yaml` | 桌面调试薄覆盖（`extends: robot.yaml`）；`/edge/*` 话题、`perception.enabled=false`、`base.enabled=false` |
 | `config/sim.yaml` | 无硬件仿真薄覆盖（`extends: robot.yaml`）；PTY 底盘、仿真传感器；端口由 `sim_stack.launch.py` env 设置 |
-| `config/ekf.yaml` | robot_localization |
-| `config/slam_toolbox.yaml` | slam_toolbox |
-| `config/nav2_params.yaml` | Nav2 Humble 起步配置 |
 | `/opt/edge_server/config/deploy.yaml` | 本机运行配置，远程专用，**不随 rsync 更新**；`extends` 安装目录 `robot.yaml`，只写本机差异 |
 
 | 配置项 | 本机值/说明 |

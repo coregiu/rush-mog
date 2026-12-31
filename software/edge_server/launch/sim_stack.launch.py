@@ -115,7 +115,7 @@ def generate_launch_description() -> LaunchDescription:
                 [
                     FindPackageShare("edge_server"),
                     "config",
-                    "slam_toolbox.yaml",
+                    "robot.yaml",
                 ]
             ),
             "use_sim_time": "false",

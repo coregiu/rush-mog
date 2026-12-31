@@ -18,7 +18,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "slam_params_file",
                 default_value=PathJoinSubstitution(
-                    [FindPackageShare("edge_server"), "config", "slam_toolbox.yaml"]
+                    [FindPackageShare("edge_server"), "config", "robot.yaml"]
                 ),
             ),
             DeclareLaunchArgument("use_sim_time", default_value="false"),

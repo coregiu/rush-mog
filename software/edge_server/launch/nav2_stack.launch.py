@@ -57,7 +57,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "params_file",
                 default_value=PathJoinSubstitution(
-                    [FindPackageShare("edge_server"), "config", "nav2_params.yaml"]
+                    [FindPackageShare("edge_server"), "config", "robot.yaml"]
                 ),
             ),
             DeclareLaunchArgument("map", default_value="", description="Map YAML path"),
