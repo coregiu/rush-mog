@@ -7,7 +7,6 @@ from collections import deque
 import numpy as np
 import pytest
 
-from edge_server.core import base_protocol as proto
 from edge_server.core.imu_monitor import HeadingEstimator, ImuMonitor
 from edge_server.core.instruction_parser import InstructionParser
 from edge_server.core.nav_supervisor import (
@@ -456,40 +455,6 @@ def test_mecanum_roundtrip_and_integration():
     assert odom.yaw == pytest.approx(0.5, abs=1e-6)
 
 
-# ----------------------------------------------------------------- protocol
-def test_crc_and_protocol_roundtrip():
-    assert proto.crc16_ccitt(b"123456789") == 0x29B1
-
-    frame = proto.encode_frame(proto.TYPE_PING, b"", seq=7)
-    buffer = bytearray(frame[:3])
-    assert proto.decode_stream(buffer) == []
-    buffer.extend(frame[3:])
-    frames = proto.decode_stream(buffer)
-    assert len(frames) == 1
-    assert frames[0].msg_type == proto.TYPE_PING
-    assert frames[0].seq == 7
-    assert buffer == bytearray()
-
-    payload = struct.pack(
-        "<I4i4hHhBI", 1, 10, -20, 30, -40, 100, -200, 300, -400, 12000, -500, 0x0A, 12345
-    )
-    tel_frame = proto.encode_frame(proto.TYPE_TELEMETRY, payload)
-    tel = proto.decode_telemetry(proto.decode_stream(bytearray(tel_frame))[0].payload)
-    assert tel.encoders == (10, -20, 30, -40)
-    assert tel.wheel_speeds[0] == pytest.approx(0.1)
-    assert tel.battery_mv == 12000
-    assert tel.uptime_ms == 12345
-    assert tel.armed and not tel.estop
-
-    cmd = proto.encode_cmd_vel(0.25, -0.5, estop=True, seq=3)
-    frames = proto.decode_stream(bytearray(cmd))
-    assert len(frames) == 1
-    assert frames[0].msg_type == proto.TYPE_CMD_VEL
-    vx, wz, flags = proto._CMD_VEL.unpack(frames[0].payload)
-    assert vx == 250 and wz == -500
-    assert flags & proto.FLAG_ESTOP
-
-
 # --------------------------------------------------------------- ICM-45686
 class FakeBus:
     def __init__(self):
@@ -569,9 +534,7 @@ def test_state_machine_mission_flow():
     assert sm.state == State.TASK_SUCCESS
     assert sm.transition("start_search")
     assert sm.state == State.SEARCHING
-    assert sm.transition("reverse_req")
-    assert sm.state == State.REVERSING
-    assert sm.transition("reverse_done")
+    assert sm.transition("task_cancel")
     assert sm.state == State.IDLE
 
 

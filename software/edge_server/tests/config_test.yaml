@@ -64,7 +64,7 @@ edge_server:
     enabled: false
   velocity_mux:
     publish_rate: 20
-    priorities: {safety: 0, reverse: 1, teleop: 2, nav: 3, vla: 4}
+    priorities: {safety: 0, teleop: 1, nav: 2, vla: 3}
   safety:
     obstacle_stop_distance: 0.35
     obstacle_clear_distance: 0.55

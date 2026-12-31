@@ -1,8 +1,8 @@
 """任务/任务状态机（DESIGN.md 5.7 + SLAM/导航扩展）。
 
 在原有 VLA 单步任务状态之外，增加建图（MAPPING）、导航（NAVIGATING）、
-搜索/探索（SEARCHING）三种长任务状态。三者与 EXECUTING 互斥，反向操作和
-急停可以随时抢占。
+搜索/探索（SEARCHING）三种长任务状态。三者与 EXECUTING 互斥，急停可以
+随时抢占。
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ class State(Enum):
     MAPPING = "MAPPING"
     NAVIGATING = "NAVIGATING"
     SEARCHING = "SEARCHING"
-    REVERSING = "REVERSING"
     PAUSED = "PAUSED"
     ERROR = "ERROR"
     TASK_SUCCESS = "TASK_SUCCESS"
@@ -38,7 +37,6 @@ class State(Enum):
             State.MAPPING,
             State.NAVIGATING,
             State.SEARCHING,
-            State.REVERSING,
         )
 
 
@@ -53,7 +51,6 @@ _MISSION_BODY = {
     "task_failed": State.TASK_FAILED,
     "task_cancel": State.IDLE,
     "pause": State.PAUSED,
-    "reverse_req": State.REVERSING,
     "error": State.ERROR,
 }
 
@@ -61,8 +58,7 @@ _TRANSITIONS = {
     State.IDLE: {
         "recv_data": State.RECEIVING_DATA,
         "start_task": State.RECEIVING_DATA,
-        "reverse_req": State.REVERSING,
-        "error": State.ERROR,
+            "error": State.ERROR,
         "reset": State.IDLE,
         **_MISSION_ENTRY,
     },
@@ -70,56 +66,44 @@ _TRANSITIONS = {
         "start_infer": State.INFERENCING,
         "data_timeout": State.IDLE,
         "task_cancel": State.IDLE,
-        "reverse_req": State.REVERSING,
-        "error": State.ERROR,
+            "error": State.ERROR,
         **_MISSION_ENTRY,
     },
     State.INFERENCING: {
         "infer_ok": State.EXECUTING,
         "infer_low_conf": State.PAUSED,
-        "reverse_req": State.REVERSING,
-        "task_cancel": State.IDLE,
+            "task_cancel": State.IDLE,
         "error": State.ERROR,
     },
     State.EXECUTING: {
         "task_done": State.TASK_SUCCESS,
         "task_failed": State.TASK_FAILED,
         "pause": State.PAUSED,
-        "reverse_req": State.REVERSING,
-        "task_cancel": State.IDLE,
+            "task_cancel": State.IDLE,
         "error": State.ERROR,
     },
     State.MAPPING: dict(_MISSION_BODY),
     State.NAVIGATING: dict(_MISSION_BODY),
     State.SEARCHING: dict(_MISSION_BODY),
-    State.REVERSING: {
-        "reverse_done": State.IDLE,
-        "task_cancel": State.IDLE,
-        "error": State.ERROR,
-    },
     State.PAUSED: {
         "resume": State.IDLE,
         "task_cancel": State.IDLE,
-        "reverse_req": State.REVERSING,
-        "error": State.ERROR,
+            "error": State.ERROR,
         "reset": State.IDLE,
         **_MISSION_ENTRY,
     },
     State.ERROR: {
         "reset": State.IDLE,
-        "reverse_req": State.REVERSING,
-    },
+        },
     State.TASK_SUCCESS: {
         "reset": State.IDLE,
         "recv_data": State.RECEIVING_DATA,
-        "reverse_req": State.REVERSING,
-        **_MISSION_ENTRY,
+            **_MISSION_ENTRY,
     },
     State.TASK_FAILED: {
         "reset": State.IDLE,
         "recv_data": State.RECEIVING_DATA,
-        "reverse_req": State.REVERSING,
-        **_MISSION_ENTRY,
+            **_MISSION_ENTRY,
     },
 }
 

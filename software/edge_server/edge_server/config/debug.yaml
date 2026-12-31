@@ -37,7 +37,7 @@ edge_server:
 
     # 健康检查只看 fake_edge_publisher 提供的话题，其余硬件显式禁用
     health:
-      expected_nodes: [bridge_node, vla_inference_node, action_generator_node, reverse_operation_node, safety_manager_node, task_manager_node, scenario_node, health_monitor_node]
+      expected_nodes: [bridge_node, vla_inference_node, action_generator_node, safety_manager_node, task_manager_node, scenario_node, health_monitor_node]
       devices:
         camera:
           topic: "/edge/video"

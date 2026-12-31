@@ -19,7 +19,6 @@ from edge_server.core.safety_checker import SafetyChecker
 from edge_server.utils.config import load_config
 from custom_msgs.msg import (
     ActionIntent,
-    ReverseOperation,
     SafetyState,
     SystemStatus,
 )
@@ -73,20 +72,12 @@ class ActionGeneratorNode(Node):
         self.create_subscription(
             SafetyState, "/center/safety_state", self.on_safety, 10
         )
-        self.create_subscription(
-            ReverseOperation, "/reverse/operation", self.on_reverse, 10
-        )
-
         self.latest_joint = {}
         self.latest_scan = None
         self.emergency_stop = False
         self.data_ok = True
         self.mode = "auto"
         self.task_state = "IDLE"
-        self.reverse_until = 0.0
-        self.reverse_hold = float(
-            self.cfg.get("reverse_operation", {}).get("operation_timeout", 5.0)
-        )
         self.last_twist = None
         self.last_cmd_time = None
         self._last_warn_time = 0.0
@@ -104,13 +95,7 @@ class ActionGeneratorNode(Node):
         was_gated = self._is_gated()
         self.mode = msg.mode
         self.task_state = msg.state
-        # REVERSING 时由 reverse_operation_node 独占 /cmd_vel；
-        # 这里若再发零速度会覆盖反向指令。
-        if (
-            self._is_gated()
-            and not was_gated
-            and msg.state != "REVERSING"
-        ):
+        if self._is_gated() and not was_gated:
             self._publish_stop()
 
     def on_safety(self, msg: SafetyState):
@@ -125,15 +110,6 @@ class ActionGeneratorNode(Node):
         if self._is_gated() and not was_gated:
             self._publish_stop()
 
-    def on_reverse(self, op: ReverseOperation):
-        # 反向操作优先级最高：立即门控普通动作，但不发布零速度，
-        # 避免覆盖 reverse_operation_node 刚发出的回退指令。
-        self.reverse_until = time.monotonic() + self.reverse_hold
-        self.get_logger().warn(
-            f"reverse operation received (type={op.operation_type}); "
-            "auto motion suppressed"
-        )
-
     def _is_gated(self):
         if self.emergency_stop:
             return True
@@ -141,13 +117,10 @@ class ActionGeneratorNode(Node):
             return True
         if self.mode != "auto":
             return True
-        if time.monotonic() < self.reverse_until:
-            return True
         return self.task_state in (
             "MAPPING",
             "NAVIGATING",
             "SEARCHING",
-            "REVERSING",
             "PAUSED",
             "ERROR",
             "TASK_SUCCESS",

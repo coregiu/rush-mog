@@ -7,7 +7,6 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from edge_server.core.action_planner import ActionPlanner
 from edge_server.core.data_preprocessor import MultiModalPreprocessor
-from edge_server.core.reverse_handler import ReverseHandler
 from edge_server.core.safety_checker import SafetyChecker
 from edge_server.core.state_machine import State, TaskStateMachine
 
@@ -42,15 +41,6 @@ def test_state_machine_normal_flow():
 def test_state_machine_rejects_invalid_transition():
     sm = TaskStateMachine()
     assert not sm.transition("infer_ok")
-    assert sm.state == State.IDLE
-
-
-def test_state_machine_reverse_from_executing():
-    sm = TaskStateMachine()
-    sm.force(State.EXECUTING)
-    assert sm.transition("reverse_req")
-    assert sm.state == State.REVERSING
-    assert sm.transition("reverse_done")
     assert sm.state == State.IDLE
 
 
@@ -167,30 +157,3 @@ def test_preprocessor_image_and_audio():
     assert pre.process_audio(b"").shape == (16, 1)
     assert pre.process_laser([1.0, 2.0]).shape == (2,)
 
-
-# --------------------------------------------------------------- reverse ops
-def test_reverse_handler():
-    handler = ReverseHandler(
-        {
-            "reverse_speed": 0.25,
-            "reverse_distance": 0.5,
-            "operation_timeout": 5.0,
-            "arm_joint_names": ["j1", "j2"],
-            "arm_home_positions": [0.0, 1.0],
-        }
-    )
-    assert handler.reverse_duration(0.5) == 2.0
-    assert handler.reverse_duration(0.0) == 2.0
-    assert handler.reverse_duration(100.0) == 5.0
-
-    twist, traj = handler.handle_backward(None)
-    assert twist.linear.x == -0.25
-    assert traj is None
-
-    twist, _ = handler.handle_stop(None)
-    assert twist.linear.x == 0.0
-
-    twist, traj = handler.handle_arm_reset()
-    assert twist.linear.x == 0.0
-    assert traj.joint_names == ["j1", "j2"]
-    assert list(traj.points[0].positions) == [0.0, 1.0]

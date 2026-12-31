@@ -33,7 +33,6 @@ VLA_NODES = (
     "center_bridge_node",
     "vla_inference_node",
     "action_generator_node",
-    "reverse_operation_node",
 )
 
 # 安全 / 任务状态（autonomy 按开关启动）

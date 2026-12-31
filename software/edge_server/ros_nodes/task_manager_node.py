@@ -51,7 +51,6 @@ from custom_msgs.msg import (
     LocalizationStatus,
     MapInfo,
     MissionStatus,
-    ReverseOperation,
     SafetyState,
     SystemStatus,
     TaskRequest,
@@ -89,7 +88,6 @@ class TaskManagerNode(Node):
         tm_cfg = self.cfg.get("task_manager", {})
         mission_cfg = self.cfg.get("mission", {})
         self.task_timeout = float(tm_cfg.get("task_timeout_sec", 30.0))
-        self.reverse_timeout = float(tm_cfg.get("reverse_timeout_sec", 5.0))
         self.status_rate = max(0.5, float(tm_cfg.get("status_rate", 2.0)))
         self.execution_hold = max(
             0.0, float(tm_cfg.get("execution_hold_sec", 1.0))
@@ -116,7 +114,6 @@ class TaskManagerNode(Node):
         self.executed_cmd = None
         self.active_task_id = ""
         self.detail = "idle"
-        self.reverse_until = 0.0
         self.map_info: MapInfo | None = None
         self.localization_status: LocalizationStatus | None = None
 
@@ -154,9 +151,6 @@ class TaskManagerNode(Node):
         )
         self.create_subscription(
             InferenceResult, "/center/inference_result", self.on_inference, 10
-        )
-        self.create_subscription(
-            ReverseOperation, "/reverse/operation", self.on_reverse, 10
         )
         self.create_subscription(
             SafetyState, "/center/safety_state", self.on_safety, status_qos
@@ -254,10 +248,6 @@ class TaskManagerNode(Node):
         self.pub_mission.publish(msg)
 
     def on_status_timer(self):
-        if self.sm.state == State.REVERSING and time.monotonic() > self.reverse_until:
-            if self.sm.transition("reverse_done"):
-                self.detail = "reverse operation finished"
-                self.get_logger().info("reverse operation finished")
         self.publish_status()
 
     # ------------------------------------------------------------- callbacks
@@ -341,28 +331,6 @@ class TaskManagerNode(Node):
             self.detail = f"inference paused: {msg.description}"
         self.publish_status()
 
-    def on_reverse(self, op: ReverseOperation):
-        op_type = int(op.operation_type)
-        self.reverse_until = time.monotonic() + self.reverse_timeout
-        self._cancel_requested = True
-        self._cancel_active_subgoal()
-
-        if op_type == ReverseOperation.TASK_CANCEL:
-            if not self.sm.transition("task_cancel"):
-                self.sm.force(State.IDLE)
-            self.detail = f"task canceled: {op.reason}"
-        elif op_type == ReverseOperation.MANUAL_OVERRIDE:
-            self.mode = "manual"
-            self.sm.transition("reverse_req")
-            self.detail = f"manual override: {op.reason}"
-        else:
-            if not self.sm.transition("reverse_req"):
-                self.sm.force(State.REVERSING)
-            self.detail = f"reverse operation {op_type}: {op.reason}"
-
-        self.get_logger().warn(f"reverse operation: {self.detail}")
-        self.publish_status()
-
     def on_safety(self, msg: SafetyState):
         was_estop = self.emergency_stop
         self.emergency_stop = bool(msg.emergency_stop)
@@ -373,8 +341,7 @@ class TaskManagerNode(Node):
             self._cancel_requested = True
             self._cancel_active_subgoal()
         if self.emergency_stop and not was_estop:
-            if self.sm.state != State.REVERSING:
-                self.sm.force(State.ERROR)
+            self.sm.force(State.ERROR)
             self.detail = f"emergency stop: {msg.reason}"
         elif was_estop and not self.emergency_stop:
             if self.sm.state == State.ERROR:
@@ -827,8 +794,6 @@ class TaskManagerNode(Node):
             return "sensor data timeout"
         if self.mode != "auto":
             return f"mode changed to {self.mode}"
-        if self.sm.state == State.REVERSING:
-            return "reverse operation"
         return None
 
     def _cancel_active_subgoal(self):
@@ -1128,8 +1093,6 @@ class TaskManagerNode(Node):
                             f"angular.z={self.executed_cmd.angular.z:.2f})"
                         )
                     return ExecuteTask.Result(success=True, info=info)
-            if state == State.REVERSING:
-                return self._abort(goal_handle, "reverse operation in progress")
             if state == State.PAUSED:
                 return self._abort(
                     goal_handle,

@@ -97,7 +97,7 @@ ESP32-S3-CAM 负责 Wi-Fi AP、网页手柄、MJPEG 图传和遥控串口桥。�
 
 #### 机载计算机
 树莓派 4B/5 或 Jetson Orin Nano，跑 Ubuntu 22.04 + ROS2 Humble：
-激光/相机驱动、`base_bridge_node`、`robot_localization` EKF、`slam_toolbox`、Nav2、
+激光/相机驱动、`edge_server_node`、`robot_localization` EKF、`slam_toolbox`、Nav2、
 `center_server` 的导航/搜索节点。需要 5V/5A 供电和散热。
 
 #### ICM-20948 9 轴 IMU

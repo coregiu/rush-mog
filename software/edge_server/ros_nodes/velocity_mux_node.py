@@ -1,8 +1,7 @@
-"""velocity_mux_node：把 VLA / Nav2 / 反向操作 / 安全覆盖合并为唯一 /cmd_vel。
+"""velocity_mux_node：把 VLA / Nav2 / 遥控 / 安全覆盖合并为唯一 /cmd_vel。
 
 上游话题：
     /safety/cmd_vel_override   安全模块（最高优先级）
-    /reverse/cmd_vel           反向操作
     /teleop/cmd_vel            遥控
     /nav/cmd_vel               Nav2 或内置直航
     /cmd_vel_raw               VLA 单步动作
@@ -37,7 +36,7 @@ class VelocityMuxNode(Node):
             max_linear=float(mux_cfg.get("max_linear", 1.0)),
             max_angular=float(mux_cfg.get("max_angular", 1.5)),
             priorities=mux_cfg.get("priorities")
-            or {"safety": 0, "reverse": 1, "teleop": 2, "nav": 3, "vla": 4},
+            or {"safety": 0, "teleop": 1, "nav": 2, "vla": 3},
         )
         self.pub_cmd = self.create_publisher(Twist, "/cmd_vel", 10)
         self.pub_status = self.create_publisher(
@@ -46,7 +45,6 @@ class VelocityMuxNode(Node):
 
         topics = mux_cfg.get("topics") or {}
         self._bind(str(topics.get("safety", "/safety/cmd_vel_override")), "safety")
-        self._bind(str(topics.get("reverse", "/reverse/cmd_vel")), "reverse")
         self._bind(str(topics.get("teleop", "/teleop/cmd_vel")), "teleop")
         self._bind(str(topics.get("nav", "/nav/cmd_vel")), "nav")
         self._bind(str(topics.get("vla", "/cmd_vel_raw")), "vla")
@@ -62,7 +60,7 @@ class VelocityMuxNode(Node):
         )
         self.get_logger().info(
             f"velocity_mux_node started ({self.rate:.0f} Hz, "
-            f"priorities=safety>reverse>teleop>nav>vla)"
+            f"priorities=safety>teleop>nav>vla)"
         )
 
     def _bind(self, topic: str, name: str):

@@ -17,7 +17,6 @@ from custom_msgs.action import ExecuteTask
 from custom_msgs.msg import (
     ActionIntent,
     InferenceResult,
-    ReverseOperation,
     SafetyState,
     SystemStatus,
 )
@@ -44,9 +43,6 @@ class IntegrationTest(Node):
         )
         self.create_subscription(
             InferenceResult, "/center/inference_result", self.on_result, 10
-        )
-        self.reverse_pub = self.create_publisher(
-            ReverseOperation, "/reverse/operation", 10
         )
         self.obstacle_pub = self.create_publisher(
             Float32, "/sim/obstacle_distance", 10
@@ -244,30 +240,6 @@ class IntegrationTest(Node):
         ), self.latest_safety()
         print("  OK", flush=True)
 
-    def test_reverse(self):
-        print("[7] reverse move", flush=True)
-        op = ReverseOperation()
-        op.operation_type = ReverseOperation.REVERSE_MOVE
-        op.distance = 0.3
-        op.reason = "integration_test"
-        started = time.monotonic()
-        self.reverse_pub.publish(op)
-
-        def saw_reverse():
-            with self.lock:
-                return any(t >= started and x < -0.25 for t, x, _ in self.cmds)
-
-        assert self.wait_until(saw_reverse, 4, "negative reverse velocity")
-        assert self.wait_until(
-            lambda: self.latest_status()[1] == "REVERSING", 3, "REVERSING state"
-        ), self.latest_status()
-        assert self.wait_until(
-            lambda: abs(self.latest_cmd()[1]) < 1e-6, 4, "reverse stop"
-        ), self.latest_cmd()
-        assert self.wait_until(
-            lambda: self.latest_status()[1] == "IDLE", 8, "IDLE after reverse"
-        ), self.latest_status()
-        print(f"  OK ({time.monotonic() - started:.1f}s)", flush=True)
 
 
 def main():
@@ -286,7 +258,6 @@ def main():
         "test_manual_mode",
         "test_emergency_stop",
         "test_obstacle",
-        "test_reverse",
     ]
     try:
         if not node.wait_until(

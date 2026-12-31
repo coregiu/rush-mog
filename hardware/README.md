@@ -621,7 +621,7 @@ PCB 工程：`hardware/pcb_design/ago.kicad_pro` / `.kicad_sch` / `.kicad_pcb`�
 | 硬件 | ROS2 话题/服务 | edge_server 节点 |
 |---|---|---|
 | D6 激光 | `/scan` | `bridge_node`、`safety_manager_node`、`navigation_node` |
-| 编码器/底盘 | `/odom`、`/joint_states`、`/base/status` | `edge_server_node`（`base_bridge_node` 为旧方案） |
+| 编码器/底盘 | `/odom`、`/joint_states`、`/base/status` | `edge_server_node` |
 | ICM-45686 | `/imu/data` | `imu_node`（Pi I2C） |
 | 电量 | `/battery_state` | `edge_server_node`（接 INA226 后） |
 | 地图 | `/map`、`/center/map_info`、`/center/frontiers` | `map_manager_node` |
@@ -629,7 +629,7 @@ PCB 工程：`hardware/pcb_design/ago.kicad_pro` / `.kicad_sch` / `.kicad_pcb`�
 | 导航 | `/center/navigate_to`、`/nav/cmd_vel` | `navigation_node` |
 | 目标 | `/camera/color/image_raw`、`/center/target_detections` | `target_detector_node` |
 | 搜索 | `/center/search_object`、`/center/explore` | `object_search_node` |
-| 速度 | `/cmd_vel_raw`、`/nav/cmd_vel`、`/reverse/cmd_vel`、`/safety/cmd_vel_override` → `/cmd_vel` | `velocity_mux_node` |
+| 速度 | `/cmd_vel_raw`、`/nav/cmd_vel`、`/teleop/cmd_vel`、`/safety/cmd_vel_override` → `/cmd_vel` | `velocity_mux_node` |
 | 任务 | `/center/execute_task`、`/center/execute_mission` | `task_manager_node` |
 
 启动与配置：

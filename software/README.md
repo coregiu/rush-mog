@@ -220,7 +220,7 @@ RUSH-MOG 支持三种控制入口：
 
 - **Body/Edge**：ROS 包单元测试、HTTP/串口回环、fake robot 的 SLAM/导航/搜索联调；
 - **Center**：57 项单元/HTTP 测试（不依赖 GPU/torch），含握手、参数、错误码；
-- **端到端**：VLA/安全 7/7、SLAM/导航/搜索 6/6、语音场景 3/3（见各模块 README）；
+- **端到端**：VLA/安全 6/6、SLAM/导航/搜索 6/6、语音场景 3/3（见各模块 README）；
 - **实车**：按硬件 README 的标定/验收表逐项确认（直行、原地旋转、`/scan`、
   `/imu/data`、`/odom`、建图、导航）。
 

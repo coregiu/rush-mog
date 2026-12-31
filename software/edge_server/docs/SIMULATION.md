@@ -394,7 +394,6 @@ ros2 launch edge_server sim.launch.py start_slam:=false start_sensors:=false
 edge_server:
   extends: "robot.yaml"
   base:
-    transport: "edge_serial"
     port: "/tmp/rush-mog-body"
   edge:
     camera: {enabled: true, topic: "/camera/color/image_raw", fps: 10}

@@ -22,7 +22,7 @@
   模型放 `model/`，树莓派用 `onnxruntime` CPU 推理（不需要 torch/ultralytics），
   页面关掉后自动停推理；手柄页 🦞 按钮是快捷开关（见 §5.12）；
 - **场景编排层（L3）**：网页/HTTP 语音文本 → `scenario_node` → 统一技能调用
-  → 找物 / 跟随 / 取物；`voice_scenario_node` 保留为兼容入口；
+  → 找物 / 跟随 / 取物；
 - **分层架构**：沿用 L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排、
   L4 接入；L2 用 `SkillCatalog` 暴露稳定技能契约，L3（`core/scenarios/*` +
   `scenario_node`）只写编排。详见 [`docs/DESIGN.md`](docs/DESIGN.md) §2；
@@ -50,7 +50,7 @@
 |---|---|
 | `colcon build --packages-select custom_msgs edge_server` | 通过 |
 | `pytest tests -q` | 215 passed（含 14 项仿真/配置 + 18 项场景框架/跟随/取物 + 9 项找物 + 2 项场景 HTTP） |
-| `tests/end_to_end_check.py` | 7/7 passed |
+| `tests/end_to_end_check.py` | 6/6 passed |
 | `tests/slam_nav_check.py` + `fake_slam_robot.py` | 6/6 passed |
 | `tests/voice_scenario_check.py` + `fake_slam_robot.py` | 3/3 passed（找到/取消/状态链） |
 | `tests/scenario_chain_check.py` | 8/8 passed（找物/跟随/急停/取物降级/mission，无需硬件） |
@@ -201,7 +201,6 @@ ros2 launch edge_server sim.launch.py config_file:=/path/to/sim.yaml
 | `center_bridge_node` | image/laser/odom 软同步；audio/joint/imu 最近值缓存 |
 | `vla_inference_node` | 多模态预处理 + Center 远程 SmolVLA（规则桩兜底），发布意图/结果 |
 | `action_generator_node` | 单步意图 → `/cmd_vel_raw`，发布前安全校验 |
-| `reverse_operation_node` | 急停/回退/机械臂复位/任务撤销/手动接管 → `/reverse/cmd_vel` |
 | `safety_manager_node` | 障碍/数据/电量/定位/急停 → `/center/safety_state`、`/safety/cmd_vel_override` |
 | `task_manager_node` | 状态机、`/center/execute_task`、`/center/execute_mission`、`/center/set_mode` |
 | `velocity_mux_node` | 多源速度仲裁 → `/cmd_vel` |
@@ -210,10 +209,9 @@ ros2 launch edge_server sim.launch.py config_file:=/path/to/sim.yaml
 | `navigation_node` | `/center/navigate_to`，Nav2/直航后端 |
 | `target_detector_node` | 颜色/YOLO 检测、深度/激光/bbox 测距、map 投影、跟踪 |
 | `object_search_node` | `/center/explore`、`/center/search_object` |
-| `scenario_node` | 场景编排（L3）：统一意图路由 + `ScenarioRuntime`，组合找物/跟随/取物；发布 `/center/scenario_status`。`voice_scenario_node` 为兼容别名 |
+| `scenario_node` | 场景编排（L3）：统一意图路由 + `ScenarioRuntime`，组合找物/跟随/取物；发布 `/center/scenario_status` |
 | `lidar_node` | LD19/D6 串口驱动：UART4 → `/scan`，可选 `base_link→laser_link` TF、`/lidar/status` |
 | `edge_server_node` | Pi Edge Server：80 网页/API、8080 MJPEG、STM32 串口、悬崖状态、蓝牙音箱/语音播报、HFP 录音与 `/edge/audio`、树莓派电源监控、`/odom`、`/joint_states`、`/base/status`、`/body/cliff_status`、`/body/audio_status`、`/body/mic_status`、`/body/power_status` |
-| `base_bridge_node` | 旧版 Pi ↔ STM32 二进制串口桥（legacy） |
 | `imu_node` | Pi I2C 直连 ICM-45686 → `/imu/data` |
 | `health_monitor_node` | 节点/设备健康、`/center/health`、`/center/healthcheck`、HTTP `:8090` |
 
@@ -268,7 +266,6 @@ ros2 launch edge_server sim.launch.py config_file:=/path/to/sim.yaml
 | `/cmd_vel` | `geometry_msgs/Twist` | 发布（唯一最终出口） |
 | `/cmd_vel_raw` | `geometry_msgs/Twist` | 发布（VLA） |
 | `/nav/cmd_vel` | `geometry_msgs/Twist` | 发布（导航） |
-| `/reverse/cmd_vel` | `geometry_msgs/Twist` | 发布（反向） |
 | `/safety/cmd_vel_override` | `geometry_msgs/Twist` | 发布（安全） |
 | `/arm/trajectory` | `trajectory_msgs/JointTrajectory` | 发布 |
 | `/task/request` | `custom_msgs/TaskRequest` | 发布/订阅 |
@@ -1056,7 +1053,7 @@ curl -s http://<pi>/api/scenario | python3 -m json.tool   # state=searching/foun
 - `task_manager.execution_hold_sec`
 - `health.publish_rate` / `startup_grace_sec` / `strict_unknown`
 - `health.http.host` / `port` / `api_key`
-- `base.transport` / `port` / `baud` / `body_command.*`
+- `base.port` / `baud` / `body_command.*`
 - `lidar.enabled` / `port` / `baud` / `topic` / `frame_id` / `bins` / `no_data_timeout_sec` / `start_command_hex` /
   `range_min` / `range_max` / `publish_tf` / `tf_*`
 - `edge.web.port` / `stream_port` / `edge.camera.fps` / `edge.motion.keepalive_ms`
@@ -1119,7 +1116,7 @@ python3 tests/fake_edge_publisher.py
 
 ```bash
 python3 tests/end_to_end_check.py
-# RESULT: 7/7 passed
+# RESULT: 6/6 passed
 ```
 
 ### 7.3 SLAM/导航/搜索联调
@@ -1179,7 +1176,7 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
 1. **计算平台**：Pi 4B/5 或 Orin Nano 装 Ubuntu 22.04 + ROS2 Humble。
 2. **激光**：LD19/LD06 接 USB，驱动发布 `/scan`。
 3. **编码器 + 主控**：升级 STM32F103RCT6/F411，4 路编码器 + 4 路 PWM + 轮速 PID。
-4. **ICM-45686**：Pi I2C（`imu.enabled=true`）或 STM32 转发（旧 `base_bridge_node`）。
+4. **ICM-45686**：Pi I2C（`imu.enabled=true`）。
 5. **EKF**：`robot_localization` 融合 `/odom` + `/imu/data`，确认 TF。
 6. **SLAM**：`rush-mog-autonomy.service` 内的 `slam_toolbox` + `ExecuteMission map`，保存地图。
 7. **定位**：AMCL/map_server，设置初始位姿。

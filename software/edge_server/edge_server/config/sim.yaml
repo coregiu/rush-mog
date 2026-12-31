@@ -11,7 +11,6 @@ edge_server:
     extends: "robot.yaml"
 
     base:
-      transport: "edge_serial"
       port: "/tmp/rush-mog-body"      # body_sim 创建的 PTY 软链接
       baud: 115200
       publish_tf: true                # 仿真无 EKF，由 edge_server_node 发 odom->base_link
@@ -53,7 +52,6 @@ edge_server:
         - bridge_node
         - vla_inference_node
         - action_generator_node
-        - reverse_operation_node
         - safety_manager_node
         - task_manager_node
         - velocity_mux_node

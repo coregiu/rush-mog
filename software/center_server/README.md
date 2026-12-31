@@ -23,7 +23,7 @@ IP、推理端口和模型能力；Edge 记录后，机载 `vla_inference_node` 
 `GET /api/center` 自动发现并调用本服务，不需要手工维护 IP。
 
 > 本服务**不直接控制 STM32**。动作必须先经过 ROS 的 `velocity_mux_node`、
-> `safety_manager_node` 和 `base_bridge_node`，否则绕过急停/避障会有安全风险。
+> `safety_manager_node` 和 `edge_server_node`，否则绕过急停/避障会有安全风险。
 
 ---
 

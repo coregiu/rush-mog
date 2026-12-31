@@ -72,7 +72,6 @@ _DEFAULT_EXPECTED_NODES = (
     "bridge_node",
     "vla_inference_node",
     "action_generator_node",
-    "reverse_operation_node",
     "safety_manager_node",
     "task_manager_node",
     "health_monitor_node",

@@ -17,7 +17,7 @@ edge_server:
       audio: "/edge/audio"             # AM510 HFP 录音时发布的 AudioData
       odom: "/odom"                   # edge_server_node（STM32 遥测）或底盘驱动输出
       joint_states: "/joint_states"
-      imu: "/imu/data"                # imu_node（Pi I2C）或旧 base_bridge（STM32 转发）
+      imu: "/imu/data"                # imu_node（Pi I2C）
 
     # ---------------------------------------------------------------- 底盘
     # 树莓派 Edge Server 直连 STM32 USART3（115200 8N1，ASCII 命令 + $B 遥测）：
@@ -80,14 +80,12 @@ edge_server:
         fallback_to_rules: true
     base:
       enabled: true
-      transport: "edge_serial"         # edge_serial | serial_binary(legacy)
       port: "/dev/ttyUSB0"             # GPIO4/5(UART3) 时为 /dev/ttyAMA1，需 dtoverlay=uart3；USB 串口可 udev 固定为 /dev/rush_base
       baud: 115200                     # 与 body_control 的 BODY_UART_BAUD_RATE 保持一致
       odom_rate_hz: 20.0
       watchdog_sec: 0.5
       odom_frame: "odom"
       base_frame: "base_link"
-      imu_frame: "imu_link"
       # 以下参数必须实测标定，否则里程计会系统性偏差
       wheel_radius: 0.0625            # 125mm 轮（直径 12.5cm），与 STM32 固件一致
       wheelbase_x: 0.20               # 前后轮轴距
@@ -97,8 +95,6 @@ edge_server:
       sign_fr: 1.0
       sign_rl: -1.0                 # 同上
       sign_rr: 1.0
-      battery_full_v: 12.6
-      battery_empty_v: 10.0
       wheel_joint_names:
         - "wheel_front_left_joint"
         - "wheel_front_right_joint"
@@ -227,8 +223,7 @@ edge_server:
       state_file: "~/.config/rush-mog/edge_params.json"
 
     # ---------------------------------------------------------------- ICM-45686
-    # 方案 A（推荐）：IMU 接树莓派 I2C，enabled: true，启动 start_imu:=true
-    # 方案 B：IMU 接 STM32，由旧 base_bridge 转发 /imu/data，enabled: false
+    # ICM-45686 接树莓派 I2C；未接时设 enabled: false
     imu:
       enabled: true
       i2c_bus: 1
@@ -548,26 +543,22 @@ edge_server:
       max_angular: 1.0
       priorities:
         safety: 0
-        reverse: 1
-        teleop: 2
-        nav: 3
-        vla: 4
+        teleop: 1
+        nav: 2
+        vla: 3
       timeouts:
         safety: 0.6
-        reverse: 0.6
         teleop: 0.5
         nav: 0.6
         vla: 0.6
       topics:
         safety: "/safety/cmd_vel_override"
-        reverse: "/reverse/cmd_vel"
         teleop: "/teleop/cmd_vel"
         nav: "/nav/cmd_vel"
         vla: "/cmd_vel_raw"
 
     task_manager:
       task_timeout_sec: 30.0
-      reverse_timeout_sec: 5.0
       status_rate: 2.0
       execution_hold_sec: 1.0
 
@@ -606,7 +597,6 @@ edge_server:
         - bridge_node
         - vla_inference_node
         - action_generator_node
-        - reverse_operation_node
         - safety_manager_node
         - task_manager_node
         - velocity_mux_node

@@ -45,7 +45,7 @@
 | 构建 | `colcon build --packages-select custom_msgs edge_server` 通过 |
 | 单元测试 | `pytest tests -q`：215 passed（含仿真/配置 14 项、场景框架/跟随/取物 18 项、找物 9 项、远程 VLA/握手 26 项、场景 HTTP 2 项） |
 | 健康检查 | `test_health_monitor.py` + `test_health_http.py`：29 passed |
-| VLA/安全端到端 | `end_to_end_check.py`：7/7 passed |
+| VLA/安全端到端 | `end_to_end_check.py`：6/6 passed |
 | SLAM/导航/搜索联调 | `slam_nav_check.py` + `fake_slam_robot.py`：6/6 passed |
 | 找物场景联调 | `voice_scenario_check.py` + `fake_slam_robot.py`：3/3 passed（v3 基线；v4 兼容由场景链路检查覆盖） |
 | 场景链路（无硬件） | `scenario_chain_check.py`：8/8 passed（找物/跟随/急停/取物降级/mission） |
@@ -95,7 +95,7 @@ v4 增加第六项，也是本次重构的核心：
 
 **P1：L3 不是“场景层”，仍是“单场景节点”。**
 
-重构前 `ros_nodes/voice_scenario_node.py` 561 行，Action 生命周期代码占了大部分：
+重构前旧语音场景节点 561 行，Action 生命周期代码占了大部分（该兼容节点已删除）：
 `_generation`、`_goal_handle`、`_result_future`、`_wait_and_send_goal`、
 `_on_goal_response`、`_on_search_result`、1 Hz 状态发布、急停取消、mission 转发。
 效果类型只有 `speak / start_search / cancel_search`。新增“跟着我”需要
@@ -122,7 +122,7 @@ v4 增加第六项，也是本次重构的核心：
 
 - `task_manager_node`（1177 行）：VLA 单步、`ExecuteTask`/`ExecuteMission`、
   map/explore/search/navigate/return_home 子任务、mission 锁、子 Action 管理；
-- `voice_scenario_node`（561 行）：语音/文本场景、搜索 Action、播报、取消、急停。
+- 旧语音场景节点（561 行，已删除）：语音/文本场景、搜索 Action、播报、取消、急停。
 
 遇到非找物 mission 时，场景节点发布 `/center/mission_request` 交给 `task_manager_node`。
 一个用户指令可能横跨两个编排器，取消/超时/状态各维护一套
@@ -261,9 +261,8 @@ software/edge_server/
 │   ├── object_search.py           # L2b 搜索组合决策
 │   └── ...
 ├── ros_nodes/
-│   ├── scenario_node.py           # L3 ROS 适配（取代 voice_scenario_node）
+│   ├── scenario_node.py           # L3 ROS 适配
 │   ├── skill_executor.py          # L3→L2 效果执行器
-│   ├── voice_scenario_node.py     # 兼容入口（18 行）
 │   ├── object_search_node.py      # L2b 搜索能力
 │   └── ...
 └── config/
@@ -759,8 +758,7 @@ Pi 可用 hostapd/dnsmasq 提供 `RUSH-MOG` AP（`${EDGE_SERVER_IP}`），也可
   松开/停止后 ROS 导航恢复；ROS raw 命令保留第二字节并带 1s 租约；
 - ROS 侧仍由 `edge_server` 的 VLA/SLAM/导航/搜索/场景节点组成，与 Edge Server 同机运行；
   `health_monitor_node` 的 HTTP `:8090` 由 Edge Server 同机代理；
-- 旧的 `base_bridge_node`（二进制串口）仅作为历史兼容保留，
-  `robot.yaml` 默认 `base.transport=edge_serial`。
+- 底盘统一由 `edge_server_node` 通过 ASCII 协议直连 STM32；旧二进制桥已删除。
 
 ### 2.11 交互/接入层（L4）：统一命令（Command）
 
@@ -924,7 +922,6 @@ task_manager 发取消请求）。`/cmd` 的 `button:select:down` / `button:sele
 | 底盘速度 | `/cmd_vel` | 唯一最终速度出口 |
 | VLA 原始速度 | `/cmd_vel_raw` | 经 mux 仲裁 |
 | 导航速度 | `/nav/cmd_vel` | Nav2/直航 |
-| 反向速度 | `/reverse/cmd_vel` | 回退/手动 |
 | 安全覆盖 | `/safety/cmd_vel_override` | 最高优先级 |
 | 机械臂 | `/arm/trajectory` | JointTrajectory |
 | 任务请求 | `/task/request`、`/center/mission_request` | 内部/外部 |
@@ -968,7 +965,7 @@ software/
 └── tools/                         # 联调脚本
 ```
 
-`core/` 中的纯逻辑：`action_planner`、`data_preprocessor`、`body_drive`、`health_monitor`、`imu_monitor`、`instruction_parser`、`nav_supervisor`、`object_detector`、`object_search`、`occupancy_map`、`odometry`、`pose_utils`、`reverse_handler`、`safety_checker`、`speaker`、`microphone`、`power`、`state_machine`、`target_localizer`、`target_tracker`、`velocity_mux`、`vla_engine`、`skills`，以及 `scenarios/`（framework / find_object / follow_person / fetch_object / voice_intent）。
+`core/` 中的纯逻辑：`action_planner`、`data_preprocessor`、`body_drive`、`health_monitor`、`imu_monitor`、`instruction_parser`、`nav_supervisor`、`object_detector`、`object_search`、`occupancy_map`、`odometry`、`pose_utils`、`safety_checker`、`speaker`、`microphone`、`power`、`state_machine`、`target_localizer`、`target_tracker`、`velocity_mux`、`vla_engine`、`skills`，以及 `scenarios/`（framework / find_object / follow_person / fetch_object / voice_intent）。
 
 ### 4.2 进程形态
 
@@ -1001,7 +998,6 @@ software/
 | 1 | `center_bridge_node` | 图像/激光/里程计软同步，缓存音频/关节/IMU | → `/center/synced_data`、`/center/robot_state` |
 | 2 | `vla_inference_node` | 多模态预处理 + Center SmolVLA（规则桩兜底，异步单飞） | → `/center/action_intent`、`/center/inference_result` |
 | 3 | `action_generator_node` | 单步意图 → `/cmd_vel_raw`，发布前安全校验 | → `/arm/trajectory` |
-| 4 | `reverse_operation_node` | 急停/回退/机械臂复位/任务撤销/手动接管 | → `/reverse/cmd_vel` |
 | 5 | `safety_manager_node` | 障碍/数据/电量/定位/急停 | → `/center/safety_state`、`/safety/cmd_vel_override` |
 | 6 | `task_manager_node` | 状态机、VLA 任务、建图/导航/搜索任务编排 | → `/center/status`、`/center/mission_status` |
 | 7 | `velocity_mux_node` | 多源速度仲裁 | → `/cmd_vel`、`/center/velocity_status` |
@@ -1010,10 +1006,9 @@ software/
 | 10 | `navigation_node` | `/center/navigate_to`，Nav2/直航后端 | → `/nav/cmd_vel`、`/center/nav_status` |
 | 11 | `target_detector_node` | 颜色/YOLO 检测、测距、map 投影、跟踪 | → `/center/target_detections` |
 | 12 | `object_search_node` | 前沿探索、目标确认、接近 | → `/center/search_status` |
-| 12a | `scenario_node` | 场景编排（L3）：意图路由 + 运行时，组合找物/跟随/取物；`voice_scenario_node` 为兼容别名 | ↔ `/edge/scenario_command`、`/center/scenario_status`、`/body/say`、`/center/{search_object,navigate_to,explore}` |
+| 12a | `scenario_node` | 场景编排（L3）：意图路由 + 运行时，组合找物/跟随/取物 | ↔ `/edge/scenario_command`、`/center/scenario_status`、`/body/say`、`/center/{search_object,navigate_to,explore}` |
 | 13 | `edge_server_node` | Pi Edge Server：80 网页/API、8080 MJPEG、STM32 ASCII 串口、运动仲裁、悬崖遥测 | ↔ `/cmd_vel`、`/odom`、`/joint_states`、`/base/status`、`/body/cliff_status`、`/center/safety_state`、`/api/command` |
 | 13a | `lidar_node` | LD19/D6 UART 驱动，47 字节帧解析/分箱 | → `/scan`、`/lidar/status`、`base_link→laser_link` TF |
-| 13b | `base_bridge_node` | 旧版二进制串口桥（legacy） | ↔ `/odom`、`/imu/data`、`/battery_state` |
 | 14 | `imu_node` | Pi I2C 直连 ICM-45686 | → `/imu/data` |
 | 15 | `health_monitor_node` | 节点/设备健康、HTTP 网关 | → `/center/health`、`/center/healthcheck`、`:8090` |
 | 16 | `sim_sensors_node`（仅仿真） | 2D 世界射线/相机/IMU/真值目标、静态 TF | → `/scan`、`/camera/*`、`/imu/data`、`/center/target_detections` |
@@ -1115,13 +1110,11 @@ IDLE ──recv_data──> RECEIVING_DATA ──start_infer──> INFERENCING 
   │                       │                              │
   │                       └──── start_mapping/nav/search ─────> MAPPING / NAVIGATING / SEARCHING
   │                                                                   │
-  └────────────── reverse_req ────────────────────────────────────────┴──> REVERSING
-                                                                          │
-                                              task_done/task_failed ──────┴──> TASK_SUCCESS / TASK_FAILED
+  └────────────────────────────── task_done/task_failed ──────────────┴──> TASK_SUCCESS / TASK_FAILED
 ```
 
 - `MAPPING/NAVIGATING/SEARCHING` 与 `EXECUTING` 互斥；
-- 反向操作/急停/模式切换可抢占；
+- 急停/模式切换可抢占；
 - 任务超时/低置信度/数据超时 → `ERROR`/`PAUSED`/`IDLE`。
 
 ### 5.5 SLAM 与地图（`map_manager_node`）
@@ -1291,10 +1284,9 @@ FAILED
 | 优先级 | 源 | 话题 | 超时 |
 |---|---|---|---|
 | 0 | 安全覆盖 | `/safety/cmd_vel_override` | 0.6s |
-| 1 | 反向/手动 | `/reverse/cmd_vel` | 0.6s |
-| 2 | 遥控 | `/teleop/cmd_vel` | 0.5s |
-| 3 | Nav2/直航 | `/nav/cmd_vel` | 0.6s |
-| 4 | VLA 单步 | `/cmd_vel_raw` | 0.6s |
+| 1 | 遥控 | `/teleop/cmd_vel` | 0.5s |
+| 2 | Nav2/直航 | `/nav/cmd_vel` | 0.6s |
+| 3 | VLA 单步 | `/cmd_vel_raw` | 0.6s |
 
 - 同一时刻只有最高优先级活跃源生效；
 - 所有源超时 → 零速度；
@@ -1316,19 +1308,10 @@ FAILED
 - 急停覆盖发布到 `/safety/cmd_vel_override`，由 mux 以最高优先级执行；
 - `SafetyState` 带给 `task_manager`/`action_generator`/`velocity_mux` 门控。
 
-### 5.12 反向操作（`reverse_operation_node`）
+### 5.12 反向操作（已删除）
 
-| operation_type | 行为 |
-|---|---|
-| 0 EMERGENCY_STOP | 零速度 + 机械臂保持 |
-| 1 REVERSE_MOVE | 按距离/速度回退，定时停止 |
-| 2 ARM_RESET | 发布回 home 的 JointTrajectory |
-| 3 TASK_CANCEL | 零速度 + 任务取消 |
-| 4 MANUAL_OVERRIDE | 切换手动，暂停自动 |
-
-- 优先级高于 Nav2/VLA；
-- 回退期间按 10Hz 重复发布，覆盖普通速度；
-- `task_manager` 收到反向操作会取消当前 mission 的 sub-action。
+旧 `reverse_operation_node` / `reverse_handler.py` / `/reverse/operation` 链路已删除；急停由
+`safety_manager_node` 与 `/center/emergency_stop` 处理。
 
 ### 5.13 底盘桥（`edge_server_node` + STM32 ASCII）
 
@@ -1402,7 +1385,6 @@ health_monitor_node
 |---|---|
 | `ros_nodes/scenario_node.py` | 订阅命令/位姿/目标/安全，调用 `ScenarioRuntime`，发布状态；5 Hz tick + 1 Hz status |
 | `ros_nodes/skill_executor.py` | 唯一把 `ScenarioEffect` 翻译成 Action/Service/Topic 的地方；管理在途调用、取消与代际 |
-| `ros_nodes/voice_scenario_node.py` | 18 行兼容壳，指向 `scenario_node.main` |
 
 **订阅与发布：**
 
@@ -1558,7 +1540,7 @@ safety_manager_node → /safety/cmd_vel_override → velocity_mux_node → /cmd_
 edge_server_node ──publish──► /edge/command
   │
   ▼
-scenario_node（兼容名 voice_scenario_node）
+scenario_node
   ├─ InstructionParser：找 → search，拖鞋 → slipper
   ├─ FindObjectScenario：SEARCHING
   ├─ publish /body/say "好的，我去找拖鞋"
@@ -1574,7 +1556,7 @@ object_search_node
   └─ Result(found=true, target_pose, confidence)
         │
         ▼
-scenario_node（兼容名 voice_scenario_node）
+scenario_node
   ├─ publish /body/say "找到拖鞋了，就在前面大约0.6米"
   └─ publish /center/scenario_status → Edge /api/scenario → 网页状态
 ```
@@ -1680,7 +1662,6 @@ scenario_node（兼容名 voice_scenario_node）
 | `/cmd_vel` | `geometry_msgs/Twist` | 发布 | 最终速度 |
 | `/cmd_vel_raw` | `geometry_msgs/Twist` | 发布 | VLA 原始 |
 | `/nav/cmd_vel` | `geometry_msgs/Twist` | 发布 | 导航速度 |
-| `/reverse/cmd_vel` | `geometry_msgs/Twist` | 发布 | 反向速度 |
 | `/safety/cmd_vel_override` | `geometry_msgs/Twist` | 发布 | 安全覆盖 |
 | `/teleop/cmd_vel` | `geometry_msgs/Twist` | 订阅 | 遥控 |
 | `/arm/trajectory` | `trajectory_msgs/JointTrajectory` | 发布 | 机械臂 |
@@ -1707,7 +1688,7 @@ scenario_node（兼容名 voice_scenario_node）
 
 ### 7.4 消息
 
-`AudioData`、`SyncedSensorData`、`RobotState`、`TaskRequest`、`ActionIntent`、`ReverseOperation`、`InferenceResult`、`SafetyState`、`SystemStatus`、`MapInfo`、`Frontier`、`FrontierList`、`TargetDetection`、`TargetList`、`LocalizationStatus`、`NavStatus`、`SearchStatus`、`MissionStatus`、`VelocityMuxStatus`、`DeviceHealth`、`HealthStatus`。
+`AudioData`、`SyncedSensorData`、`RobotState`、`TaskRequest`、`ActionIntent`、`InferenceResult`、`SafetyState`、`SystemStatus`、`MapInfo`、`Frontier`、`FrontierList`、`TargetDetection`、`TargetList`、`LocalizationStatus`、`NavStatus`、`SearchStatus`、`MissionStatus`、`VelocityMuxStatus`、`DeviceHealth`、`HealthStatus`。
 
 ### 7.5 HTTP / Web 层
 
@@ -1877,7 +1858,7 @@ vTaskStartScheduler()
 
 ### 8.4 旧二进制协议（legacy）
 
-`base_protocol.py` / `base_bridge_node.py` 保留 v1 二进制帧/CRC 实现，用于未来 STM32 固件升级；当前 ASCII 固件不支持，`base_transport` 默认 `edge_serial`，不要启用 `serial_binary`。
+旧二进制协议桥（`base_bridge_node` / `base_protocol.py` / `serial_binary` 分支）已删除；当前仅保留 `edge_server_node` 的 ASCII 协议。
 
 ---
 
@@ -1941,7 +1922,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | `navigation.stuck_timeout_sec` | 6.0 | 停滞判定 |
 | `search.standoff_distance` | 0.6 | 目标前停距 |
 | `search.confirm_hits` | 3 | 目标确认次数 |
-| `velocity_mux.priorities` | safety>reverse>teleop>nav>vla | 仲裁 |
+| `velocity_mux.priorities` | safety>teleop>nav>vla | 仲裁 |
 | `task_manager.execution_hold_sec` | 1.0 | VLA 成功保持窗口 |
 | `scenario.status_rate_hz` / `tick_rate_hz` | 1.0 / 5.0 | 场景状态发布/决策 tick |
 | `scenario.enabled` | find/follow/fetch | 场景白名单 |
@@ -1957,7 +1938,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | `health.min_rate_ratio` | 0.5 | 低于期望频率比例判 degraded |
 | `health.strict_unknown` | false | 可选设备 unknown 是否降级整体 |
 | `health.http.host/port` | 127.0.0.1/8090 | HTTP 网关绑定（Edge Server 同机代理） |
-| `base.transport/port/baud` | edge_serial//dev/ttyUSB0/115200 | Pi 直连 STM32（实车覆盖为 ttyAMA1） |
+| `base.port/baud` | /dev/ttyUSB0/115200 | Pi 直连 STM32（实车覆盖为 ttyAMA1） |
 | `edge.web.port/stream_port` | 80/8080 | Edge Web 与 MJPEG |
 | `edge.motion.keepalive_ms` | 200 | 手动/raw 命令重发周期 |
 | `edge.radar.enabled` | true | dashboard 雷达地图（`/map` + `/scan` + `/center/pose`） |
@@ -2014,7 +1995,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 ## 11. 实时性、安全与性能
 
 - **速度闭环在车上**：`velocity_mux` + `edge_server_node` + STM32 看门狗；远程 edge_server 断线时底盘自动回零。
-- **急停优先级最高**：安全覆盖 > 反向 > 遥控 > 导航 > VLA。
+- **急停优先级最高**：安全覆盖 > 遥控 > 导航 > VLA。
 - **超时**：每个速度源 0.5–0.6s 超时；STM32 自 0.5s 看门狗。
 - **QoS**：状态用 TRANSIENT_LOCAL；传感器用 best effort；地图发布 TRANSIENT_LOCAL。
 - **dashboard 底盘实时性**：STM32 20Hz 遥测经 `/api/body/stream`（SSE）直推浏览器；页面按帧刷新轮速/车速/里程，孪生图限 4Hz。SSE 不可用时自动降级为 250ms `/api/body` 轮询，再退化为 1s 安全轮询。
@@ -2070,7 +2051,7 @@ ros2 launch edge_server sim.launch.py \
   config_file:=<repo>/software/edge_server/edge_server/config/debug.yaml \
   start_sensors:=false start_slam:=false
 python3 tests/fake_edge_publisher.py
-python3 tests/end_to_end_check.py       # 7/7
+python3 tests/end_to_end_check.py       # 6/6
 ```
 
 SLAM/导航/搜索联调（systemd 自主栈 profile）：
@@ -2111,7 +2092,7 @@ PYTHONPATH=.:$PYTHONPATH python3 -m pytest \
 
 覆盖：
 
-- 状态机、安全校验、动作规划、预处理、VLA、反向操作（v1）；
+- 状态机、安全校验、动作规划、预处理、VLA（v1）；
 - 指令解析、栅格/前沿/存图、相机/激光定位、跟踪、搜索协调器、导航校验/直航、IMU 监控/航向、速度仲裁、麦轮里程计、串口协议 CRC/分帧、ICM-45686 驱动（v2）；
 - 远程 VLA 地址发现/握手、请求构造、`auto` 回退、`remote` 失败停车、degraded 窗口（v3）；
 - 语音场景解析/状态机/播报、`/api/command` 请求体、音箱/麦克风/电源监控、雷达解析、底盘映射（v3）；
@@ -2123,10 +2104,10 @@ PYTHONPATH=.:$PYTHONPATH python3 -m pytest \
 
 ```bash
 python3 tests/end_to_end_check.py
-# RESULT: 7/7 passed
+# RESULT: 6/6 passed
 ```
 
-覆盖：前进、左转、低置信度、手动模式、急停、障碍物、反向回退。
+覆盖：前进、左转、低置信度、手动模式、急停、障碍物。
 
 ### 13.3 SLAM/导航/搜索联调
 
@@ -2224,7 +2205,7 @@ python3 tests/scenario_chain_check.py
 | 不新增自定义消息 | 降低构建/部署风险，现有 Action 足够 | 状态仍用 JSON，强类型化留待后续 |
 | 不重写 `task_manager_node` | 长任务逻辑已验证，重写风险高 | 双编排中心仍在，边界靠“场景转交 mission”约束 |
 | 机械臂缺失时取物失败而非跳过 | 不伪造能力，用户知道真实原因 | 演示时“拿不到”，但可解释 |
-| `scenario_node` 改名 + `voice_scenario_node` 别名 | 名称反映通用职责，同时不破坏部署 | health expected_nodes 需同步 |
+| `scenario_node` 改名并移除 `voice_scenario_node` 别名 | 名称反映通用职责；旧兼容入口已删除 | health expected_nodes 需同步 |
 
 ---
 
@@ -2253,8 +2234,7 @@ python3 tests/scenario_chain_check.py
 | `core/scenarios/__init__.py` | 导出框架与三类场景 |
 | `core/scenarios/voice_intent.py` | 增加“别跟了/停止跟随/别拿了”等取消短语 |
 | `core/instruction_parser.py` | `bottle` 增加“矿泉水”等别名，服务取物场景 |
-| `ros_nodes/voice_scenario_node.py` | 561 行 → 18 行兼容壳 |
-| `setup.py` | 新增 `scenario_node`，`voice_scenario_node` 指向同一 main |
+| `setup.py` | 新增 `scenario_node` 入口（`voice_scenario_node` 别名已删除） |
 | `launch/autonomy.launch.py` | 业务节点从公共清单取 executable（`scenario_node`） |
 | `config/robot.yaml` / `config/debug.yaml` | 增加 scenario.follow/fetch/skills，更新 expected_nodes |
 | `web/dashboard.js` / `web/command.js` | 识别 following/lost/picking/returning 等新状态；只改显示，不改接口 |
@@ -2268,10 +2248,10 @@ python3 tests/scenario_chain_check.py
 | `/edge/voice_command` | ✅ 仍然订阅 |
 | `/edge/scenario_command` | ✅ 仍然订阅 |
 | `/center/scenario_status` | ✅ 字段兼容，新增字段只增不改 |
-| `voice_scenario_node` executable | ✅ 别名到 `scenario_node` |
+| `voice_scenario_node` executable | ❌ 已删除，统一用 `scenario_node` |
 | `start_voice_scenario` launch 参数 | ❌ 已移除（`autonomy.launch.py` 默认启动 `scenario_node`） |
 | 找物播报文案/状态值 | ✅ 不变 |
-| `custom_msgs` | ✅ 无变化，不需要重建 |
+| `custom_msgs` | 删除未使用的 `ReverseOperation` 消息（需重建） |
 
 ### 15.4 部署
 

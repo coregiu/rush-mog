@@ -18,7 +18,6 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/RobotState.msg"
   "msg/TaskRequest.msg"
   "msg/ActionIntent.msg"
-  "msg/ReverseOperation.msg"
   "msg/InferenceResult.msg"
   "msg/SafetyState.msg"
   "msg/SystemStatus.msg"

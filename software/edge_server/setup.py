@@ -29,10 +29,8 @@ setup(
         "console_scripts": [
             # 兼容 v1 的节点名
             "center_bridge_node = ros_nodes.bridge_node:main",
-            "bridge_node = ros_nodes.bridge_node:main",
             "vla_inference_node = ros_nodes.vla_inference_node:main",
             "action_generator_node = ros_nodes.action_generator_node:main",
-            "reverse_operation_node = ros_nodes.reverse_operation_node:main",
             "safety_manager_node = ros_nodes.safety_manager_node:main",
             "task_manager_node = ros_nodes.task_manager_node:main",
             # v2：SLAM / 导航 / 定位 / 目标搜索
@@ -44,10 +42,7 @@ setup(
             "object_search_node = ros_nodes.object_search_node:main",
             # v3/v4：场景编排层（找物、跟随、取物）
             "scenario_node = ros_nodes.scenario_node:main",
-            # 兼容 v3 的可执行名/launch/部署脚本
-            "voice_scenario_node = ros_nodes.scenario_node:main",
             # v2：底盘/IMU 适配（实车启用）
-            "base_bridge_node = ros_nodes.base_bridge_node:main",
             "edge_server_node = ros_nodes.edge_server_node:main",
             "lidar_node = ros_nodes.lidar_node:main",
             # 无雷达时的降级扫描源（深度图 -> /scan）

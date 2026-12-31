@@ -1,6 +1,5 @@
 """imu_node：树莓派 I2C 直连 ICM-45686，发布 sensor_msgs/Imu。
 
-若 IMU 接在 STM32 上，请不要启动本节点，改用 base_bridge_node 解析串口 IMU 帧。
 节点启动时若 IMU 未接/未上电，会按 ``imu.retry_sec`` 周期重试初始化；接好后
 无需重启节点即可开始发布 ``/imu/data``。
 """
@@ -72,7 +71,7 @@ class ImuNode(Node):
             if (now - self._last_init_log_at) > 10.0:
                 self._last_init_log_at = now
                 self.get_logger().error(
-                    "smbus2 not installed; install python3-smbus2 or use base_bridge_node"
+                    "smbus2 not installed; install python3-smbus2"
                 )
             if bus is not None:
                 try:
