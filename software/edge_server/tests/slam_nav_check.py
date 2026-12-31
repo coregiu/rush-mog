@@ -10,9 +10,10 @@
 6. ExecuteMission map 建图 + 探索 + 保存。
 
 用法：
-    ros2 launch edge_server desktop.launch.py \
+    ros2 launch edge_server autonomy.launch.py \
         config_file:=$(pwd)/tests/config_test.yaml \
-        start_perception:=false start_localization:=false
+        start_slam:=false start_perception:=false start_localization:=false \
+        start_task_manager:=true
     python3 tests/fake_slam_robot.py
     python3 tests/slam_nav_check.py
 """

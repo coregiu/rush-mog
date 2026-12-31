@@ -8,9 +8,10 @@
 
 用法：
     # 终端 1：完整栈（fake_slam_robot 提供地图/位姿/目标检测）
-    ros2 launch edge_server desktop.launch.py \
+    ros2 launch edge_server autonomy.launch.py \
         config_file:=$(pwd)/tests/config_test.yaml \
-        start_perception:=false start_localization:=false
+        start_slam:=false start_perception:=false start_localization:=false \
+        start_task_manager:=true
     python3 tests/fake_slam_robot.py
 
     # 终端 2：

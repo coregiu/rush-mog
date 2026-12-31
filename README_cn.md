@@ -227,8 +227,10 @@ Center Server 是一个独立的 SmolVLA HTTP 推理服务：
 **2. 启动 Edge（树莓派）**：
 
 ```bash
-# ROS 2 Humble 工作区，具体参数见 edge_server/README.md
-ros2 launch edge_server robot.launch.py
+# 树莓派上由 systemd 服务启动（deploy.launch.py + autonomy.launch.py + 相机/雷达驱动服务）
+# 安装与启停见 software/edge_server/docs/DEPLOY.md
+sudo systemctl start edge_server
+sudo systemctl start rush-mog-autonomy   # 可选：自主找人/找物栈
 ```
 
 **3. 打开网页**：

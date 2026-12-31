@@ -409,11 +409,11 @@ edge_server:
 ```
 
 端口/健康 URL 不在 `sim.yaml` 重复定义，由 `sim.launch.py` 的环境变量
-（8081/8082/8091）统一覆盖，避免两处维护；因此 `sim.yaml` 用于 `sim.launch.py`，
-单独用 `desktop.launch.py config_file:=sim.yaml` 时端口会回落到 `robot.yaml` 的 80/8080。
+（8081/8082/8091）统一覆盖，避免两处维护；`sim.yaml` 只配 `sim.launch.py` 使用。
 
-桌面调试（fake_edge_publisher）用 `config/debug.yaml`，同样 `extends: robot.yaml`，
-只覆盖 `/edge/*` 话题、`base.enabled=false` 和无硬件开关。
+测试/fake_edge_publisher 可用 `config/debug.yaml`（同样 `extends: robot.yaml`，
+只覆盖 `/edge/*` 话题、`base.enabled=false` 和无硬件开关）：
+`ros2 launch edge_server sim.launch.py config_file:=.../debug.yaml start_sensors:=false start_slam:=false`。
 
 加载逻辑在 `edge_server/utils/config.py`：字典深合并，列表整体覆盖，
 相对路径按当前 YAML 所在目录解析，循环继承报错。单测：
@@ -486,7 +486,7 @@ Renode 可以加载 `main_control.elf` 模拟 STM32F103 + USART3，把 PTY 接�
 | `edge_server/config/sim.yaml` | 仿真配置（extends robot.yaml） |
 | `edge_server/config/debug.yaml` | 桌面调试配置（extends robot.yaml） |
 | `launch/sim.launch.py` | 仿真 profile 一键启动（组合基础节点 + autonomy 业务 + slam） |
-| `launch/` 组件文件 | `astra` / `lidar` / `imu` / `slam` / `nav2` / `ekf`，可单独启动 |
+| `launch/` 其余文件 | `deploy` / `autonomy` / `astra` / `lidar`，分别由 systemd 服务使用 |
 | `edge_server/utils/config.py` | 配置继承 |
 | `tests/test_sim_body.py` | body 模型单测 |
 | `tests/test_sim_world.py` | 世界/遮挡单测 |

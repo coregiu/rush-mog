@@ -139,143 +139,58 @@ ssh ubuntu@$EDGE_SERVER_IP 'bash -lc "
 
 ## 3. 启动
 
-启动文件分两层，公共节点名在 `edge_server/launch_nodes.py` 维护：
+当前只保留两个启动入口：**实车 systemd** 和 **本地仿真**。节点名统一在
+`edge_server/launch_nodes.py` 公共清单维护。
 
-| 层 | 文件 | 用途 |
+| 入口 | launch 文件 | 说明 |
 |---|---|---|
-| 组件 | `astra` / `lidar` / `imu` / `slam` / `nav2` / `ekf` `.launch.py` | 只启动单一子系统，可单独调试/复用 |
-| profile | `deploy.launch.py` | systemd 最小栈：`edge_server_node` + `health_monitor_node` |
-| profile | `autonomy.launch.py` | systemd 自主栈：业务节点 + 可选 slam/ekf/nav2/depth_scan |
-| profile | `robot.launch.py` | 实车手动全栈：基础节点 + 驱动组件 + autonomy 业务 |
-| profile | `sim.launch.py` | 无硬件仿真：body_sim + sim_sensors + 基础节点 + autonomy 业务 + slam |
-| profile | `desktop.launch.py` | 桌面假数据联调（配合 `fake_edge_publisher.py`），默认 `debug.yaml` |
+| systemd | `deploy.launch.py` | `edge_server.service`：`edge_server_node` + `health_monitor_node`（80/8080/8090） |
+| systemd | `autonomy.launch.py` | `rush-mog-autonomy*.service`：业务节点 + 可选 `start_slam` / `start_depth_scan` |
+| systemd 驱动 | `astra.launch.py` / `lidar.launch.py` | `rush-mog-camera.service` / `rush-mog-lidar.service` |
+| 仿真 | `sim.launch.py` | `body_sim` + `sim_sensors` + 基础节点 + autonomy 业务 + slam |
 
-### 3.1 桌面联调（默认 debug.yaml）
+### 3.1 实车入口（systemctl）
 
-`debug.yaml` 继承 `robot.yaml` 完整基线，只覆盖 fake_edge_publisher/桌面联调差异
-（`/edge/*` 话题、`base.enabled=false`、端口 8081/8082）；无硬件仿真栈用 `sim.yaml`，
-见 §5.11。
+运行配置由 `/opt/edge_server/config/deploy.yaml` 继承安装目录 `robot.yaml`，安装、发布、
+systemd 单元与排障见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
 
 ```bash
-ros2 launch edge_server desktop.launch.py
-# 或指定配置：
-ros2 launch edge_server desktop.launch.py config_file:=/path/to/debug.yaml
+# 网页/图传/串口 + 健康网关
+sudo systemctl start edge_server
+# 自主找人/找物栈（含 slam_toolbox；雷达不可用时用 rush-mog-autonomy-depth）
+sudo systemctl start rush-mog-autonomy
+# 相机/雷达驱动服务
+sudo systemctl start rush-mog-camera rush-mog-lidar
+
+sudo systemctl status edge_server rush-mog-autonomy rush-mog-camera rush-mog-lidar
 ```
 
-启动核心节点（可选节点按 launch 参数裁剪）：
-
-```bash
-# 只跑核心 VLA 链路
-ros2 launch edge_server desktop.launch.py \
-  start_perception:=false start_navigation:=false start_object_search:=false \
-  start_map_manager:=false start_localization:=false
-```
-
-### 3.2 实车（robot.yaml + Pi Edge Server 直连 STM32）
-
-```bash
-ros2 launch edge_server robot.launch.py
-# IMU 已默认启动（imu.enabled=true）；走 STM32/base_bridge 时关闭：
-ros2 launch edge_server robot.launch.py start_imu:=false
-# 指定配置：
-ros2 launch edge_server robot.launch.py config_file:=/path/to/robot.yaml
-```
-
-`robot.launch.py` 默认启动 `edge_server_node`（`base_transport:=edge_serial`）：
-- 80 端口提供手柄页、dashboard、`/cmd`、`/status`、`/api/*`；8080 提供 MJPEG；
+`edge_server_node`（`base_port:=/dev/ttyAMA1`，配置在 `robot.yaml`）提供：
+- 80 端口手柄页、dashboard、`/cmd`、`/status`、`/api/*`；8080 提供 MJPEG；
 - 树莓派 UART 直连 STM32 USART3，115200 8N1，发送 ASCII 方向+PWM 命令，
   解析 `$B,...` 四轮编码器遥测；
-- 发布 `/odom`、`/joint_states`、`/base/status`；订阅 `/cmd_vel` 并量化成
-  `方向+PWM` 命令；
-- 网页按钮/摇杆按下时下发一次、松开/停止时再下发一次，默认不周期性重发
-  （`edge.motion.resend_manual=true` 可恢复旧行为）；ROS `raw:` 命令保留
-  PWM 第二字节，按 `keepalive_ms` 刷新并带 1s 租约；网页手动控制优先于 ROS 导航，
-  直到网页松开/停止；
-- `/cmd_vel` 超时、急停或 STM32 遥测超时都会自动停车。
+- 发布 `/odom`、`/joint_states`、`/base/status`，订阅 `/cmd_vel`；网页手动控制优先，
+  超时/急停/遥测超时自动停车。
 
-串口 udev 规则（示例 `/etc/udev/rules.d/99-rush-mog.rules`）：
-```
-SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", SYMLINK+="rush_base"
-```
-`robot.yaml` 的 `base.port` 可改为 `/dev/rush_base`；并确认 `python3-serial` 已安装。
+`autonomy.launch.py` 默认启动业务节点与 `slam_toolbox`；可用 `start_slam:=false` 关闭，
+`start_depth_scan:=true` 用深度图生成 `/scan`。相机/雷达由独立 systemd 服务提供，
+配置见 `robot.yaml` 的 `lidar.*` / `camera.*`、`edge.speaker.*` 等。
 
-激光雷达（D6/LD19，UART4 GPIO8/9）：
-GPIO8=物理 pin24（UART4 TXD，接雷达 RX，可不接）；GPIO9=物理 pin21（UART4 RXD，接雷达 TX，必须接）；
-GND 必须共地；D6 一般 5V/1A 独立供电。GPIO8/9 与 SPI0 CE0/CE1 复用，**必须关闭 SPI0**。
-D6 标配 10 芯线**颜色会重复**（黄色 Tx/IO3、白色 GND/IO1、绿色 Rx/IO2），必须按管脚号：0=+5V、1=GND、2=Tx→GPIO9(pin21)、3=Rx→GPIO8(pin24)、4=GND；5–9 为 NPN I/O 不要接。D6 启动电流 >1.5A，建议独立 5V 并与 Pi 共地。详见 [DEPLOY.md §6.5.1](docs/DEPLOY.md)。
-```ini
-# /boot/firmware/config.txt
-# dtparam=spi=on          # 关闭，让出 GPIO8/9
-dtoverlay=uart3           # 保留：STM32 USART3 GPIO4/5
-dtoverlay=uart4           # D6 -> /dev/ttyAMA2
-```
-```bash
-# udev：按 platform device 匹配，避免 ttyAMA 编号变化（仓库模板 software/tools/systemd/）
-sudo cp 99-rush-mog-lidar.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules && sudo udevadm trigger
-ls -l /dev/rush_lidar      # -> ttyAMA2（fe201800.serial）
-sudo dmesg | grep fe201800 # 应看到 ttyAMA2
-```
-无数据时先诊断（供电/接线/波特率/协议）：
-```bash
-sudo systemctl stop rush-mog-lidar.service   # 避免与节点抢串口
-sudo python3 /opt/edge_server/tools/lidar_probe.py
-# 拔掉雷达、短接 GPIO8(pin24) 与 GPIO9(pin21)，做 Pi UART4 回环自检：
-sudo python3 /opt/edge_server/tools/lidar_probe.py --ports /dev/rush_lidar --bauds 115200 --send 55aa55aa
-sudo systemctl start rush-mog-lidar.service
-```
-`robot.yaml` 默认 `lidar.port: /dev/rush_lidar`、`baud: 921600`（国科光芯 D6 固定 921600；LD19/LD06 用 230400），
-`frame_id: laser_link`，并发布 `base_link → laser_link` 静态 TF（按实际安装位置改
-`tf_x/tf_y/tf_z/tf_yaw_deg`）。单独验证：
-```bash
-ros2 launch edge_server lidar.launch.py \
-  config_file:=$HOME/rush_mog_ws/src/edge_server/edge_server/config/robot.yaml
-ros2 topic hz /scan        # ≈10 Hz
-ros2 topic echo /lidar/status --once
-```
+### 3.2 仿真入口
 
-80 端口绑定权限二选一：
-```bash
-# 使用 systemd 时由 root 启动，或：
-sudo setcap cap_net_bind_service=+ep /usr/bin/python3
-```
-
-网络：树莓派用 `hostapd` + `dnsmasq` 提供 `RUSH-MOG` AP（`$EDGE_SERVER_IP`），
-或接入现有局域网；手机/PC 打开 `http://<pi-ip>/`，视频流为
-`http://<pi-ip>:8080/stream`。
-
-其他启动前确认：
-- 激光驱动 `lidar_node` 已由 `rush-mog-lidar.service` 常驻；`/scan` 有数据即表示 UART4 正常。无数据时看 `/lidar/status` 的 `state`（`receiving`/`no_data`）并用 `tools/lidar_probe.py` 诊断；
-- 相机驱动已发布 `/camera/color/image_raw`（Astra Pro；Edge Server 订阅并转成 MJPEG）；
-- 12V/5V/6V 共地，急停释放。
-
-旧模式仍可用（不推荐）：
-```bash
-# 旧二进制串口桥（需把 robot.yaml 的 base.baud 改回 921600）
-ros2 launch edge_server robot.launch.py base_transport:=serial_binary
-```
-
-### 3.3 外部 SLAM/Nav2 栈（可选）
+`debug.yaml` / `sim.yaml` 都继承 `robot.yaml`；仿真固定用 `sim.yaml`，端口由
+`sim.launch.py` 环境变量设为 8081/8082/8091。桌面假数据联调可用
+`sim.launch.py config_file:=.../debug.yaml start_sensors:=false`。
 
 ```bash
-# 建图
-ros2 launch edge_server slam.launch.py
-
-# 定位/导航（注意：Nav2 最终速度被重映射到 /nav/cmd_vel）
-ros2 launch edge_server nav2.launch.py map:=$HOME/rush_mog/maps/rush_mog.yaml
-
-# EKF（可选；先确认 base.publish_tf=false，避免和 edge_server 抢 odom->base_link）
-ros2 launch edge_server ekf.launch.py
+ros2 launch edge_server sim.launch.py
+# 或：
+ros2 launch edge_server sim.launch.py config_file:=/path/to/sim.yaml
 ```
 
-`robot.launch.py` 和 `autonomy.launch.py` 也支持直接带起这些可选组件：
-`start_slam:=true`、`start_ekf:=true`、`start_nav2:=true map:=/path/to/map.yaml`；
-`autonomy.launch.py` 另有 `start_depth_scan:=true`（深度图降级 `/scan`）。
-默认 `robot.launch.py` 不自动起 slam/ekf/nav2，避免和独立组件进程重复。
-
-若未安装 Nav2，`navigation.backend: auto` 会自动回退到内置直航，只需 `/scan`、`/center/pose`。
-当前 Pi 已安装 `slam_toolbox`、`robot_localization`；`nav2_bringup` 尚未安装。
-建图前先确认 `/scan` 有 publisher、`base_link→laser_link` 和 `odom→base_link` TF 正常。
+仿真节点：`body_sim`（PTY STM32）+ `sim_sensors_node`（/scan、相机、IMU、目标真值）
++ 基础节点（`edge_server_node` / `health_monitor_node` / VLA 链路）+ autonomy 业务
+（含 `slam_toolbox`）。完整说明见 [`docs/SIMULATION.md`](docs/SIMULATION.md)。
 
 ---
 
@@ -733,9 +648,8 @@ Astra Pro 是 USB 2.0 设备，插主机 USB 口，**不要经 Hub**，峰值约
 `Invalid mode` 并让驱动空指针段错误）；本包默认彩色 15、深度 15。启动：
 
 ```bash
-ros2 launch edge_server astra.launch.py
-# 或随 bringup（默认 start_camera:=false）
-ros2 launch edge_server robot.launch.py start_camera:=true
+ros2 launch edge_server astra.launch.py     # 单独验证相机驱动
+sudo systemctl restart rush-mog-camera     # 实车由 systemd 服务常驻
 ```
 
 关键话题：
@@ -767,7 +681,7 @@ curl -s http://$EDGE_SERVER_IP/api/modules/ros/health | python3 -m json.tool | g
 
 ### 5.10 场景编排（找物 / 跟随 / 取物）
 
-> 需要完整栈（`robot.launch.py` / `desktop.launch.py`）。systemd 的
+> 需要自主栈 `autonomy.launch.py`（`rush-mog-autonomy.service`）；systemd 的
 > `deploy.launch.py` 只起网页 + 健康检查，不含场景节点及其依赖。
 
 架构与场景编排见 [`docs/DESIGN.md`](docs/DESIGN.md) §2：
@@ -872,10 +786,11 @@ ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
 联调验证（无需硬件）：
 
 ```bash
-# 终端 1：完整栈（fake_slam_robot 提供地图/位姿/cup 目标）
-ros2 launch edge_server desktop.launch.py \
+# 终端 1：自主栈（fake_slam_robot 提供地图/位姿/cup 目标）
+ros2 launch edge_server autonomy.launch.py \
   config_file:=$(pwd)/tests/config_test.yaml \
-  start_perception:=false start_localization:=false
+  start_slam:=false start_perception:=false start_localization:=false \
+  start_task_manager:=true
 python3 tests/fake_slam_robot.py
 
 # 终端 2：自动检查（找到 + 取消 + 状态链）
@@ -1109,12 +1024,13 @@ curl -s http://<pi>/api/scenario | python3 -m json.tool   # state=searching/foun
 | 文件 | 用途 |
 |---|---|
 | `robot.yaml` | **唯一完整基线**；`edge_server` + EKF / `slam_toolbox` / Nav2 参数块；`/scan`、`/camera/color/image_raw`、`/camera/depth/image_raw`；Edge Web 80/8080 |
-| `debug.yaml` | 桌面调试薄覆盖（`extends: robot.yaml`）；`/edge/*` 话题；`base.enabled=false`；Edge Web 8081/8082 |
+| `debug.yaml` | 测试/fake_edge_publisher 薄覆盖（`extends: robot.yaml`）；`/edge/*` 话题；`base.enabled=false`；Edge Web 8081/8082 |
 | `sim.yaml` | 无硬件仿真薄覆盖（`extends: robot.yaml`）；PTY 底盘、仿真传感器；端口由 `sim.launch.py` 环境变量设为 8081/8082/8091 |
 
 `robot.yaml` 同时是合法的 ROS 2 `--params-file`：`edge_server.ros__parameters` 供本包节点使用，
-顶层 `ekf_filter_node` / `slam_toolbox` / Nav2 各节点块供 `ekf.launch.py`、`slam.launch.py`、
-`nav2.launch.py` 直接读取，不再维护单独的 `ekf.yaml` / `slam_toolbox.yaml` / `nav2_params.yaml`。
+顶层 `ekf_filter_node` / `slam_toolbox` / Nav2 各节点块供 `slam_toolbox` 等外部节点直接读取
+（`autonomy.launch.py` 使用 `slam_toolbox` 段），不再维护单独的 `ekf.yaml` /
+`slam_toolbox.yaml` / `nav2_params.yaml`。
 
 部署机运行配置 `/opt/edge_server/config/deploy.yaml` 不在仓库里，用 `extends` 继承安装目录的
 `robot.yaml`，现场只写本机差异（见 [docs/DEPLOY.md](docs/DEPLOY.md) §2.5）。
@@ -1184,11 +1100,13 @@ PYTHONPATH=.:$PYTHONPATH python3 -m pytest tests/test_health_monitor.py tests/te
 
 ### 7.2 VLA/安全端到端
 
-终端 A：
+终端 A（仿真入口 + debug 话题；`fake_edge_publisher` 提供 `/edge/*`）：
 
 ```bash
 source ~/rush_mog_ws/install/setup.bash
-ros2 launch edge_server desktop.launch.py
+ros2 launch edge_server sim.launch.py \
+  config_file:=$(pwd)/edge_server/config/debug.yaml \
+  start_sensors:=false start_slam:=false
 ```
 
 终端 B：
@@ -1212,9 +1130,10 @@ python3 tests/end_to_end_check.py
 
 ```bash
 export ROS_HOME=/tmp/roshome ROS_LOG_DIR=/tmp/roslog
-ros2 launch edge_server desktop.launch.py \
+ros2 launch edge_server autonomy.launch.py \
   config_file:=$(pwd)/tests/config_test.yaml \
-  start_perception:=false start_localization:=false
+  start_slam:=false start_perception:=false start_localization:=false \
+  start_task_manager:=true
 ```
 
 > 必须关闭 `localization_node`，因为 `fake_slam_robot` 自己发布
@@ -1262,11 +1181,11 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
 3. **编码器 + 主控**：升级 STM32F103RCT6/F411，4 路编码器 + 4 路 PWM + 轮速 PID。
 4. **ICM-45686**：Pi I2C（`imu.enabled=true`）或 STM32 转发（旧 `base_bridge_node`）。
 5. **EKF**：`robot_localization` 融合 `/odom` + `/imu/data`，确认 TF。
-6. **SLAM**：`slam.launch.py` + `ExecuteMission map`，保存地图。
+6. **SLAM**：`rush-mog-autonomy.service` 内的 `slam_toolbox` + `ExecuteMission map`，保存地图。
 7. **定位**：AMCL/map_server，设置初始位姿。
 8. **导航/搜索**：Nav2 或直航；目标检测/搜索。
 9. **安全**：硬件急停、INA226、悬崖/碰撞、看门狗。
-10. **健康检查**：`robot.launch.py` 已启动 `health_monitor_node`；确认
+10. **健康检查**：systemd 的 `edge_server.service` 已启动 `health_monitor_node`；确认
     `curl http://127.0.0.1:8090/ros/health` 返回 `status=ok`，dashboard 经 Edge Server 读取。
 
 硬件选型、接线、引脚冲突、标定与验收见 [`hardware/README.md`](../../hardware/README.md)。
@@ -1315,7 +1234,7 @@ software/edge_server/          # ROS 包根目录
 │   └── utils/
 ├── ros_nodes/                 # ROS2 节点（含 scenario_node / skill_executor / edge_server_node / health_monitor_node）
 ├── web/                       # 手柄页、dashboard、静态资源
-├── launch/                    # 组件(astra/lidar/imu/slam/nav2/ekf) + profile(deploy/autonomy/robot/sim/desktop)
+├── launch/                    # systemd(deploy/autonomy/astra/lidar) + 仿真(sim)
 ├── tests/                     # 单元 + 仿真 + 联调（含 test_edge_*.py / test_health_*.py）
 ├── docs/
 │   ├── DESIGN.md              # 分层、场景编排、模块/接口/代码地图

@@ -838,7 +838,8 @@ PYTHONPATH=.:$PYTHONPATH python3 -m pytest tests -q
 
 ```bash
 # 终端 A
-ros2 launch edge_server desktop.launch.py
+ros2 launch edge_server sim.launch.py \
+  config_file:=$(pwd)/edge_server/config/debug.yaml start_sensors:=false start_slam:=false
 
 # 终端 B
 python3 tests/fake_edge_publisher.py

@@ -268,8 +268,11 @@ to assemble the base, sensors, and power; flash the
 **2. Start Edge on the Raspberry Pi**:
 
 ```bash
-# ROS 2 Humble workspace; see edge_server/README.md for configuration
-ros2 launch edge_server robot.launch.py
+# Edge Server runs via systemd services on the Raspberry Pi
+# (deploy.launch.py + autonomy.launch.py + camera/lidar driver services).
+# Install/start details: software/edge_server/docs/DEPLOY.md
+sudo systemctl start edge_server
+sudo systemctl start rush-mog-autonomy   # optional autonomous stack
 ```
 
 **3. Open the web UI**:

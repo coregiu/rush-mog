@@ -204,7 +204,10 @@ sudo usermod -aG dialout $USER   # 重新登录生效
 启动：
 
 ```bash
-ros2 launch edge_server robot.launch.py start_imu:=true
+# 实车由 systemd 启动 edge_server / autonomy / 相机 / 雷达服务（见 docs/DEPLOY.md）
+# IMU 配置在 robot.yaml 的 imu.*；单独验证驱动可直接运行：
+ros2 run edge_server imu_node --ros-args \
+  -p config_file:=/opt/edge_server/config/deploy.yaml
 ```
 
 ---
@@ -280,7 +283,7 @@ IO 分配（以 `software/body_control` 固件为准）：
   （`0x54 0x2C`、CRC-8 0x4D），发布 `/scan`，frame_id `laser_link`；
 - 可选发布 `base_link → laser_link` 静态 TF（`lidar.publish_tf`）；
 - 断线自动重连，`/lidar/status` 1Hz 输出包数/CRC/扫描状态；
-- `robot.launch.py` 默认 `start_lidar:=true`；配置在
+- 实车由 `rush-mog-lidar.service` 启动 `lidar.launch.py`；配置在
   `edge_server/config/robot.yaml` 的 `lidar.*`。
 
 安装与 TF：
@@ -632,8 +635,9 @@ PCB 工程：`hardware/pcb_design/ago.kicad_pro` / `.kicad_sch` / `.kicad_pcb`�
 启动与配置：
 
 ```bash
-ros2 launch edge_server robot.launch.py start_imu:=true
-# 激光驱动、EKF、slam_toolbox、Nav2 另行 launch（见 software/edge_server/launch/）
+# 实车 systemd 服务（网页/串口 + 自主栈 + 相机/雷达驱动）
+sudo systemctl start edge_server rush-mog-autonomy rush-mog-camera rush-mog-lidar
+# 参数统一在 robot.yaml：edge_server.ros__parameters / slam_toolbox / EKF 块
 ```
 
 软件总体架构见 [`software/README.md`](../software/README.md)；

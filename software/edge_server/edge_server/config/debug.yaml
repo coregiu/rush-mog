@@ -1,7 +1,6 @@
-# 桌面调试配置：继承 robot.yaml（完整基线），只覆盖 fake_edge_publisher/桌面联调差异。
-# 用法：
-#   ros2 launch edge_server desktop.launch.py            # 默认 debug.yaml
-#   python3 tests/fake_edge_publisher.py
+# 桌面测试薄覆盖：继承 robot.yaml（完整基线），只覆盖 fake_edge_publisher/测试差异。
+# 用法（仿真入口 + 假数据，不启动 sim_sensors）：
+#   ros2 launch edge_server sim.launch.py config_file:=.../debug.yaml start_sensors:=false
 edge_server:
   ros__parameters:
     extends: "robot.yaml"

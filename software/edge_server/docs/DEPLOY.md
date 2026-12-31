@@ -106,11 +106,10 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG  >  install/.../confi
 `deploy.yaml` 同样通过 `extends` 继承安装目录的 `robot.yaml`，现场只覆盖本机差异；改仓库
 `robot.yaml` 需同步并构建后才会影响部署机。
 
-仓库 `launch/` 分两层，节点名统一在 `edge_server/launch_nodes.py` 公共清单维护：
-- **组件 launch**：`astra` / `lidar` / `imu` / `slam` / `nav2` / `ekf`，只启动单一子系统；
-- **profile launch**：`deploy`（systemd 最小栈，只两个节点）、`autonomy`（业务 + 可选
-  slam/ekf/nav2/depth_scan）、`robot`（实车手动全栈）、`sim`（仿真全栈）、
-  `desktop`（桌面假数据联调）。
+仓库 `launch/` 只保留两个启动入口（节点名统一在 `edge_server/launch_nodes.py` 公共清单维护）：
+- **systemd**：`deploy`（`edge_server.service`）、`autonomy`（`rush-mog-autonomy*.service`）、
+  `astra`（相机服务）、`lidar`（雷达服务）；
+- **仿真**：`sim`（`sim.launch.py`，body_sim + sim_sensors + 基础节点 + autonomy 业务 + slam）。
 
 ### 1.3 本地开发目录 → 部署目录
 ```text
@@ -279,8 +278,8 @@ sudo apt-get install -y ros-humble-slam-toolbox ros-humble-robot-localization ro
 
 | 不装的后果 | 影响面 |
 |---|---|
-| `slam-toolbox` | `slam.launch.py` 起不来，2D 建图不可用 |
-| `robot-localization` | `ekf.launch.py` 起不来（默认不启动，不影响部署模式） |
+| `slam-toolbox` | `rush-mog-autonomy*.service`（autonomy.launch.py）起不来，2D 建图不可用 |
+| `robot-localization` | EKF 不可用；当前 systemd 入口默认不启动 EKF |
 | `navigation2` | `navigation_node` 的 `backend: auto` 回退内置直航，其余不受影响 |
 
 **3) 交互式环境变量**（systemd 不依赖它，自己会 source，见 §2.6）
@@ -923,8 +922,8 @@ sudo systemctl restart edge_server
 **改部署 launch：** 现在它就是普通源码（`software/edge_server/launch/deploy.launch.py`），
 按 §4.2 同步 + `colcon build --packages-select edge_server` + restart 即可，**不再单独 scp**。
 
-> 历史提示：旧部署把 launch 放在 `/opt/edge_server/deploy/` 下并手工复制（旧文件名已统一改为
-> `deploy.launch.py` 等两层结构）。
+> 历史提示：旧部署把 launch 放在 `/opt/edge_server/deploy/` 下并手工复制（旧文件名已统一为当前
+> systemd/仿真入口）。
 > 如果目标机单元还是旧路径（`ExecStart` 里带 `/opt/edge_server/deploy/`），按 §4.5 的单元安装步骤换成本仓库模板一次即可。
 **改 systemd 单元：**
 ```bash
@@ -955,40 +954,41 @@ ssh ubuntu@$EDGE_SERVER_IP '
 验证按 §4.3。
 
 ## 5. 运行模式
-### 5.1 部署模式 vs 全栈模式
-**部署模式**（当前开机自启）只跑 `edge_server_node` + `health_monitor_node`，负责网页、手柄、串口、图传、健康检查。**全栈模式**下 `robot.launch.py` 会再启动 VLA、感知、定位、导航、速度仲裁等节点，**并且也会启动一个 `edge_server_node`**。两者**不能同时跑**，否则 80 端口冲突。切全栈：
-```bash
-ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl stop edge_server'
+### 5.1 两个启动入口：systemd 与仿真
+当前只保留两个启动入口：
 
-ssh -t ubuntu@$EDGE_SERVER_IP \
-  'sudo bash -lc "source /opt/ros/humble/setup.bash && \
-                  source /opt/edge_server/install/setup.bash && \
-                  ros2 launch edge_server robot.launch.py"'
+- **实车 systemd**：`edge_server.service`（`deploy.launch.py`：`edge_server_node` +
+  `health_monitor_node`）+ `rush-mog-autonomy*.service`（`autonomy.launch.py`：业务节点 +
+  `slam_toolbox` / `depth_scan`）+ `rush-mog-camera.service`（`astra.launch.py`）+
+  `rush-mog-lidar.service`（`lidar.launch.py`）。不再提供额外的手动全栈/桌面启动入口。
+- **仿真**：`ros2 launch edge_server sim.launch.py`（`body_sim` + `sim_sensors` +
+  基础节点 + autonomy 业务 + slam，端口 8081/8082/8091）。
+
+系统自启/切换：
+```bash
+# 网页/图传/串口 + 健康网关
+sudo systemctl start edge_server
+# 自主栈（含 slam_toolbox；雷达故障时改用 rush-mog-autonomy-depth）
+sudo systemctl start rush-mog-autonomy
 ```
 
-### 5.2 单独起 SLAM / Nav2
-这两个 launch 不包含 `edge_server_node`，可以和部署服务并存，但需要先有驱动话题：
+### 5.2 调试时手动跑 systemd 的子 profile
+调试单个服务时，先 `sudo systemctl stop <unit>` 释放端口/话题，再直接跑对应的 profile
+（和 unit 的 `ExecStart` 等价）：
 ```bash
-# 建图（需要 /scan、/odom、TF）
-ros2 launch edge_server slam.launch.py
+# 等价于 edge_server.service
+ros2 launch edge_server deploy.launch.py config_file:=/opt/edge_server/config/deploy.yaml
 
-# 定位 + 导航（需要地图 yaml；Nav2 速度重映射到 /nav/cmd_vel）
-ros2 launch edge_server nav2.launch.py map:=$HOME/rush_mog/maps/rush_mog.yaml
+# 等价于 rush-mog-autonomy.service（含 slam；加 start_depth_scan:=true 等价于 autonomy-depth）
+ros2 launch edge_server autonomy.launch.py config_file:=/opt/edge_server/config/deploy.yaml
 ```
-建议放在 `tmux` 里跑，断 SSH 不会把进程带走：
-```bash
-ssh ubuntu@$EDGE_SERVER_IP
-tmux new -s stack
-# 里面 source 环境后 ros2 launch ...
-# Ctrl-B D 退出，tmux attach -t stack 回来
-```
+Nav2 / EKF 配置仍保留在 `robot.yaml` 顶层，但当前 systemd 入口不默认启动它们；
+如需验证可在各自服务停止后直接用对应 ROS 包 launch 并传 `robot.yaml` 作为参数文件。
 
 ### 5.3 停止顺序
-先停上层（Nav2/SLAM/搜索），再停边缘服务，最后断硬件电源：
+先停上层自主栈，再停边缘服务，最后断硬件电源：
 ```bash
-# tmux 里 Ctrl-C；或按具体 launch 文件结束，避免误伤 systemd 的服务进程
-pkill -INT -f 'nav2.launch.py'
-pkill -INT -f 'slam.launch.py'
+ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl stop rush-mog-autonomy rush-mog-autonomy-depth'
 ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl stop edge_server'
 ```
 
@@ -1197,8 +1197,8 @@ lidar:
 ros2 run edge_server lidar_node --ros-args \
   -p config_file:=/opt/edge_server/config/deploy.yaml
 
-# 或随实车 bringup
-ros2 launch edge_server robot.launch.py start_lidar:=true
+# 或由 systemd 服务常驻
+sudo systemctl restart rush-mog-lidar
 ```
 验收：
 ```bash
@@ -1398,7 +1398,8 @@ ls -l /dev/astra_pro            # 期望 -> bus/usb/001/00x，且 0666
 
 ```bash
 ros2 launch edge_server astra.launch.py
-# 也可随整车 bringup：ros2 launch edge_server robot.launch.py start_camera:=true
+# 或由 systemd 服务常驻
+sudo systemctl restart rush-mog-camera
 ```
 
 `astra.launch.py` 默认：`color 640×480@15`、`depth 640×480@15`、`depth_registration:=true`、
@@ -1569,17 +1570,17 @@ imu:
   rate_hz: 100.0
   retry_sec: 2.0       # 未接/未上电时自动重试
 ```
-单独启动/验证：
+单独启动/验证（当前 systemd 入口未包含独立 IMU 服务，IMU 接好后可用下面命令验证，
+或仿照 `rush-mog-lidar.service` 增加 systemd 驱动服务）：
 ```bash
-ros2 launch edge_server imu.launch.py
-# 或随实车 bringup（现在默认 start_imu:=true）
-ros2 launch edge_server robot.launch.py
+ros2 run edge_server imu_node --ros-args \
+  -p config_file:=/opt/edge_server/config/deploy.yaml
 
 ros2 topic hz /imu/data        # ≈100 Hz
 ros2 topic echo /imu/data --once
 ros2 run tf2_ros tf2_echo base_link imu_link
 ```
-`imu_node` 启动失败不会退出，会按 `retry_sec` 重试，传感器接好后无需重启节点；想临时关闭用 `imu.enabled=false` 或 `start_imu:=false`。标定：静止采集陀螺零偏填 `imu.calibration.gyro_bias`；加速度计六面校准填 `accel_bias`。ICM-45686 无磁力计，不需要磁校准；航向由陀螺积分 + EKF/AMCL 提供。
+`imu_node` 启动失败不会退出，会按 `retry_sec` 重试，传感器接好后无需重启节点；不想启用时设 `imu.enabled=false`。标定：静止采集陀螺零偏填 `imu.calibration.gyro_bias`；加速度计六面校准填 `accel_bias`。ICM-45686 无磁力计，不需要磁校准；航向由陀螺积分 + EKF/AMCL 提供。
 
 本机 I2C1 扫描为空（没有 0x68/0x69），说明 ICM-45686 还没接好或未上电；`imu_node` 已部署并每 2s 重试。接好后看：
 ```bash
@@ -1591,23 +1592,19 @@ curl -s http://127.0.0.1:8090/ros/health | python3 -m json.tool | grep -A5 '"id"
 ### 6.9 SLAM 链路验收
 | 模块 | 状态 |
 |---|---|
-| `slam_toolbox` | 已安装，`slam.launch.py` 可启动 |
-| `map_manager_node` | 由全栈/`robot.launch.py` 启动；联调已验证 `/center/map_control` 可用 |
+| `slam_toolbox` | 已安装，由 `rush-mog-autonomy*.service`（`autonomy.launch.py`）默认启动 |
+| `map_manager_node` | 由 `autonomy.launch.py` 启动；联调已验证 `/center/map_control` 可用 |
 | `/scan` 驱动 | `lidar_node` 已部署；当前无雷达硬件，`/scan` 无 publisher |
 | TF | `edge_server_node` 发布 `odom→base_link`；`lidar_node` 发布 `base_link→laser_link`（雷达启动时） |
-| EKF | `robot_localization` 已安装，`ekf.launch.py` 读取 `robot.yaml` 的 `ekf_filter_node` 段；默认不启动，避免和 `base.publish_tf` 抢 TF |
+| EKF | 配置保留在 `robot.yaml` 的 `ekf_filter_node` 段；当前 systemd 入口默认不启动 EKF，避免和 `base.publish_tf` 抢 TF |
 | Nav2 | `nav2_bringup` 未安装；`navigation_node` 自动回退内置直航 |
 
 启动顺序：
 ```bash
-# 1) 实车边端（含 map_manager；若用完整栈也可 robot.launch.py）
-ros2 launch edge_server robot.launch.py
-
-# 2) 建图
-ros2 launch edge_server slam.launch.py
-
-# 3) 可选：EKF（先把 robot.yaml 的 base.publish_tf 改 false）
-ros2 launch edge_server ekf.launch.py
+# 1) 网页/图传/串口/健康
+sudo systemctl start edge_server
+# 2) 自主栈（含 slam_toolbox + map_manager + 搜索/导航）
+sudo systemctl start rush-mog-autonomy    # 雷达不可用时用 rush-mog-autonomy-depth
 ```
 验收：
 ```bash

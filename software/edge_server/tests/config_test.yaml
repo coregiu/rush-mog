@@ -1,8 +1,9 @@
 # 仅用于 tests/slam_nav_check.py + fake_slam_robot.py 的联调配置。
 # 用法：
-#   ros2 launch edge_server desktop.launch.py \
+#   ros2 launch edge_server autonomy.launch.py \
 #     config_file:=<repo>/software/edge_server/tests/config_test.yaml \
-#     start_perception:=false start_localization:=false
+#     start_slam:=false start_perception:=false start_localization:=false \
+#     start_task_manager:=true
 edge_server:
   map_manager:
     map_frame: "map"

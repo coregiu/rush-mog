@@ -1,15 +1,13 @@
-"""autonomy profile：systemd / 手动自主栈（业务节点 + 可选 slam/ekf/nav2/depth_scan）。
+"""autonomy profile：systemd 自主栈（业务节点 + 可选 slam / depth_scan）。
 
 不包含 ``edge_server_node``（80/8080 由 deploy/edge_server.service 占用）、
-``health_monitor_node``、相机/雷达/IMU 驱动（由独立 service 或组件 launch 提供）。
+``health_monitor_node``、相机/雷达/IMU 驱动（由独立 service 提供）。
 
     ros2 launch edge_server autonomy.launch.py \
         config_file:=/opt/edge_server/config/deploy.yaml
 
-可选组件：
-- ``start_slam``（默认 true）：slam_toolbox
-- ``start_ekf``（默认 false）：robot_localization EKF
-- ``start_nav2``（默认 false）：Nav2 + /nav/cmd_vel remap，需配合 ``map:=``
+可选：
+- ``start_slam``（默认 true）：slam_toolbox，参数在 robot.yaml 的 slam_toolbox 段
 - ``start_depth_scan``（默认 false）：深度图降级生成 /scan
 
 启动后链路：
@@ -38,21 +36,10 @@ from edge_server.launch_nodes import (
 )
 
 
-def _component(name: str):
-    return PathJoinSubstitution(
-        [FindPackageShare("edge_server"), "launch", name]
-    )
-
-
 def generate_launch_description():
     config_file = LaunchConfiguration("config_file")
     slam_params = LaunchConfiguration("slam_params_file")
-    ekf_params = LaunchConfiguration("ekf_params_file")
-    nav2_params = LaunchConfiguration("nav2_params_file")
-    map_yaml = LaunchConfiguration("map")
     start_slam = LaunchConfiguration("start_slam")
-    start_ekf = LaunchConfiguration("start_ekf")
-    start_nav2 = LaunchConfiguration("start_nav2")
     start_scenario = LaunchConfiguration("start_scenario")
     start_search = LaunchConfiguration("start_object_search")
     start_perception = LaunchConfiguration("start_perception")
@@ -84,22 +71,20 @@ def generate_launch_description():
     ]
 
     slam = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(_component("slam.launch.py")),
-        launch_arguments={"slam_params_file": slam_params}.items(),
-        condition=IfCondition(start_slam),
-    )
-    ekf = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(_component("ekf.launch.py")),
-        launch_arguments={"params_file": ekf_params}.items(),
-        condition=IfCondition(start_ekf),
-    )
-    nav2 = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(_component("nav2.launch.py")),
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution(
+                [
+                    FindPackageShare("slam_toolbox"),
+                    "launch",
+                    "online_async_launch.py",
+                ]
+            )
+        ),
         launch_arguments={
-            "params_file": nav2_params,
-            "map": map_yaml,
+            "slam_params_file": slam_params,
+            "use_sim_time": "false",
         }.items(),
-        condition=IfCondition(start_nav2),
+        condition=IfCondition(start_slam),
     )
 
     return LaunchDescription(
@@ -118,24 +103,7 @@ def generate_launch_description():
                 ),
                 description="slam_toolbox 参数（robot.yaml 的 slam_toolbox 段）",
             ),
-            DeclareLaunchArgument(
-                "ekf_params_file",
-                default_value=PathJoinSubstitution(
-                    [FindPackageShare("edge_server"), "config", "robot.yaml"]
-                ),
-                description="EKF 参数（robot.yaml 的 ekf_filter_node 段）",
-            ),
-            DeclareLaunchArgument(
-                "nav2_params_file",
-                default_value=PathJoinSubstitution(
-                    [FindPackageShare("edge_server"), "config", "robot.yaml"]
-                ),
-                description="Nav2 参数（robot.yaml 顶层 Nav2 节点块）",
-            ),
-            DeclareLaunchArgument("map", default_value="", description="Nav2 地图 YAML"),
             DeclareLaunchArgument("start_slam", default_value="true"),
-            DeclareLaunchArgument("start_ekf", default_value="false"),
-            DeclareLaunchArgument("start_nav2", default_value="false"),
             DeclareLaunchArgument("start_scenario", default_value="true"),
             DeclareLaunchArgument("start_object_search", default_value="true"),
             DeclareLaunchArgument("start_perception", default_value="true"),
@@ -149,8 +117,6 @@ def generate_launch_description():
             # 找人/找物不需要 task_manager；默认关掉，省 Pi 4 的 CPU。
             DeclareLaunchArgument("start_task_manager", default_value="false"),
             slam,
-            ekf,
-            nav2,
             *business,
         ]
     )
