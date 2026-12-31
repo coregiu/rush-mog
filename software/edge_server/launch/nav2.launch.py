@@ -1,6 +1,8 @@
-"""可选：启动 Nav2 并把它最终速度重映射到 /nav/cmd_vel（需要 ros-humble-navigation2）。
+"""组件 launch：只启动 Nav2 navigation + localization，并把速度重映射到 /nav/cmd_vel。
 
-    ros2 launch edge_server nav2_stack.launch.py map:=/path/to/map.yaml
+参数来自 robot.yaml 顶层的 Nav2 节点块。需要 ros-humble-navigation2。
+
+    ros2 launch edge_server nav2.launch.py map:=/path/to/map.yaml
 
 为什么需要重映射：
     edge_server 的 velocity_mux 统一发布 /cmd_vel；Nav2 默认也发布 /cmd_vel，
@@ -13,10 +15,10 @@ from launch.actions import (
     DeclareLaunchArgument,
     GroupAction,
     IncludeLaunchDescription,
-    SetRemap,
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch_ros.actions import SetRemap
 from launch_ros.substitutions import FindPackageShare
 
 

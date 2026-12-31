@@ -1,14 +1,10 @@
-"""无硬件仿真全栈：body_sim + sim_sensors + edge_server + slam_toolbox。
+"""sim profile：无硬件仿真全栈（body_sim + sim_sensors + 基础节点 + autonomy 业务 + slam）。
 
 用法::
 
-    ros2 launch edge_server sim_stack.launch.py
-
-    # 不建图（只用 /odom 调试网页/场景）
-    ros2 launch edge_server sim_stack.launch.py start_slam:=false
-
-    # 指定配置/PTY
-    ros2 launch edge_server sim_stack.launch.py config_file:=.../sim.yaml
+    ros2 launch edge_server sim.launch.py
+    ros2 launch edge_server sim.launch.py start_slam:=false
+    ros2 launch edge_server sim.launch.py config_file:=.../sim.yaml
 
 打开：
 
@@ -36,6 +32,14 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+
+from edge_server.launch_nodes import EDGE_SERVER_NODE, HEALTH_NODE, VLA_NODES, edge_node
+
+
+def _component(name: str):
+    return PathJoinSubstitution(
+        [FindPackageShare("edge_server"), "launch", name]
+    )
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -88,39 +92,21 @@ def generate_launch_description() -> LaunchDescription:
         condition=IfCondition(start_sensors),
     )
 
-    edge = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            PathJoinSubstitution(
-                [FindPackageShare("edge_server"), "launch", "edge_server.launch.py"]
-            )
-        ),
+    base_nodes = [
+        edge_node(EDGE_SERVER_NODE, params),
+        edge_node(HEALTH_NODE, params),
+        *[edge_node(name, params) for name in VLA_NODES],
+    ]
+
+    autonomy = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(_component("autonomy.launch.py")),
         launch_arguments={
             "config_file": config_file,
-            # edge_server_node 走 PTY；imu_node 由 sim_sensors 替代
-            "start_base_bridge": "true",
-            "base_transport": "edge_serial",
+            "start_slam": start_slam,
             "start_perception": start_perception,
-            "start_imu": "false",
+            "start_task_manager": "true",
+            "start_safety": "true",
         }.items(),
-    )
-
-    slam = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            PathJoinSubstitution(
-                [FindPackageShare("edge_server"), "launch", "slam_stack.launch.py"]
-            )
-        ),
-        launch_arguments={
-            "slam_params_file": PathJoinSubstitution(
-                [
-                    FindPackageShare("edge_server"),
-                    "config",
-                    "robot.yaml",
-                ]
-            ),
-            "use_sim_time": "false",
-        }.items(),
-        condition=IfCondition(start_slam),
     )
 
     return LaunchDescription(
@@ -157,7 +143,7 @@ def generate_launch_description() -> LaunchDescription:
             *sim_env,
             body_sim,
             sim_sensors,
-            edge,
-            slam,
+            *base_nodes,
+            autonomy,
         ]
     )

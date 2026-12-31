@@ -228,7 +228,7 @@ Center Server 是一个独立的 SmolVLA HTTP 推理服务：
 
 ```bash
 # ROS 2 Humble 工作区，具体参数见 edge_server/README.md
-ros2 launch edge_server robot_bringup.launch.py
+ros2 launch edge_server robot.launch.py
 ```
 
 **3. 打开网页**：
@@ -244,7 +244,7 @@ http://<edge-ip>/dashboard.html   # 数字孪生 dashboard
 cd <ros2_ws>
 colcon build --packages-select custom_msgs edge_server
 source /opt/ros/humble/setup.bash && source install/setup.bash
-ros2 launch edge_server sim_stack.launch.py
+ros2 launch edge_server sim.launch.py
 # http://localhost:8081/dashboard.html  （8081/8082/8091，避开真车端口）
 ```
 

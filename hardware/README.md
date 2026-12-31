@@ -204,7 +204,7 @@ sudo usermod -aG dialout $USER   # 重新登录生效
 启动：
 
 ```bash
-ros2 launch edge_server robot_bringup.launch.py start_imu:=true
+ros2 launch edge_server robot.launch.py start_imu:=true
 ```
 
 ---
@@ -280,7 +280,7 @@ IO 分配（以 `software/body_control` 固件为准）：
   （`0x54 0x2C`、CRC-8 0x4D），发布 `/scan`，frame_id `laser_link`；
 - 可选发布 `base_link → laser_link` 静态 TF（`lidar.publish_tf`）；
 - 断线自动重连，`/lidar/status` 1Hz 输出包数/CRC/扫描状态；
-- `robot_bringup.launch.py` 默认 `start_lidar:=true`；配置在
+- `robot.launch.py` 默认 `start_lidar:=true`；配置在
   `edge_server/config/robot.yaml` 的 `lidar.*`。
 
 安装与 TF：
@@ -632,7 +632,7 @@ PCB 工程：`hardware/pcb_design/ago.kicad_pro` / `.kicad_sch` / `.kicad_pcb`�
 启动与配置：
 
 ```bash
-ros2 launch edge_server robot_bringup.launch.py start_imu:=true
+ros2 launch edge_server robot.launch.py start_imu:=true
 # 激光驱动、EKF、slam_toolbox、Nav2 另行 launch（见 software/edge_server/launch/）
 ```
 

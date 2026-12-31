@@ -139,6 +139,17 @@ ssh ubuntu@$EDGE_SERVER_IP 'bash -lc "
 
 ## 3. 启动
 
+启动文件分两层，公共节点名在 `edge_server/launch_nodes.py` 维护：
+
+| 层 | 文件 | 用途 |
+|---|---|---|
+| 组件 | `astra` / `lidar` / `imu` / `slam` / `nav2` / `ekf` `.launch.py` | 只启动单一子系统，可单独调试/复用 |
+| profile | `deploy.launch.py` | systemd 最小栈：`edge_server_node` + `health_monitor_node` |
+| profile | `autonomy.launch.py` | systemd 自主栈：业务节点 + 可选 slam/ekf/nav2/depth_scan |
+| profile | `robot.launch.py` | 实车手动全栈：基础节点 + 驱动组件 + autonomy 业务 |
+| profile | `sim.launch.py` | 无硬件仿真：body_sim + sim_sensors + 基础节点 + autonomy 业务 + slam |
+| profile | `desktop.launch.py` | 桌面假数据联调（配合 `fake_edge_publisher.py`），默认 `debug.yaml` |
+
 ### 3.1 桌面联调（默认 debug.yaml）
 
 `debug.yaml` 继承 `robot.yaml` 完整基线，只覆盖 fake_edge_publisher/桌面联调差异
@@ -146,16 +157,16 @@ ssh ubuntu@$EDGE_SERVER_IP 'bash -lc "
 见 §5.11。
 
 ```bash
-ros2 launch edge_server edge_server.launch.py
+ros2 launch edge_server desktop.launch.py
 # 或指定配置：
-ros2 launch edge_server edge_server.launch.py config_file:=/path/to/debug.yaml
+ros2 launch edge_server desktop.launch.py config_file:=/path/to/debug.yaml
 ```
 
 启动核心节点（可选节点按 launch 参数裁剪）：
 
 ```bash
 # 只跑核心 VLA 链路
-ros2 launch edge_server edge_server.launch.py \
+ros2 launch edge_server desktop.launch.py \
   start_perception:=false start_navigation:=false start_object_search:=false \
   start_map_manager:=false start_localization:=false
 ```
@@ -163,14 +174,14 @@ ros2 launch edge_server edge_server.launch.py \
 ### 3.2 实车（robot.yaml + Pi Edge Server 直连 STM32）
 
 ```bash
-ros2 launch edge_server robot_bringup.launch.py
+ros2 launch edge_server robot.launch.py
 # IMU 已默认启动（imu.enabled=true）；走 STM32/base_bridge 时关闭：
-ros2 launch edge_server robot_bringup.launch.py start_imu:=false
+ros2 launch edge_server robot.launch.py start_imu:=false
 # 指定配置：
-ros2 launch edge_server robot_bringup.launch.py config_file:=/path/to/robot.yaml
+ros2 launch edge_server robot.launch.py config_file:=/path/to/robot.yaml
 ```
 
-`robot_bringup.launch.py` 默认启动 `edge_server_node`（`base_transport:=edge_serial`）：
+`robot.launch.py` 默认启动 `edge_server_node`（`base_transport:=edge_serial`）：
 - 80 端口提供手柄页、dashboard、`/cmd`、`/status`、`/api/*`；8080 提供 MJPEG；
 - 树莓派 UART 直连 STM32 USART3，115200 8N1，发送 ASCII 方向+PWM 命令，
   解析 `$B,...` 四轮编码器遥测；
@@ -241,21 +252,26 @@ sudo setcap cap_net_bind_service=+ep /usr/bin/python3
 旧模式仍可用（不推荐）：
 ```bash
 # 旧二进制串口桥（需把 robot.yaml 的 base.baud 改回 921600）
-ros2 launch edge_server robot_bringup.launch.py base_transport:=serial_binary
+ros2 launch edge_server robot.launch.py base_transport:=serial_binary
 ```
 
 ### 3.3 外部 SLAM/Nav2 栈（可选）
 
 ```bash
 # 建图
-ros2 launch edge_server slam_stack.launch.py
+ros2 launch edge_server slam.launch.py
 
 # 定位/导航（注意：Nav2 最终速度被重映射到 /nav/cmd_vel）
-ros2 launch edge_server nav2_stack.launch.py map:=$HOME/rush_mog/maps/rush_mog.yaml
+ros2 launch edge_server nav2.launch.py map:=$HOME/rush_mog/maps/rush_mog.yaml
 
 # EKF（可选；先确认 base.publish_tf=false，避免和 edge_server 抢 odom->base_link）
 ros2 launch edge_server ekf.launch.py
 ```
+
+`robot.launch.py` 和 `autonomy.launch.py` 也支持直接带起这些可选组件：
+`start_slam:=true`、`start_ekf:=true`、`start_nav2:=true map:=/path/to/map.yaml`；
+`autonomy.launch.py` 另有 `start_depth_scan:=true`（深度图降级 `/scan`）。
+默认 `robot.launch.py` 不自动起 slam/ekf/nav2，避免和独立组件进程重复。
 
 若未安装 Nav2，`navigation.backend: auto` 会自动回退到内置直航，只需 `/scan`、`/center/pose`。
 当前 Pi 已安装 `slam_toolbox`、`robot_localization`；`nav2_bringup` 尚未安装。
@@ -719,7 +735,7 @@ Astra Pro 是 USB 2.0 设备，插主机 USB 口，**不要经 Hub**，峰值约
 ```bash
 ros2 launch edge_server astra.launch.py
 # 或随 bringup（默认 start_camera:=false）
-ros2 launch edge_server robot_bringup.launch.py start_camera:=true
+ros2 launch edge_server robot.launch.py start_camera:=true
 ```
 
 关键话题：
@@ -751,8 +767,8 @@ curl -s http://$EDGE_SERVER_IP/api/modules/ros/health | python3 -m json.tool | g
 
 ### 5.10 场景编排（找物 / 跟随 / 取物）
 
-> 需要完整栈（`robot_bringup.launch.py` / `edge_server.launch.py`）。systemd 的
-> `edge_server_deploy.launch.py` 只起网页 + 健康检查，不含场景节点及其依赖。
+> 需要完整栈（`robot.launch.py` / `desktop.launch.py`）。systemd 的
+> `deploy.launch.py` 只起网页 + 健康检查，不含场景节点及其依赖。
 
 架构与场景编排见 [`docs/DESIGN.md`](docs/DESIGN.md) §2：
 L1 平台/驱动、L2 能力（原子 + 组合）、L3 场景编排只负责
@@ -857,7 +873,7 @@ ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
 
 ```bash
 # 终端 1：完整栈（fake_slam_robot 提供地图/位姿/cup 目标）
-ros2 launch edge_server edge_server.launch.py \
+ros2 launch edge_server desktop.launch.py \
   config_file:=$(pwd)/tests/config_test.yaml \
   start_perception:=false start_localization:=false
 python3 tests/fake_slam_robot.py
@@ -892,7 +908,7 @@ cd <ros2_ws>
 colcon build --packages-select custom_msgs edge_server
 source /opt/ros/humble/setup.bash
 source install/setup.bash
-ros2 launch edge_server sim_stack.launch.py
+ros2 launch edge_server sim.launch.py
 ```
 
 - `body_sim`：PTY 模拟 STM32 ASCII 命令 + `$B` 编码器遥测；
@@ -902,7 +918,7 @@ ros2 launch edge_server sim_stack.launch.py
 - 端口：网页 `8081`、MJPEG `8082`、健康 `8091`（避开真车 80/8080/8090）。
 
 ```bash
-# 自动冒烟（sim_stack 已启动）
+# 自动冒烟（sim.launch.py 已启动）
 python3 tests/sim_http_check.py
 ```
 
@@ -1094,11 +1110,11 @@ curl -s http://<pi>/api/scenario | python3 -m json.tool   # state=searching/foun
 |---|---|
 | `robot.yaml` | **唯一完整基线**；`edge_server` + EKF / `slam_toolbox` / Nav2 参数块；`/scan`、`/camera/color/image_raw`、`/camera/depth/image_raw`；Edge Web 80/8080 |
 | `debug.yaml` | 桌面调试薄覆盖（`extends: robot.yaml`）；`/edge/*` 话题；`base.enabled=false`；Edge Web 8081/8082 |
-| `sim.yaml` | 无硬件仿真薄覆盖（`extends: robot.yaml`）；PTY 底盘、仿真传感器；端口由 `sim_stack.launch.py` 环境变量设为 8081/8082/8091 |
+| `sim.yaml` | 无硬件仿真薄覆盖（`extends: robot.yaml`）；PTY 底盘、仿真传感器；端口由 `sim.launch.py` 环境变量设为 8081/8082/8091 |
 
 `robot.yaml` 同时是合法的 ROS 2 `--params-file`：`edge_server.ros__parameters` 供本包节点使用，
-顶层 `ekf_filter_node` / `slam_toolbox` / Nav2 各节点块供 `ekf.launch.py`、`slam_stack.launch.py`、
-`nav2_stack.launch.py` 直接读取，不再维护单独的 `ekf.yaml` / `slam_toolbox.yaml` / `nav2_params.yaml`。
+顶层 `ekf_filter_node` / `slam_toolbox` / Nav2 各节点块供 `ekf.launch.py`、`slam.launch.py`、
+`nav2.launch.py` 直接读取，不再维护单独的 `ekf.yaml` / `slam_toolbox.yaml` / `nav2_params.yaml`。
 
 部署机运行配置 `/opt/edge_server/config/deploy.yaml` 不在仓库里，用 `extends` 继承安装目录的
 `robot.yaml`，现场只写本机差异（见 [docs/DEPLOY.md](docs/DEPLOY.md) §2.5）。
@@ -1172,7 +1188,7 @@ PYTHONPATH=.:$PYTHONPATH python3 -m pytest tests/test_health_monitor.py tests/te
 
 ```bash
 source ~/rush_mog_ws/install/setup.bash
-ros2 launch edge_server edge_server.launch.py
+ros2 launch edge_server desktop.launch.py
 ```
 
 终端 B：
@@ -1196,7 +1212,7 @@ python3 tests/end_to_end_check.py
 
 ```bash
 export ROS_HOME=/tmp/roshome ROS_LOG_DIR=/tmp/roslog
-ros2 launch edge_server edge_server.launch.py \
+ros2 launch edge_server desktop.launch.py \
   config_file:=$(pwd)/tests/config_test.yaml \
   start_perception:=false start_localization:=false
 ```
@@ -1246,11 +1262,11 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
 3. **编码器 + 主控**：升级 STM32F103RCT6/F411，4 路编码器 + 4 路 PWM + 轮速 PID。
 4. **ICM-45686**：Pi I2C（`imu.enabled=true`）或 STM32 转发（旧 `base_bridge_node`）。
 5. **EKF**：`robot_localization` 融合 `/odom` + `/imu/data`，确认 TF。
-6. **SLAM**：`slam_stack.launch.py` + `ExecuteMission map`，保存地图。
+6. **SLAM**：`slam.launch.py` + `ExecuteMission map`，保存地图。
 7. **定位**：AMCL/map_server，设置初始位姿。
 8. **导航/搜索**：Nav2 或直航；目标检测/搜索。
 9. **安全**：硬件急停、INA226、悬崖/碰撞、看门狗。
-10. **健康检查**：`robot_bringup.launch.py` 已启动 `health_monitor_node`；确认
+10. **健康检查**：`robot.launch.py` 已启动 `health_monitor_node`；确认
     `curl http://127.0.0.1:8090/ros/health` 返回 `status=ok`，dashboard 经 Edge Server 读取。
 
 硬件选型、接线、引脚冲突、标定与验收见 [`hardware/README.md`](../../hardware/README.md)。
@@ -1299,7 +1315,7 @@ software/edge_server/          # ROS 包根目录
 │   └── utils/
 ├── ros_nodes/                 # ROS2 节点（含 scenario_node / skill_executor / edge_server_node / health_monitor_node）
 ├── web/                       # 手柄页、dashboard、静态资源
-├── launch/                    # edge_server / robot_bringup / slam_stack / nav2_stack
+├── launch/                    # 组件(astra/lidar/imu/slam/nav2/ekf) + profile(deploy/autonomy/robot/sim/desktop)
 ├── tests/                     # 单元 + 仿真 + 联调（含 test_edge_*.py / test_health_*.py）
 ├── docs/
 │   ├── DESIGN.md              # 分层、场景编排、模块/接口/代码地图

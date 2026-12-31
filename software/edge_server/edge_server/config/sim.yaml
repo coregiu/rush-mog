@@ -1,10 +1,10 @@
 # 无硬件仿真配置：继承 robot.yaml，只覆盖仿真相关项。
 #
 # 用法：
-#   ros2 launch edge_server sim_stack.launch.py
-#   ros2 launch edge_server sim_stack.launch.py config_file:=<本文件> start_slam:=true
+#   ros2 launch edge_server sim.launch.py
+#   ros2 launch edge_server sim.launch.py config_file:=<本文件> start_slam:=true
 #
-# 端口/URL 由 sim_stack.launch.py 的环境变量统一设置（网页 8081、MJPEG 8082、
+# 端口/URL 由 sim.launch.py 的环境变量统一设置（网页 8081、MJPEG 8082、
 # 健康 8091），这里不再重复定义，避免 env 与 YAML 两处维护。
 edge_server:
   ros__parameters:

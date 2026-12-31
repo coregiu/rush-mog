@@ -74,7 +74,7 @@ source /opt/ros/humble/setup.zsh
 source install/setup.zsh
 
 # 3) 一键仿真：body_sim + sim_sensors + 全量 edge_server + slam_toolbox
-ros2 launch edge_server sim_stack.launch.py
+ros2 launch edge_server sim.launch.py
 ```
 
 浏览器打开：
@@ -90,7 +90,7 @@ ros2 launch edge_server sim_stack.launch.py
 仿真端口与真车 systemd 的 80/8080/8090 分离；**不要同时启动真车实例**，
 否则 DDS 节点名/话题会冲突（尤其 `edge_server_node`）。
 
-`sim_stack.launch.py` 会在启动子进程前显式设置 `EDGE_SERVER_HTTP_PORT=8081`、
+`sim.launch.py` 会在启动子进程前显式设置 `EDGE_SERVER_HTTP_PORT=8081`、
 `EDGE_SERVER_STREAM_PORT=8082`、`EDGE_SERVER_HEALTH_PORT=8091` 及本机发现/健康 URL，
 因此即使机器上存在生产 `/etc/rush-mog-center/rush-mog.env`，仿真也不会被生产端口覆盖。
 现场 IP 仍由该 env 文件提供（`EDGE_SERVER_IP` 用于 dashboard 展示；仿真监听 `0.0.0.0`）。
@@ -99,13 +99,13 @@ ros2 launch edge_server sim_stack.launch.py
 
 ```bash
 # 不建图（只调网页/串口/场景）
-ros2 launch edge_server sim_stack.launch.py start_slam:=false
+ros2 launch edge_server sim.launch.py start_slam:=false
 
 # 不启动仿真传感器（只调 body/串口）
-ros2 launch edge_server sim_stack.launch.py start_sensors:=false start_slam:=false
+ros2 launch edge_server sim.launch.py start_sensors:=false start_slam:=false
 
 # 指定配置（默认 share/edge_server/config/sim.yaml）
-ros2 launch edge_server sim_stack.launch.py config_file:=/path/to/sim.yaml
+ros2 launch edge_server sim.launch.py config_file:=/path/to/sim.yaml
 ```
 
 ---
@@ -259,10 +259,10 @@ sim:
 然后启动检测器：
 
 ```bash
-ros2 launch edge_server sim_stack.launch.py start_perception:=true
+ros2 launch edge_server sim.launch.py start_perception:=true
 ```
 
-用合成相机色块跑颜色检测；或接真实相机。注意 `sim_stack` 默认
+用合成相机色块跑颜色检测；或接真实相机。注意 `sim.launch.py` 默认
 `start_perception:=false`，避免与真值目标重复。
 
 ### 6.4 改世界/目标
@@ -338,7 +338,7 @@ curl -s http://127.0.0.1:8081/api/scenario | python3 -m json.tool
 自动检查：
 
 ```bash
-# sim_stack 已启动时
+# sim.launch.py 已启动时
 python3 tests/sim_http_check.py
 # RESULT: 8/8 passed（正常时序下）
 ```
@@ -374,7 +374,7 @@ curl -s http://127.0.0.1:8081/api/modules/ros/health | python3 -m json.tool
 # 带悬崖触发启动
 ros2 run edge_server body_sim --link /tmp/rush-mog-body --cliff-x 0.30 &
 # 然后正常启动 edge_server（不启动第二个 body_sim）
-ros2 launch edge_server sim_stack.launch.py start_slam:=false start_sensors:=false
+ros2 launch edge_server sim.launch.py start_slam:=false start_sensors:=false
 ```
 
 前进越过 0.30m 后：
@@ -408,9 +408,9 @@ edge_server:
     publish_targets: true
 ```
 
-端口/健康 URL 不在 `sim.yaml` 重复定义，由 `sim_stack.launch.py` 的环境变量
-（8081/8082/8091）统一覆盖，避免两处维护；因此 `sim.yaml` 用于 `sim_stack.launch.py`，
-单独用 `edge_server.launch.py config_file:=sim.yaml` 时端口会回落到 `robot.yaml` 的 80/8080。
+端口/健康 URL 不在 `sim.yaml` 重复定义，由 `sim.launch.py` 的环境变量
+（8081/8082/8091）统一覆盖，避免两处维护；因此 `sim.yaml` 用于 `sim.launch.py`，
+单独用 `desktop.launch.py config_file:=sim.yaml` 时端口会回落到 `robot.yaml` 的 80/8080。
 
 桌面调试（fake_edge_publisher）用 `config/debug.yaml`，同样 `extends: robot.yaml`，
 只覆盖 `/edge/*` 话题、`base.enabled=false` 和无硬件开关。
@@ -485,12 +485,13 @@ Renode 可以加载 `main_control.elf` 模拟 STM32F103 + USART3，把 PTY 接�
 | `ros_nodes/sim_sensors_node.py` | 仿真传感器节点 |
 | `edge_server/config/sim.yaml` | 仿真配置（extends robot.yaml） |
 | `edge_server/config/debug.yaml` | 桌面调试配置（extends robot.yaml） |
-| `launch/sim_stack.launch.py` | 一键启动 |
+| `launch/sim.launch.py` | 仿真 profile 一键启动（组合基础节点 + autonomy 业务 + slam） |
+| `launch/` 组件文件 | `astra` / `lidar` / `imu` / `slam` / `nav2` / `ekf`，可单独启动 |
 | `edge_server/utils/config.py` | 配置继承 |
 | `tests/test_sim_body.py` | body 模型单测 |
 | `tests/test_sim_world.py` | 世界/遮挡单测 |
 | `tests/test_config_extends.py` | 配置继承单测 |
-| `tests/sim_http_check.py` | 对运行中的 sim_stack 做 HTTP 冒烟 |
+| `tests/sim_http_check.py` | 对运行中的 sim.launch.py 做 HTTP 冒烟 |
 
 ## 12. 当前限制
 

@@ -269,7 +269,7 @@ to assemble the base, sensors, and power; flash the
 
 ```bash
 # ROS 2 Humble workspace; see edge_server/README.md for configuration
-ros2 launch edge_server robot_bringup.launch.py
+ros2 launch edge_server robot.launch.py
 ```
 
 **3. Open the web UI**:
@@ -285,7 +285,7 @@ http://<edge-ip>/dashboard.html   # digital twin dashboard
 cd <ros2_ws>
 colcon build --packages-select custom_msgs edge_server
 source /opt/ros/humble/setup.bash && source install/setup.bash
-ros2 launch edge_server sim_stack.launch.py
+ros2 launch edge_server sim.launch.py
 # http://localhost:8081/dashboard.html  (8081/8082/8091, isolated from the robot)
 ```
 

@@ -10,7 +10,7 @@ STM32；`edge_server_node` 像连真车一样打开它。
 cd <ros2_ws>
 colcon build --packages-select custom_msgs edge_server
 source /opt/ros/humble/setup.bash && source install/setup.bash
-ros2 launch edge_server sim_stack.launch.py
+ros2 launch edge_server sim.launch.py
 ```
 
 注意：`body_sim` 复现的是**对外协议**，不编译/执行本目录的 C 代码。固件内部

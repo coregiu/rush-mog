@@ -1,9 +1,8 @@
 # ============================================================================
 # Rush-MoG 实车配置（树莓派/Orin + STM32 + LD19/LD06 + ICM-45686）
 # 用法：
-#   ros2 launch edge_server robot_bringup.launch.py \
-#       config_file:=<install>/share/edge_server/config/robot.yaml \
-#       start_base_bridge:=true
+#   ros2 launch edge_server robot.launch.py \
+#       config_file:=<install>/share/edge_server/config/robot.yaml
 # 说明：
 #   - 运行态唯一完整基线；edge_server 读取 edge_server.ros__parameters。
 #   - 同文件顶层还包含 EKF / slam_toolbox / Nav2 参数块，可直接作为 ROS 2
@@ -775,7 +774,7 @@ ekf_filter_node:
     imu0_accel_random_walk: 1.0e-3
 
 # ============================================================================
-# slam_toolbox 在线异步建图（slam_stack.launch.py 默认 slam_params_file）
+# slam_toolbox 在线异步建图（slam.launch.py 默认 slam_params_file）
 # ============================================================================
 slam_toolbox:
   ros__parameters:
@@ -840,8 +839,8 @@ slam_toolbox:
     use_response_expansion: true
 
 # ============================================================================
-# Nav2 Humble 起步配置（nav2_stack.launch.py 默认 params_file）
-# 麦轮/全向 + 2D 激光；速度由 nav2_stack 重映射到 /nav/cmd_vel。
+# Nav2 Humble 起步配置（nav2.launch.py 默认 params_file）
+# 麦轮/全向 + 2D 激光；速度由 nav2.launch.py 重映射到 /nav/cmd_vel。
 # robot_radius / 速度 / 膨胀半径需实车调参；建图阶段不启动 amcl/map_server。
 # ============================================================================
 amcl:

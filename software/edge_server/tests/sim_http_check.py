@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""对已启动的 sim_stack 做 HTTP 级冒烟检查（不需要 ROS CLI）。
+"""对已启动的 sim.launch.py 做 HTTP 级冒烟检查（不需要 ROS CLI）。
 
 用法::
 
     # 终端 1
-    ros2 launch edge_server sim_stack.launch.py
+    ros2 launch edge_server sim.launch.py
 
     # 终端 2
     python3 tests/sim_http_check.py

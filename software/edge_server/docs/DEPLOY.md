@@ -4,7 +4,7 @@
 >
 > 相关文档：设计文档 [`DESIGN.md`](DESIGN.md) ｜ 健康检查契约 [`HEALTHCHECK.md`](HEALTHCHECK.md) ｜ 硬件架构 [`../../../hardware/README.md`](../../../hardware/README.md)
 >
-> **2026-11-21 更新（本次重新整理）**：§2 重写为「从空机器到开机自启」的 P0–P7 手动流程，新增 §2.0 目标机变量表、§2.5 配置裁剪清单、§2.6 单元全文与字段说明、§2.7 验收对照与打勾清单；部署 launch 版本化为 `launch/edge_server_deploy.launch.py`（随 `colcon build` 安装，不再手工复制）；systemd 单元版本化为 `software/tools/systemd/edge_server.service`；§7.5 补充单元残缺/端口权限/运行目录/linger 等新故障；实测环境为 x86_64 开发机（`$DEV_HOST`），树莓派路径保持原样。
+> **2026-11-21 更新（本次重新整理）**：§2 重写为「从空机器到开机自启」的 P0–P7 手动流程，新增 §2.0 目标机变量表、§2.5 配置裁剪清单、§2.6 单元全文与字段说明、§2.7 验收对照与打勾清单；部署 launch 版本化为 `launch/deploy.launch.py`（随 `colcon build` 安装，不再手工复制）；systemd 单元版本化为 `software/tools/systemd/edge_server.service`；§7.5 补充单元残缺/端口权限/运行目录/linger 等新故障；实测环境为 x86_64 开发机（`$DEV_HOST`），树莓派路径保持原样。
 >
 > **2026-11-28 更新（Astra Pro 实机部署）**：在 `$EDGE_SERVER_IP` 上定位并修复 dashboard「深度相机离线」：机器只装了 `ros-humble-orbbec-camera`，它会一路回退去驱动初代 `2bc5:0403`，日志每 11 s 报 `Device response size(0) < response header size(10)`。§6.6 补充驱动自检、`libusb-1.0-0-dev` 依赖、GitHub 直连失败时的 tarball 获取、重启与验收命令。
 >
@@ -59,12 +59,12 @@ ssh $PI 'sudo systemctl restart edge_server'
      └─ edge_server.service（User=ubuntu，开机自启）
          └─ /bin/bash -lc 'source /opt/ros/humble/setup.bash
                           && source /opt/edge_server/install/setup.bash
-                          && exec ros2 launch edge_server edge_server_deploy.launch.py'
+                          && exec ros2 launch edge_server deploy.launch.py'
              ├─ edge_server_node    → Web :80、MJPEG :8080、串口 /dev/ttyAMA1（GPIO4/5 UART3）
              └─ health_monitor_node → ROS 健康网关 127.0.0.1:8090
 ```
 - 服务里写死了 `bash -lc`，所以**登录 shell 是 zsh 也不影响服务启动**；受影响的只是手工 SSH 命令。
-- 部署 launch 是仓库里的 `launch/edge_server_deploy.launch.py`，随 `colcon build` 装进
+- 部署 launch 是仓库里的 `launch/deploy.launch.py`，随 `colcon build` 装进
   `install/.../share/edge_server/launch/`，**不再是手工复制的外挂文件**；它只启动 Edge Server +
   健康网关，不启动 SLAM/Nav2/感知全栈（全栈见 §5）。
 - 运行配置由 `EDGE_SERVER_CONFIG=/opt/edge_server/config/deploy.yaml` 指定，优先级高于 `install/.../config/robot.yaml`。
@@ -89,7 +89,7 @@ ssh $PI 'sudo systemctl restart edge_server'
 | `/opt/edge_server/src/custom_msgs` | `software/custom_msgs` 的源码副本 | 是 |
 | `/opt/edge_server/src/ros2_astra_camera` | legacy Astra 驱动源码（初代 Astra Pro 必需，§6.6） | 否，手工 clone |
 | `/opt/edge_server/config/deploy.yaml` | 远程专用运行配置（`EDGE_SERVER_CONFIG`） | 否 |
-| `/opt/edge_server/install/` | 构建产物，**不要手改**；部署 launch 在 `share/edge_server/launch/edge_server_deploy.launch.py` | 由 colcon 生成 |
+| `/opt/edge_server/install/` | 构建产物，**不要手改**；部署 launch 在 `share/edge_server/launch/deploy.launch.py` | 由 colcon 生成 |
 | `/opt/edge_server/build/`、`log/` | 构建中间物、构建日志 | 由 colcon 生成 |
 | `/etc/systemd/system/edge_server.service` | systemd 单元（仓库模板 `software/tools/systemd/edge_server.service`） | 否，单独安装 |
 | `/var/lib/edge_server/ros` | `ROS_HOME`（节点级配置/缓存） | 否，需手工建（§2.6） |
@@ -104,8 +104,13 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG  >  install/.../confi
 仓库里的 `edge_server/config/robot.yaml` 是版本管理的实车**完整基线**；`debug.yaml`（桌面
 调试）和 `sim.yaml`（无硬件仿真）都通过 `extends: robot.yaml` 只写差异。部署机运行配置
 `deploy.yaml` 同样通过 `extends` 继承安装目录的 `robot.yaml`，现场只覆盖本机差异；改仓库
-`robot.yaml` 需同步并构建后才会影响部署机。仓库里的 `launch/edge_server.launch.py` 是全量
-联调启动文件，服务用的是 `launch/edge_server_deploy.launch.py`（只两个节点）。
+`robot.yaml` 需同步并构建后才会影响部署机。
+
+仓库 `launch/` 分两层，节点名统一在 `edge_server/launch_nodes.py` 公共清单维护：
+- **组件 launch**：`astra` / `lidar` / `imu` / `slam` / `nav2` / `ekf`，只启动单一子系统；
+- **profile launch**：`deploy`（systemd 最小栈，只两个节点）、`autonomy`（业务 + 可选
+  slam/ekf/nav2/depth_scan）、`robot`（实车手动全栈）、`sim`（仿真全栈）、
+  `desktop`（桌面假数据联调）。
 
 ### 1.3 本地开发目录 → 部署目录
 ```text
@@ -117,7 +122,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG  >  install/.../confi
 │  colcon build
 ▼
 /opt/edge_server/install/edge_server（运行产物：Python 包、launch、config、web）
-│  systemd 启动（ros2 launch edge_server edge_server_deploy.launch.py）
+│  systemd 启动（ros2 launch edge_server deploy.launch.py）
 ▼
 edge_server_node + health_monitor_node
 ```
@@ -274,7 +279,7 @@ sudo apt-get install -y ros-humble-slam-toolbox ros-humble-robot-localization ro
 
 | 不装的后果 | 影响面 |
 |---|---|
-| `slam-toolbox` | `slam_stack.launch.py` 起不来，2D 建图不可用 |
+| `slam-toolbox` | `slam.launch.py` 起不来，2D 建图不可用 |
 | `robot-localization` | `ekf.launch.py` 起不来（默认不启动，不影响部署模式） |
 | `navigation2` | `navigation_node` 的 `backend: auto` 回退内置直航，其余不受影响 |
 
@@ -433,7 +438,7 @@ ssh $HOST 'sudo tar xzf /tmp/edge_src.tgz -C /opt/edge_server/src && sudo chown 
 
 验收：
 ```bash
-ssh $HOST 'ls /opt/edge_server/src/edge_server/launch/edge_server_deploy.launch.py \
+ssh $HOST 'ls /opt/edge_server/src/edge_server/launch/deploy.launch.py \
               /opt/edge_server/src/custom_msgs/package.xml'
 ```
 
@@ -458,7 +463,7 @@ ssh $HOST 'bash -lc "source /opt/ros/humble/setup.bash && cd /opt/edge_server &&
 ```bash
 ssh $HOST 'bash -lc "source /opt/ros/humble/setup.bash && source /opt/edge_server/install/setup.bash && \
   ros2 pkg prefix edge_server && \
-  ros2 launch edge_server edge_server_deploy.launch.py --show-args"'
+  ros2 launch edge_server deploy.launch.py --show-args"'
 # 期望：打印 .../install/edge_server，以及 config_file 参数说明
 ```
 
@@ -661,7 +666,7 @@ RestartSec=5
 ExecStartPre=/bin/bash -c 'test -n "$$EDGE_SERVER_IP" || { echo "EDGE_SERVER_IP 未配置：/etc/rush-mog-center/rush-mog.env"; exit 1; }'
 ExecStartPre=/bin/bash -c 'test -n "$$CENTER_SERVER_IP" || { echo "CENTER_SERVER_IP 未配置：/etc/rush-mog-center/rush-mog.env"; exit 1; }'
 # 服务里写死 bash -lc：登录 shell 是 zsh 时 setup.bash 会算错前缀（§7.1）
-ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /opt/edge_server/install/setup.bash && exec ros2 launch edge_server edge_server_deploy.launch.py'
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /opt/edge_server/install/setup.bash && exec ros2 launch edge_server deploy.launch.py'
 
 [Install]
 WantedBy=multi-user.target
@@ -726,7 +731,7 @@ stop      → 端口全部释放，is-active=inactive；start 后 3 个端口恢
        systemctl --user is-active pipewire pipewire-pulse wireplumber 全 active
 [ ] P3 相机：/dev/astra_pro 存在；systemctl is-active rush-mog-camera=active；
        ros2 topic hz /camera/color/image_raw 有稳定数据（Pi 4B 约 7–10 Hz）、/camera/depth/image_raw 有数据
-[ ] P4 src 两个包到位（launch/edge_server_deploy.launch.py 存在）；colcon build 成功；
+[ ] P4 src 两个包到位（launch/deploy.launch.py 存在）；colcon build 成功；
        ros2 pkg prefix edge_server 正常
 [ ] P5 deploy.yaml 关键值正确（web 80/8080、state 指 /var/lib、required/strict_unknown 符合档位）
 [ ] P6 /var 四个目录属于运行用户；单元安装并 daemon-reload；is-active=active、is-enabled=enabled
@@ -818,7 +823,7 @@ ssh -t ubuntu@$EDGE_SERVER_IP \
   'sudo bash -lc "export EDGE_SERVER_CONFIG=/opt/edge_server/config/deploy.yaml && \
                   source /opt/ros/humble/setup.bash && \
                   source /opt/edge_server/install/setup.bash && \
-                  ros2 launch edge_server edge_server_deploy.launch.py"'
+                  ros2 launch edge_server deploy.launch.py"'
 ```
 `Ctrl-C` 结束；调试完记得 `sudo systemctl start edge_server` 交还给 systemd。不想用 sudo：把 `deploy.yaml` 的 `web.port` 临时改成 8081 再跑，别提交这个改动。在 Pi 上用 zsh 交互查看环境：
 ```zsh
@@ -885,7 +890,7 @@ ssh $PI 'sudo journalctl -u edge_server -n 50 --no-pager'
 |---|---|---|---|---|
 | 节点 Python 逻辑 | `edge_server` | `edge_server` | 是 | 最常见 |
 | `web/` 页面/JS/CSS | `edge_server` | `edge_server` | 建议重启 | 构建会把 web 装到 install；静态资源缓存 30 天，浏览器必须 Ctrl-F5（或改文件名/加 `?v=`） |
-| `launch/`（含 `edge_server_deploy.launch.py`）、`config/robot.yaml` | `edge_server` | `edge_server` | 是 | 部署 launch 随构建装进 install；运行配置仍以远程 `deploy.yaml` 为准 |
+| `launch/`（含 `deploy.launch.py`）、`config/robot.yaml` | `edge_server` | `edge_server` | 是 | 部署 launch 随构建装进 install；运行配置仍以远程 `deploy.yaml` 为准 |
 | `package.xml` / `setup.py` / 入口点 | `edge_server` | `custom_msgs edge_server` 或清理后全量 | 是 | 入口点变化必须重装 |
 | `custom_msgs` | `custom_msgs` + `edge_server` | 两者都构建 | 是 | 所有使用该消息的进程都需重启 |
 | `model/`（YOLO 模型/类别名） | `edge_server` | `edge_server` | 建议重启 | 构建把模型装到 install；首次还需装 onnxruntime（见下） |
@@ -915,10 +920,11 @@ ssh ubuntu@$EDGE_SERVER_IP
 sudoedit /opt/edge_server/config/deploy.yaml
 sudo systemctl restart edge_server
 ```
-**改部署 launch：** 现在它就是普通源码（`software/edge_server/launch/edge_server_deploy.launch.py`），
+**改部署 launch：** 现在它就是普通源码（`software/edge_server/launch/deploy.launch.py`），
 按 §4.2 同步 + `colcon build --packages-select edge_server` + restart 即可，**不再单独 scp**。
 
-> 历史提示：旧部署把 launch 放在 `/opt/edge_server/deploy/edge_server.launch.py` 并手工复制。
+> 历史提示：旧部署把 launch 放在 `/opt/edge_server/deploy/` 下并手工复制（旧文件名已统一改为
+> `deploy.launch.py` 等两层结构）。
 > 如果目标机单元还是旧路径（`ExecStart` 里带 `/opt/edge_server/deploy/`），按 §4.5 的单元安装步骤换成本仓库模板一次即可。
 **改 systemd 单元：**
 ```bash
@@ -950,24 +956,24 @@ ssh ubuntu@$EDGE_SERVER_IP '
 
 ## 5. 运行模式
 ### 5.1 部署模式 vs 全栈模式
-**部署模式**（当前开机自启）只跑 `edge_server_node` + `health_monitor_node`，负责网页、手柄、串口、图传、健康检查。**全栈模式**下 `robot_bringup.launch.py` 会再启动 VLA、感知、定位、导航、速度仲裁等节点，**并且也会启动一个 `edge_server_node`**。两者**不能同时跑**，否则 80 端口冲突。切全栈：
+**部署模式**（当前开机自启）只跑 `edge_server_node` + `health_monitor_node`，负责网页、手柄、串口、图传、健康检查。**全栈模式**下 `robot.launch.py` 会再启动 VLA、感知、定位、导航、速度仲裁等节点，**并且也会启动一个 `edge_server_node`**。两者**不能同时跑**，否则 80 端口冲突。切全栈：
 ```bash
 ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl stop edge_server'
 
 ssh -t ubuntu@$EDGE_SERVER_IP \
   'sudo bash -lc "source /opt/ros/humble/setup.bash && \
                   source /opt/edge_server/install/setup.bash && \
-                  ros2 launch edge_server robot_bringup.launch.py"'
+                  ros2 launch edge_server robot.launch.py"'
 ```
 
 ### 5.2 单独起 SLAM / Nav2
 这两个 launch 不包含 `edge_server_node`，可以和部署服务并存，但需要先有驱动话题：
 ```bash
 # 建图（需要 /scan、/odom、TF）
-ros2 launch edge_server slam_stack.launch.py
+ros2 launch edge_server slam.launch.py
 
 # 定位 + 导航（需要地图 yaml；Nav2 速度重映射到 /nav/cmd_vel）
-ros2 launch edge_server nav2_stack.launch.py map:=$HOME/rush_mog/maps/rush_mog.yaml
+ros2 launch edge_server nav2.launch.py map:=$HOME/rush_mog/maps/rush_mog.yaml
 ```
 建议放在 `tmux` 里跑，断 SSH 不会把进程带走：
 ```bash
@@ -981,8 +987,8 @@ tmux new -s stack
 先停上层（Nav2/SLAM/搜索），再停边缘服务，最后断硬件电源：
 ```bash
 # tmux 里 Ctrl-C；或按具体 launch 文件结束，避免误伤 systemd 的服务进程
-pkill -INT -f 'nav2_stack.launch.py'
-pkill -INT -f 'slam_stack.launch.py'
+pkill -INT -f 'nav2.launch.py'
+pkill -INT -f 'slam.launch.py'
 ssh ubuntu@$EDGE_SERVER_IP 'sudo systemctl stop edge_server'
 ```
 
@@ -1192,7 +1198,7 @@ ros2 run edge_server lidar_node --ros-args \
   -p config_file:=/opt/edge_server/config/deploy.yaml
 
 # 或随实车 bringup
-ros2 launch edge_server robot_bringup.launch.py start_lidar:=true
+ros2 launch edge_server robot.launch.py start_lidar:=true
 ```
 验收：
 ```bash
@@ -1392,7 +1398,7 @@ ls -l /dev/astra_pro            # 期望 -> bus/usb/001/00x，且 0666
 
 ```bash
 ros2 launch edge_server astra.launch.py
-# 也可随整车 bringup：ros2 launch edge_server robot_bringup.launch.py start_camera:=true
+# 也可随整车 bringup：ros2 launch edge_server robot.launch.py start_camera:=true
 ```
 
 `astra.launch.py` 默认：`color 640×480@15`、`depth 640×480@15`、`depth_registration:=true`、
@@ -1567,7 +1573,7 @@ imu:
 ```bash
 ros2 launch edge_server imu.launch.py
 # 或随实车 bringup（现在默认 start_imu:=true）
-ros2 launch edge_server robot_bringup.launch.py
+ros2 launch edge_server robot.launch.py
 
 ros2 topic hz /imu/data        # ≈100 Hz
 ros2 topic echo /imu/data --once
@@ -1585,8 +1591,8 @@ curl -s http://127.0.0.1:8090/ros/health | python3 -m json.tool | grep -A5 '"id"
 ### 6.9 SLAM 链路验收
 | 模块 | 状态 |
 |---|---|
-| `slam_toolbox` | 已安装，`slam_stack.launch.py` 可启动 |
-| `map_manager_node` | 由全栈/`robot_bringup` 启动；联调已验证 `/center/map_control` 可用 |
+| `slam_toolbox` | 已安装，`slam.launch.py` 可启动 |
+| `map_manager_node` | 由全栈/`robot.launch.py` 启动；联调已验证 `/center/map_control` 可用 |
 | `/scan` 驱动 | `lidar_node` 已部署；当前无雷达硬件，`/scan` 无 publisher |
 | TF | `edge_server_node` 发布 `odom→base_link`；`lidar_node` 发布 `base_link→laser_link`（雷达启动时） |
 | EKF | `robot_localization` 已安装，`ekf.launch.py` 读取 `robot.yaml` 的 `ekf_filter_node` 段；默认不启动，避免和 `base.publish_tf` 抢 TF |
@@ -1594,11 +1600,11 @@ curl -s http://127.0.0.1:8090/ros/health | python3 -m json.tool | grep -A5 '"id"
 
 启动顺序：
 ```bash
-# 1) 实车边端（含 map_manager；若用完整栈也可 robot_bringup）
-ros2 launch edge_server robot_bringup.launch.py
+# 1) 实车边端（含 map_manager；若用完整栈也可 robot.launch.py）
+ros2 launch edge_server robot.launch.py
 
 # 2) 建图
-ros2 launch edge_server slam_stack.launch.py
+ros2 launch edge_server slam.launch.py
 
 # 3) 可选：EKF（先把 robot.yaml 的 base.publish_tf 改 false）
 ros2 launch edge_server ekf.launch.py
@@ -1919,7 +1925,7 @@ curl -o /dev/null -w '%{http_code} %{time_total}\n' http://$EDGE_SERVER_IP/dashb
 | 源码（Pi） | `/opt/edge_server/src/edge_server`、`/opt/edge_server/src/custom_msgs` |
 | 构建产物 | `/opt/edge_server/install/`（不要手改） |
 | 运行配置 | `/opt/edge_server/config/deploy.yaml`（`EDGE_SERVER_CONFIG`） |
-| 部署 launch | `/opt/edge_server/install/edge_server/share/edge_server/launch/edge_server_deploy.launch.py`（源自 `launch/edge_server_deploy.launch.py`） |
+| 部署 launch | `/opt/edge_server/install/edge_server/share/edge_server/launch/deploy.launch.py`（源自 `launch/deploy.launch.py`） |
 | systemd unit | `/etc/systemd/system/edge_server.service`（模板 `software/tools/systemd/edge_server.service`） |
 | 加固工具 | `/opt/edge_server/tools/`（`power_monitor.py`、`edge_server_watchdog.sh`） |
 | 欠压/掉电日志 | `/var/log/edge_server/power.log`（>2 MB 切 `.1`） |

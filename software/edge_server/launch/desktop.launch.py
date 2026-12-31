@@ -1,41 +1,36 @@
-"""edge_server 一键启动（仿真/桌面联调默认配置）。
+"""desktop profile：桌面假数据联调（配合 tests/fake_edge_publisher.py）。
 
-实车：
-    ros2 launch edge_server robot_bringup.launch.py
-或：
-    ros2 launch edge_server edge_server.launch.py \
-        config_file:=.../robot.yaml start_base_bridge:=true
+默认读取 debug.yaml（extends robot.yaml），话题用 `/edge/*`、`/robot/*`，
+不打开真实相机/雷达/串口/IMU 驱动。需要网页/串口时可用 start_base_bridge:=true。
+
+用法：
+    ros2 launch edge_server desktop.launch.py
+    ros2 launch edge_server desktop.launch.py config_file:=/path/to/debug.yaml
+    ros2 launch edge_server desktop.launch.py \
+        config_file:=tests/config_test.yaml \
+        start_perception:=false start_localization:=false
 """
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PythonExpression
-from launch_ros.actions import Node
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.parameter_descriptions import ParameterValue
+from launch_ros.substitutions import FindPackageShare
 
-
-CORE_NODES = [
-    "center_bridge_node",
-    "vla_inference_node",
-    "action_generator_node",
-    "reverse_operation_node",
-    "safety_manager_node",
-    "task_manager_node",
-    "health_monitor_node",
-]
+from edge_server.launch_nodes import (
+    AUTONOMY_NODES,
+    CORE_NODES,
+    EDGE_SERVER_NODE,
+    BASE_BRIDGE_NODE,
+    edge_node,
+)
 
 
 def generate_launch_description():
     config_file = LaunchConfiguration("config_file")
     use_sim_time = LaunchConfiguration("use_sim_time")
-    start_mux = LaunchConfiguration("start_velocity_mux")
-    start_localization = LaunchConfiguration("start_localization")
-    start_map = LaunchConfiguration("start_map_manager")
-    start_nav = LaunchConfiguration("start_navigation")
-    start_perception = LaunchConfiguration("start_perception")
-    start_search = LaunchConfiguration("start_object_search")
-    start_scenario = LaunchConfiguration("start_voice_scenario")
     start_base = LaunchConfiguration("start_base_bridge")
     base_transport = LaunchConfiguration("base_transport")
     start_imu = LaunchConfiguration("start_imu")
@@ -45,65 +40,26 @@ def generate_launch_description():
         {"use_sim_time": ParameterValue(use_sim_time, value_type=bool)},
     ]
 
-    nodes = [
-        Node(package="edge_server", executable=name, output="screen", parameters=params)
-        for name in CORE_NODES
-    ]
+    nodes = [edge_node(name, params) for name in CORE_NODES]
+
+    switches = {
+        "velocity_mux_node": "start_velocity_mux",
+        "localization_node": "start_localization",
+        "map_manager_node": "start_map_manager",
+        "navigation_node": "start_navigation",
+        "target_detector_node": "start_perception",
+        "object_search_node": "start_object_search",
+        "scenario_node": "start_voice_scenario",
+    }
+    for name in AUTONOMY_NODES:
+        nodes.append(
+            edge_node(name, params, condition=IfCondition(LaunchConfiguration(switches[name])))
+        )
+
     nodes += [
-        Node(
-            package="edge_server",
-            executable="velocity_mux_node",
-            output="screen",
-            parameters=params,
-            condition=IfCondition(start_mux),
-        ),
-        Node(
-            package="edge_server",
-            executable="localization_node",
-            output="screen",
-            parameters=params,
-            condition=IfCondition(start_localization),
-        ),
-        Node(
-            package="edge_server",
-            executable="map_manager_node",
-            output="screen",
-            parameters=params,
-            condition=IfCondition(start_map),
-        ),
-        Node(
-            package="edge_server",
-            executable="navigation_node",
-            output="screen",
-            parameters=params,
-            condition=IfCondition(start_nav),
-        ),
-        Node(
-            package="edge_server",
-            executable="target_detector_node",
-            output="screen",
-            parameters=params,
-            condition=IfCondition(start_perception),
-        ),
-        Node(
-            package="edge_server",
-            executable="object_search_node",
-            output="screen",
-            parameters=params,
-            condition=IfCondition(start_search),
-        ),
-        Node(
-            package="edge_server",
-            executable="scenario_node",
-            output="screen",
-            parameters=params,
-            condition=IfCondition(start_scenario),
-        ),
-        Node(
-            package="edge_server",
-            executable="edge_server_node",
-            output="screen",
-            parameters=params,
+        edge_node(
+            EDGE_SERVER_NODE,
+            params,
             condition=IfCondition(
                 PythonExpression([
                     "'", start_base, "' == 'true' and '",
@@ -111,11 +67,9 @@ def generate_launch_description():
                 ])
             ),
         ),
-        Node(
-            package="edge_server",
-            executable="base_bridge_node",
-            output="screen",
-            parameters=params,
+        edge_node(
+            BASE_BRIDGE_NODE,
+            params,
             condition=IfCondition(
                 PythonExpression([
                     "'", start_base, "' == 'true' and '",
@@ -123,14 +77,19 @@ def generate_launch_description():
                 ])
             ),
         ),
-        Node(
-            package="edge_server",
-            executable="imu_node",
-            output="screen",
-            parameters=params,
-            condition=IfCondition(start_imu),
-        ),
     ]
+    imu = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution(
+                [FindPackageShare("edge_server"), "launch", "imu.launch.py"]
+            )
+        ),
+        launch_arguments={
+            "config_file": config_file,
+            "use_sim_time": use_sim_time,
+        }.items(),
+        condition=IfCondition(start_imu),
+    )
 
     return LaunchDescription(
         [
@@ -180,7 +139,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "start_base_bridge",
                 default_value="false",
-                description="Start base bridge (real robot)",
+                description="Start edge_server_node / legacy base_bridge_node",
             ),
             DeclareLaunchArgument(
                 "base_transport",
@@ -196,5 +155,6 @@ def generate_launch_description():
                 description="Start ICM-45686 I2C node on the companion computer",
             ),
             *nodes,
+            imu,
         ]
     )

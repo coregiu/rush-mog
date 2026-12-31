@@ -165,8 +165,9 @@ emergency_stop / updated_ms`。
 
 **P7：配置/启动是“节点清单”，不是“场景/能力注册表”。**
 
-`launch/edge_server.launch.py` 硬编码节点和 `start_*` 开关；新增场景要同时改
-`setup.py`、launch、config、health expected_nodes。v4 增加
+公共节点名集中在 `edge_server/launch_nodes.py` 的清单里，组件 launch 与 profile
+launch 都从清单取节点，只有 `start_*` 开关和组合关系不同；新增场景要同时改
+`setup.py`、节点清单、config、health expected_nodes。v4 增加
 `scenario.enabled`、`scenario.follow.*`、`scenario.fetch.*`、
 `skills.<id>.{enabled,endpoint,timeout_sec}`，以 `SkillCatalog` 为唯一查询入口。
 
@@ -956,7 +957,7 @@ software/
 │   │   └── config/                # robot.yaml（基线）、debug.yaml、sim.yaml
 │   ├── ros_nodes/                 # ROS 节点入口（scenario_node / skill_executor / ...）
 │   ├── web/                       # 手柄页 / dashboard / JS / CSS
-│   ├── launch/                    # edge_server / robot_bringup / slam / nav2 / lidar / astra
+│   ├── launch/                    # 组件(astra/lidar/imu/slam/nav2/ekf) + profile(deploy/autonomy/robot/sim/desktop)
 │   ├── tests/                     # pytest + 端到端 / 联调脚本
 │   └── setup.py                   # entry_points + launch/config/web 安装清单
 ├── custom_msgs/                   # 消息 / 服务 / Action（v0.2.0）
@@ -980,16 +981,29 @@ software/
 | `scenario_node`（全栈） | `ros_nodes/scenario_node.py:main` | L3 场景编排：意图路由、`ScenarioRuntime`、技能调用、状态发布 | 无 |
 | `lidar_node`（可选服务/全栈） | `ros_nodes/lidar_node.py:main` | LD19/D6 UART → `/scan`、静态 TF、`/lidar/status` | 无 |
 
-**全栈（可选）**：`robot_bringup.launch.py` 会再拉起 `edge_server.launch.py` 里的 VLA/感知/导航/定位/速度仲裁/目标搜索/`scenario_node` 等节点。**它会自己再起一个 `edge_server_node`**，所以和 systemd 服务二选一，不能同时跑（80 端口冲突）。
+**两层 launch + 一个公共节点清单**：公共节点名集中在 `edge_server/launch_nodes.py`
+（`DEPLOY_NODES` / `VLA_NODES` / `AUTONOMY_NODES` / `CORE_NODES` 等），组件 launch 只起
+单一子系统，profile launch 只负责组合与 `start_*` 开关。
 
-| launch | 内容 |
+| 组件 launch | 内容 |
 |---|---|
-| `edge_server.launch.py` | 全量节点（含 `scenario_node`），参数裁剪用 `start_*=true/false` |
-| `robot_bringup.launch.py` | 实车：全量 + `base_transport:=edge_serial` |
-| `slam_stack.launch.py` | 只包 `slam_toolbox`，不占 80 端口 |
-| `nav2_stack.launch.py` | 只包 Nav2 navigation + localization |
-| `sim_stack.launch.py` | 无硬件仿真：body_sim + sim_sensors + 全量 edge_server + slam_toolbox |
-| `edge_server_deploy.launch.py` | systemd 最小栈：网页 + 健康；**不含场景/感知/导航** |
+| `astra.launch.py` | Astra 相机驱动 + `base_link→camera_link` |
+| `lidar.launch.py` | `lidar_node` |
+| `imu.launch.py` | `imu_node` |
+| `slam.launch.py` | 只起 `slam_toolbox`（参数在 `robot.yaml` 的 `slam_toolbox` 段） |
+| `nav2.launch.py` | 只起 Nav2 navigation + localization + `/nav/cmd_vel` remap |
+| `ekf.launch.py` | 只起 `robot_localization` `ekf_node` |
+
+| profile launch | 内容 |
+|---|---|
+| `deploy.launch.py` | systemd 最小栈：`edge_server_node` + `health_monitor_node` |
+| `autonomy.launch.py` | systemd 自主栈：业务节点 + 可选 `start_slam` / `start_ekf` / `start_nav2` / `start_depth_scan` |
+| `robot.launch.py` | 实车手动全栈：基础节点 + 驱动组件（lidar/imu/astra）+ autonomy 业务（可选 slam/ekf/nav2） |
+| `sim.launch.py` | 无硬件仿真：body_sim + sim_sensors + 基础节点 + autonomy 业务 + slam |
+| `desktop.launch.py` | 桌面假数据联调（配合 `fake_edge_publisher.py`），默认 `debug.yaml`，可裁剪 `start_*` 开关 |
+
+**全栈（可选）**：`robot.launch.py` 会自己起一个 `edge_server_node`，所以和 systemd
+的 `deploy.launch.py` 服务二选一，不能同时跑（80 端口冲突）。
 
 ### 4.3 节点总览
 
@@ -1019,14 +1033,19 @@ software/
 
 ```bash
 # 桌面调试（默认 debug.yaml，extends robot.yaml）
-ros2 launch edge_server edge_server.launch.py
+ros2 launch edge_server desktop.launch.py
 
 # 实车（robot.yaml + 底盘串口）
-ros2 launch edge_server robot_bringup.launch.py
+ros2 launch edge_server robot.launch.py
 
-# 可选外部栈
-ros2 launch edge_server slam_stack.launch.py
-ros2 launch edge_server nav2_stack.launch.py map:=/path/to/map.yaml
+# 无硬件仿真
+ros2 launch edge_server sim.launch.py
+
+# systemd 自主栈 / 单独外部组件
+ros2 launch edge_server autonomy.launch.py config_file:=/opt/edge_server/config/deploy.yaml
+ros2 launch edge_server slam.launch.py
+ros2 launch edge_server nav2.launch.py map:=/path/to/map.yaml
+ros2 launch edge_server ekf.launch.py
 ```
 
 > 实机启停、systemd 单元、发布与排障见[部署与运维手册](DEPLOY.md)。
@@ -1233,7 +1252,7 @@ else:
 Nav2 集成：
 
 - `nav2_msgs` 是可选依赖（懒加载）；未安装时自动 direct；
-- Nav2 最终速度必须重映射到 `/nav/cmd_vel`（`launch/nav2_stack.launch.py` 用 `SetRemap`），否则会和 mux 抢 `/cmd_vel`；
+- Nav2 最终速度必须重映射到 `/nav/cmd_vel`（`launch/nav2.launch.py` 用 `SetRemap`），否则会和 mux 抢 `/cmd_vel`；
 - `robot.yaml` 顶层的 Nav2 节点块为麦轮/2D 激光起步配置，需实车调参。
 
 ### 5.8 目标检测与定位（`target_detector_node`）
@@ -1897,7 +1916,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 ```text
 /etc/systemd/system/edge_server.service
   Environment=EDGE_SERVER_CONFIG=/opt/edge_server/config/deploy.yaml
-  ExecStart=bash -lc '... ros2 launch edge_server edge_server_deploy.launch.py'
+  ExecStart=bash -lc '... ros2 launch edge_server deploy.launch.py'
 ```
 
 ### 9.2 配置文件
@@ -1906,7 +1925,7 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 |---|---|
 | `config/robot.yaml` | **唯一完整基线**；`edge_server.ros__parameters`（`/scan`、`/camera/color/image_raw`、`/camera/depth/image_raw`、Edge Web 80/8080）+ 顶层 `ekf_filter_node` / `slam_toolbox` / Nav2 各节点块 |
 | `config/debug.yaml` | 桌面调试薄覆盖（`extends: robot.yaml`）；`/edge/*` 话题、`perception.enabled=false`、`base.enabled=false` |
-| `config/sim.yaml` | 无硬件仿真薄覆盖（`extends: robot.yaml`）；PTY 底盘、仿真传感器；端口由 `sim_stack.launch.py` env 设置 |
+| `config/sim.yaml` | 无硬件仿真薄覆盖（`extends: robot.yaml`）；PTY 底盘、仿真传感器；端口由 `sim.launch.py` env 设置 |
 | `/opt/edge_server/config/deploy.yaml` | 本机运行配置，远程专用，**不随 rsync 更新**；`extends` 安装目录 `robot.yaml`，只写本机差异 |
 
 | 配置项 | 本机值/说明 |
@@ -2049,22 +2068,22 @@ ROS 参数 config_file  >  环境变量 EDGE_SERVER_CONFIG（兼容旧 CENTER_SE
 | 1 | 上电，确认 12V/5V/6V、共地、急停释放 | 电压正常，急停未按下 |
 | 2 | 激光驱动（`lidar_node` 或厂商 launch） | `/scan` 10Hz |
 | 3 | Astra 深度相机 | `/camera/color/image_raw`、`/camera/depth/image_raw` |
-| 4 | `robot_bringup.launch.py`（含 `edge_server_node`） | `http://<pi-ip>/`、8080 有图、`/odom`、`/base/status` |
+| 4 | `robot.launch.py`（含 `edge_server_node`） | `http://<pi-ip>/`、8080 有图、`/odom`、`/base/status` |
 | 5 | EKF | `odom→base_link` |
-| 6 | 建图（`slam_stack` + `execute_mission` map） | `/map`、`/center/frontiers`、保存成功 |
-| 7 | 定位/导航（`nav2_stack` + AMCL） | `/center/pose`、`/center/navigate_to` |
+| 6 | 建图（`slam.launch.py` + `execute_mission` map） | `/map`、`/center/frontiers`、保存成功 |
+| 7 | 定位/导航（`nav2.launch.py` + AMCL） | `/center/pose`、`/center/navigate_to` |
 | 8 | 导航/搜索 Action | 结果成功，误差 < 0.2 m |
-| 8b | `scenario_node`（`edge_server.launch.py` 默认启动） | `/center/scenario_status`、`GET /api/scenario` 的 `scenario_online=true` |
+| 8b | `scenario_node`（`desktop.launch.py` 默认启动） | `/center/scenario_status`、`GET /api/scenario` 的 `scenario_online=true` |
 | 9 | 健康检查 | `/ros/health`、`/ros/readyz` |
 
-> `edge_server_deploy.launch.py`（systemd 默认）只启动网页 + 健康检查，
+> `deploy.launch.py`（systemd 默认）只启动网页 + 健康检查，
 > 不含 `scenario_node` 及其依赖的搜索/导航/感知节点；场景功能需要完整栈
-> （`robot_bringup.launch.py` / `edge_server.launch.py`）。
+> （`robot.launch.py` / `desktop.launch.py`）。
 
 仿真/桌面：
 
 ```bash
-ros2 launch edge_server edge_server.launch.py
+ros2 launch edge_server desktop.launch.py
 python3 tests/fake_edge_publisher.py
 python3 tests/end_to_end_check.py       # 7/7
 ```
@@ -2072,7 +2091,7 @@ python3 tests/end_to_end_check.py       # 7/7
 SLAM/导航/搜索联调：
 
 ```bash
-ros2 launch edge_server edge_server.launch.py \
+ros2 launch edge_server desktop.launch.py \
   config_file:=<repo>/software/edge_server/tests/config_test.yaml \
   start_perception:=false start_localization:=false
 python3 tests/fake_slam_robot.py
@@ -2156,7 +2175,7 @@ python3 tests/voice_scenario_check.py
 2. 语音“别找了” → 取消 Action → `/body/say` “好的，停止寻找”；
 3. `/center/scenario_status` 的 `searching/succeeded/canceled` 状态链。
 
-前置：`fake_slam_robot.py` + `edge_server.launch.py`（见 §12）。`tests/test_voice_scenario.py` 另有 9 项纯逻辑单测，覆盖解析、状态机、播报文案；`/api/command` 的 raw/form/JSON 请求体在 `test_command_web.py` 覆盖。
+前置：`fake_slam_robot.py` + `desktop.launch.py`（见 §12）。`tests/test_voice_scenario.py` 另有 9 项纯逻辑单测，覆盖解析、状态机、播报文案；`/api/command` 的 raw/form/JSON 请求体在 `test_command_web.py` 覆盖。
 
 ### 13.5 场景链路无硬件检查
 
@@ -2250,7 +2269,7 @@ python3 tests/scenario_chain_check.py
 | `core/instruction_parser.py` | `bottle` 增加“矿泉水”等别名，服务取物场景 |
 | `ros_nodes/voice_scenario_node.py` | 561 行 → 18 行兼容壳 |
 | `setup.py` | 新增 `scenario_node`，`voice_scenario_node` 指向同一 main |
-| `launch/edge_server.launch.py` | executable 改 `scenario_node`，参数名不变 |
+| `launch/desktop.launch.py` | executable 改 `scenario_node`，参数名不变 |
 | `config/robot.yaml` / `config/debug.yaml` | 增加 scenario.follow/fetch/skills，更新 expected_nodes |
 | `web/dashboard.js` / `web/command.js` | 识别 following/lost/picking/returning 等新状态；只改显示，不改接口 |
 
@@ -2275,12 +2294,12 @@ python3 tests/scenario_chain_check.py
 cd <ros2_ws>
 colcon build --packages-select edge_server
 source install/setup.bash
-ros2 launch edge_server robot_bringup.launch.py
+ros2 launch edge_server robot.launch.py
 ```
 
-> `edge_server_deploy.launch.py`（systemd 默认）只启动网页 + 健康检查，
+> `deploy.launch.py`（systemd 默认）只启动网页 + 健康检查，
 > 不含 `scenario_node` 及其依赖的搜索/导航/感知节点。场景功能需要完整栈
-> （`robot_bringup.launch.py` 或 `edge_server.launch.py`）；否则
+> （`robot.launch.py` 或 `desktop.launch.py`）；否则
 > `GET /api/scenario` 会显示 `scenario_online=false`。
 
 验证：
@@ -2376,7 +2395,7 @@ ros2 run edge_server body_sim --link /tmp/rush-mog-body --verbose
 # 在已 colcon build 的工作区
 source /opt/ros/humble/setup.bash
 source install/setup.bash
-ros2 launch edge_server sim_stack.launch.py
+ros2 launch edge_server sim.launch.py
 ```
 
 | 服务 | 默认端口 | 说明 |
@@ -2471,11 +2490,11 @@ L1 平台与驱动
 | `test_fetch_missing_target_does_not_drop_active_task` | 缺目标不丢当前任务 |
 | `test_fetch_cancel_and_failure` | 取消、搜索失败 |
 | `scenario_chain_check.py` | 找物/跟随/急停/取物降级/mission 端到端（假 Action server） |
-| `sim_http_check.py` | 对运行中的 sim_stack 做 HTTP 冒烟（8 项） |
+| `sim_http_check.py` | 对运行中的 sim.launch.py 做 HTTP 冒烟（8 项） |
 | `test_sim_body.py` | body 协议/运动学/PWM/遥测/悬崖 |
 | `test_sim_world.py` | 世界射线/遮挡/目标可见性/人员运动 |
 | `test_config_extends.py` | sim.yaml 深合并/列表覆盖/循环检测 |
-| `sim_http_check.py` | 对运行中的 sim_stack 做 HTTP 冒烟 |
+| `sim_http_check.py` | 对运行中的 sim.launch.py 做 HTTP 冒烟 |
 
 ## 附录 C：常用命令
 
