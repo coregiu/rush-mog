@@ -6,8 +6,6 @@
 > 本文是**软件总体架构与模块索引**。各模块的实现、接口、部署和排障以各自
 > README 为准；硬件总体架构见 [`../hardware/README.md`](../hardware/README.md)。
 
-![](architechture.png)
-
 ---
 
 ## 1. 架构总览

@@ -1,3 +1,12 @@
+# 软件架构
+![](body_control_arch.png)
+
+总体软件架构为命令模式，receiver模块提供命令接收，executor模块提供命令执行。controller和command模块提供命令执行控制，通过freertos的队列，接收者将命令放入队列，执行者从列队获取命令执行。
+
+encoder_sensor接收电机编码器信号，计算里程信息，反馈给edge_server。
+
+cliff_sensor为悬崖传感器，发现有悬崖障碍时，立即关停小车电机。
+
 # 开发环境说明
 
 ## 无硬件仿真

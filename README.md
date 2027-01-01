@@ -236,9 +236,7 @@ target architecture, BOM, PCB, assembly, power/safety, wiring, and calibration.
 | Web UI | Vanilla HTML/CSS/JS | PS2 controller and digital twin dashboard |
 | Deployment | Windows scheduled task, Linux systemd, Docker Compose | On-site deployment, offline images, GPU/CPU variants |
 
-<p align="center">
-  <img src="software/architechture.png" alt="RUSH-MOG software architecture" width="860">
-</p>
+Refer to the detailed software architecture design: [software/README.md](software/README.md)
 
 ---
 

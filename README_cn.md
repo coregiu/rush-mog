@@ -213,9 +213,7 @@ Center Server 是一个独立的 SmolVLA HTTP 推理服务：
 | Web UI | 原生 HTML/CSS/JS | PS2 手柄、数字孪生 dashboard |
 | 部署 | Windows 计划任务、Linux systemd、Docker Compose | 现场部署、离线镜像、GPU/CPU 两种形态 |
 
-<p align="center">
-  <img src="software/architechture.png" alt="RUSH-MOG 软件架构" width="860">
-</p>
+详细参照软件架构设计：[software/README.md](software/README.md)
 
 ---
 
