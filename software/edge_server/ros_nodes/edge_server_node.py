@@ -1806,12 +1806,20 @@ class EdgeServerNode(Node):
             self.drive_cfg,
             now=now,
         )
-        if command == "0" and (now - self._ros_command_at) > self.cmd_watchdog:
+        if command == "0" and (
+            self._ros_command_at <= 0.0
+            or (now - self._ros_command_at) > self.cmd_watchdog
+        ):
             return
         accepted = self.motion.apply_raw(command, now, source="ros")
         if not accepted:
             return
-        self._ros_command_at = now
+        # 只记录最近一次“非零”ROS 速度的时间：/cmd_vel 由 velocity_mux 以
+        # 20 Hz 持续发布（空闲时全是 0）。若零速也刷新时间戳，停车命令会
+        # 永远落在 watchdog 窗口内，导致每 150 ms 往 STM32 重复发一次 "0"，
+        # STM32 每个命令翻转一次 LED，看起来就是“执行过一次任务后灯一直闪”。
+        if command != "0":
+            self._ros_command_at = now
         self._last_ros_command = command
         self._send_command(command)
         if command != self._last_ros_event_command:
