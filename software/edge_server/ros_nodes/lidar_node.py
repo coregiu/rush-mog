@@ -109,6 +109,8 @@ class LidarNode(Node):
                 "reverse_angle", self.protocol_normalized == PROTOCOL_CSPC
             )
         )
+        # 安装朝向相对车头的角度补偿（在角度镜像之后叠加）。
+        self.angle_offset_deg = float(lidar_cfg.get("angle_offset_deg", 0.0))
         self._start_command = b""
         self._start_command_invalid = False
         if self.start_command_hex:
@@ -157,6 +159,7 @@ class LidarNode(Node):
             range_max_m=self.range_max,
             min_points=self.min_points,
             reverse_angle=self.reverse_angle,
+            angle_offset_deg=self.angle_offset_deg,
         )
         self.pub_scan = self.create_publisher(LaserScan, self.topic, qos_profile_sensor_data)
         self.pub_status = self.create_publisher(String, self.status_topic, 10)
@@ -178,7 +181,8 @@ class LidarNode(Node):
         self.get_logger().info(
             f"lidar_node started: enabled={self.enabled}, ports={self.ports}, "
             f"baud={self.baud}, protocol={self.protocol}->{self.protocol_normalized}, "
-            f"reverse_angle={self.reverse_angle}, topic={self.topic}, frame={self.frame_id}"
+            f"reverse_angle={self.reverse_angle}, angle_offset_deg={self.angle_offset_deg}, "
+            f"topic={self.topic}, frame={self.frame_id}"
         )
 
     # ------------------------------------------------------------- TF/status
@@ -238,6 +242,7 @@ class LidarNode(Node):
                 "protocol": self.protocol,
                 "protocol_normalized": self.protocol_normalized,
                 "reverse_angle": bool(self.reverse_angle),
+                "angle_offset_deg": float(self.angle_offset_deg),
                 "topic": self.topic,
                 "frame_id": self.frame_id,
                 "rx_bytes": int(self._rx_bytes),

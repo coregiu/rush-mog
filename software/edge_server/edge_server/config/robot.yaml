@@ -49,6 +49,7 @@ edge_server:
       start_command_hex: "aa 55 f0 0f"
       start_command_retry_sec: 1.0  # 未收到数据前重发启动指令的间隔
       reverse_angle: true           # COIN-D6 原始角度顺时针，镜像为 ROS 逆时针
+      angle_offset_deg: 185.0       # 安装朝向补偿：与深度相机标定，镜像后再旋转 185° 对齐车头
       publish_tf: true
       tf_parent: "base_link"
       tf_x: 0.0
@@ -231,7 +232,8 @@ edge_server:
     # ---------------------------------------------------------------- ICM-45686
     # ICM-45686 接树莓派 I2C；未接时设 enabled: false
     imu:
-      enabled: true
+      # 暂未接入陀螺仪：先关闭，接入 ICM-45686 后再改回 true
+      enabled: false
       i2c_bus: 1
       address: "0x68"                 # SA0 接地 0x68，接 3.3V 为 0x69
       frame_id: "imu_link"
@@ -648,12 +650,15 @@ edge_server:
           timeout_sec: 1.5
           required: true
         imu:
+          # 暂未接入陀螺仪：关闭该设备健康监控，避免把整体状态拉成 degraded；
+          # 接入 ICM-45686 后把 enabled 改回 true 即可恢复监控。
+          enabled: false
           type: imu
           topic: "/imu/data"
           message_type: "sensor_msgs/msg/Imu"
           expected_rate_hz: 100.0
           timeout_sec: 0.5
-          required: true
+          required: false
         microphone:
           type: microphone
           topic: "/body/mic_status"

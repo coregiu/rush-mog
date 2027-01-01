@@ -196,3 +196,32 @@ def test_accumulator_reverse_angle_for_clockwise_coin_d6():
     assert scan is not None
     assert math.isclose(scan.ranges[90], 1.0, rel_tol=1e-6)
     assert math.isclose(scan.ranges[270], 2.0, rel_tol=1e-6)
+
+
+def test_accumulator_angle_offset_aligns_mount_yaw():
+    packet = LidarPacket(
+        speed_dps=3600,
+        start_angle_deg=0.0,
+        end_angle_deg=0.0,
+        timestamp_ms=0,
+        points=[LidarPoint(angle_deg=0.0, distance_m=1.0, confidence=200)],
+    )
+    wrap = LidarPacket(
+        speed_dps=3600,
+        start_angle_deg=270.0,
+        end_angle_deg=270.0,
+        timestamp_ms=0,
+        points=[LidarPoint(angle_deg=270.0, distance_m=2.0, confidence=200)],
+    )
+    # 原始 0° 叠加 180° 安装补偿后应落在 ROS 180°（bin 0）。
+    acc = ScanAccumulator(
+        bins=360,
+        min_points=1,
+        reverse_angle=False,
+        angle_offset_deg=180.0,
+    )
+    acc.add_packet(packet)
+    acc.add_packet(wrap)
+    scan = acc.add_packet(packet)
+    assert scan is not None
+    assert math.isclose(scan.ranges[0], 1.0, rel_tol=1e-6)

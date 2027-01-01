@@ -292,6 +292,7 @@ class ScanAccumulator:
         range_max_m: float = 12.0,
         min_points: int = 30,
         reverse_angle: bool = False,
+        angle_offset_deg: float = 0.0,
     ) -> None:
         self.bins = max(36, int(bins))
         self.angle_min_deg = float(angle_min_deg)
@@ -300,6 +301,7 @@ class ScanAccumulator:
         self.range_max_m = float(range_max_m)
         self.min_points = max(1, int(min_points))
         self.reverse_angle = bool(reverse_angle)
+        self.angle_offset_deg = float(angle_offset_deg)
         self.angle_increment_rad = math.radians(360.0 / self.bins)
         self._ranges = [math.inf] * self.bins
         self._intensities = [0.0] * self.bins
@@ -334,6 +336,7 @@ class ScanAccumulator:
         if distance < self.range_min_m or distance > self.range_max_m:
             return
         bin_angle = (-angle) % 360.0 if self.reverse_angle else angle
+        bin_angle = (bin_angle + self.angle_offset_deg) % 360.0
         relative = (bin_angle - self.angle_min_deg) % 360.0
         index = int(relative / (360.0 / self.bins)) % self.bins
         if distance < self._ranges[index]:
