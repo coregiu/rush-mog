@@ -1,9 +1,9 @@
 [Unit]
-Description=RUSH-MOG D6/LD19 lidar driver (/scan)
+Description=RUSH-MOG COIN-D6/LD19 lidar driver (USB-TTL primary, UART4 fallback)
 After=network-online.target
 Wants=network-online.target
-# 接线/udev 未就绪时静默跳过；接好 /dev/rush_lidar 并重启后自动启动
-ConditionPathExists=/dev/rush_lidar
+# USB 主通道 /dev/rush_lidar_usb 与 UART4 备用通道 /dev/rush_lidar 由 node 自动探测/切换；
+# 不再用 ConditionPathExists 限制单一通道，通道缺失时节点会自行重试。
 
 [Service]
 Type=simple

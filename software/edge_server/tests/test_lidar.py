@@ -4,10 +4,25 @@ import math
 
 from edge_server.core.lidar import (
     PACKET_SIZE,
+    LidarPacket,
+    LidarPoint,
+    LidarStreamParser,
     ScanAccumulator,
     crc8,
+    normalize_protocol,
     parse_packet,
+    parse_packet_cspc,
 )
+
+CSPC_START_HEX = "aa 55 c9 01 09 00 09 00 98 56 84 7f 02"
+CSPC_DATA_HEX = (
+    "aa 55 00 19 7d 00 3b 0b 1f 45 "
+    "88 87 02 7c 8b 02 84 93 02 84 97 02 80 97 02 74 97 02 70 9f 02 6c 9f 02 "
+    "68 a3 02 6c b3 02 6c bb 02 64 bf 02 64 cb 02 6c d3 02 58 d7 02 4c df 02 "
+    "4c e7 02 40 f3 02 3c ff 02 48 0f 03 34 13 03 30 23 03 2c 2f 03 24 3b 03 "
+    "00 47 03"
+)
+CSPC_ACK_HEX = "a5 5a 50 07 00 00 00 00 00 00 00 a8"
 
 SAMPLE_HEX = (
     "54 2C 68 08 AB 7E E0 00 E4 DC 00 E2 D9 00 E5 D5 00 E3 D3 00 E4 D0 00 "
@@ -83,3 +98,101 @@ def test_accumulator_filters_out_of_range():
     scan = accumulator.add_packet(parse_packet(make_packet(0, 30, [0] * 12)))
     assert scan is not None
     assert all(math.isinf(value) for value in scan.ranges)
+
+
+# ---------------------------------------------------------------- COIN-D6 / CSPC
+def test_normalize_protocol_aliases():
+    assert normalize_protocol("coin_d6") == "cspc"
+    assert normalize_protocol("CSPC") == "cspc"
+    assert normalize_protocol("ld19") == "ld19"
+    assert normalize_protocol("d6") == "ld19"
+    assert normalize_protocol("unknown") is None
+
+
+def test_parse_cspc_start_and_data_packets():
+    start = parse_packet_cspc(bytes.fromhex(CSPC_START_HEX))
+    assert start is not None
+    assert start.speed_dps == 3600  # M=100 -> 10Hz
+    assert len(start.points) == 1
+    assert abs(start.start_angle_deg - 0.0625) < 1e-6
+    assert abs(start.points[0].angle_deg - 0.0625) < 1e-6
+    assert abs(start.points[0].distance_m - 0.159) < 1e-6
+    assert start.points[0].confidence == 225
+
+    data = parse_packet_cspc(bytes.fromhex(CSPC_DATA_HEX))
+    assert data is not None
+    assert len(data.points) == 25
+    assert abs(data.start_angle_deg - 0.96875) < 1e-6
+    assert abs(data.end_angle_deg - 22.453125) < 1e-6
+    assert abs(data.points[0].angle_deg - 0.96875) < 1e-6
+    assert abs(data.points[0].distance_m - 0.161) < 1e-6
+    assert data.points[0].confidence == 226
+    assert abs(data.points[-1].angle_deg - 22.453125) < 1e-6
+    assert abs(data.points[-1].distance_m - 0.209) < 1e-6
+
+    assert parse_packet_cspc(b"") is None
+    bad = bytearray.fromhex(CSPC_DATA_HEX)
+    bad[0] = 0x00
+    assert parse_packet_cspc(bytes(bad)) is None
+    bad_lsn = bytearray.fromhex(CSPC_START_HEX)
+    bad_lsn[3] = 0
+    assert parse_packet_cspc(bytes(bad_lsn)) is None
+
+
+def test_cspc_stream_parser_handles_ack_fragmentation_and_resync():
+    parser = LidarStreamParser("coin_d6")
+    stream = (
+        bytes.fromhex(CSPC_ACK_HEX)
+        + bytes.fromhex(CSPC_START_HEX)
+        + bytes.fromhex(CSPC_DATA_HEX)
+    )
+    packets = []
+    for offset in range(0, len(stream), 7):
+        packets.extend(parser.feed(stream[offset : offset + 7]))
+    assert len(packets) == 2
+    assert abs(packets[0].start_angle_deg - 0.0625) < 1e-6
+    assert abs(packets[1].start_angle_deg - 0.96875) < 1e-6
+    assert parser.header_errors == 0
+
+    # 坏 LSN 帧后应能重新同步到下一帧。
+    bad = b"\xaa\x55\x00\x00"
+    packets = parser.feed(bad + bytes.fromhex(CSPC_START_HEX))
+    assert parser.header_errors >= 1
+    assert len(packets) == 1
+    assert abs(packets[0].start_angle_deg - 0.0625) < 1e-6
+
+
+def test_accumulator_reverse_angle_for_clockwise_coin_d6():
+    def packet(points) -> LidarPacket:
+        return LidarPacket(
+            speed_dps=3600,
+            start_angle_deg=0.0,
+            end_angle_deg=0.0,
+            timestamp_ms=0,
+            points=points,
+        )
+
+    scan_packet = packet(
+        [
+            LidarPoint(angle_deg=90.0, distance_m=1.0, confidence=200),
+            LidarPoint(angle_deg=270.0, distance_m=2.0, confidence=200),
+        ]
+    )
+    wrap_packet = packet(
+        [LidarPoint(angle_deg=0.0, distance_m=3.0, confidence=200)]
+    )
+
+    forward = ScanAccumulator(bins=360, min_points=1, reverse_angle=False)
+    forward.add_packet(scan_packet)
+    scan = forward.add_packet(wrap_packet)
+    assert scan is not None
+    assert math.isclose(scan.ranges[270], 1.0, rel_tol=1e-6)
+    assert math.isclose(scan.ranges[90], 2.0, rel_tol=1e-6)
+
+    # COIN-D6 原始角度顺时针：90° 是右侧，镜像后应落在 ROS -90°（bin 90）。
+    reverse = ScanAccumulator(bins=360, min_points=1, reverse_angle=True)
+    reverse.add_packet(scan_packet)
+    scan = reverse.add_packet(wrap_packet)
+    assert scan is not None
+    assert math.isclose(scan.ranges[90], 1.0, rel_tol=1e-6)
+    assert math.isclose(scan.ranges[270], 2.0, rel_tol=1e-6)

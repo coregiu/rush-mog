@@ -3,18 +3,20 @@
 
 用途：
 - 在多个候选串口/波特率上读原始字节，判断“没数据 / 波特率不对 / 协议不对”；
-- 解析 47 字节 LD19 帧，统计合法包与 CRC 错误；
-- `--send` 可发送启动命令，或配合 GPIO8↔GPIO9 短接做 UART 回环自检。
+- 同时解析 COIN-D6/CSPC（AA 55 变长帧）与 LD19/LD06（47 字节帧）；
+- `--send` 可发送启动命令（COIN-D6 用 `aa 55 f0 0f`），或配合
+  GPIO8↔GPIO9 短接做 UART 回环自检。
 
 用法（树莓派，/opt/edge_server）：
     sudo python3 tools/lidar_probe.py
-    sudo python3 tools/lidar_probe.py --ports /dev/rush_lidar --bauds 230400,921600
-    sudo python3 tools/lidar_probe.py --send "a5 40"          # 少数雷达需要启动命令
+    sudo python3 tools/lidar_probe.py --ports /dev/rush_lidar_usb --bauds 230400 \
+        --send "aa 55 f0 0f"
+    sudo python3 tools/lidar_probe.py --ports /dev/rush_lidar --bauds 921600
     sudo python3 tools/lidar_probe.py --send 55aa55aa          # GPIO8/9 短接回环自检
 
 接线（Raspberry Pi 4B，BCM 编号）：
-    GPIO8  = 物理 pin 24 = UART4 TXD -> 雷达 RX（可不接）
-    GPIO9  = 物理 pin 21 = UART4 RXD -> 雷达 TX（必须接）
+    USB-TTL 主通道：CH340 -> /dev/rush_lidar_usb（雷达 5V 独立供电，共地）
+    UART4 备用通道：GPIO8(pin24)=TXD4 -> 雷达 RX；GPIO9(pin21)=RXD4 -> 雷达 TX
     GND    = 物理 pin 6/9/14/20/25/30/34/39 任选，必须共地
     5V     = 物理 pin 2/4（按雷达要求，D6 通常 5V/1A）
 """
@@ -28,9 +30,10 @@ import time
 from pathlib import Path
 
 DEFAULT_PORTS = (
+    "/dev/rush_lidar_usb",
     "/dev/rush_lidar",
-    "/dev/ttyAMA2",
     "/dev/ttyUSB0",
+    "/dev/ttyAMA2",
     "/dev/ttyACM0",
 )
 DEFAULT_BAUDS = (230400, 921600, 115200, 460800, 128000)
@@ -83,11 +86,21 @@ def _probe(port: str, baud: int, seconds: float, send: bytes) -> dict:
         while time.time() - started < seconds:
             data.extend(handle.read(4096))
 
-    from edge_server.core.lidar import PACKET_SIZE, parse_packet
+    from edge_server.core.lidar import (
+        CSPC_HEADER_SIZE,
+        CSPC_MAX_SAMPLES,
+        CSPC_SAMPLE_SIZE,
+        PACKET_SIZE,
+        parse_packet,
+        parse_packet_cspc,
+    )
 
     frames = 0
     valid = 0
     bad = 0
+    cspc_frames = 0
+    cspc_valid = 0
+    cspc_bad = 0
     index = 0
     while index + 1 < len(data):
         if data[index] == 0x54 and data[index + 1] == 0x2C:
@@ -98,6 +111,17 @@ def _probe(port: str, baud: int, seconds: float, send: bytes) -> dict:
                 index += PACKET_SIZE
                 continue
             bad += 1
+        elif data[index] == 0xAA and data[index + 1] == 0x55:
+            cspc_frames += 1
+            lsn = data[index + 3] if index + 3 < len(data) else 0
+            if 1 <= lsn <= CSPC_MAX_SAMPLES:
+                size = CSPC_HEADER_SIZE + lsn * CSPC_SAMPLE_SIZE
+                packet = parse_packet_cspc(bytes(data[index : index + size]))
+                if packet is not None:
+                    cspc_valid += 1
+                    index += size
+                    continue
+            cspc_bad += 1
         index += 1
     return {
         "port": port,
@@ -106,6 +130,9 @@ def _probe(port: str, baud: int, seconds: float, send: bytes) -> dict:
         "frames": frames,
         "valid": valid,
         "bad": bad,
+        "cspc_frames": cspc_frames,
+        "cspc_valid": cspc_valid,
+        "cspc_bad": cspc_bad,
         "sample": _hexdump(bytes(data)),
     }
 
@@ -131,6 +158,7 @@ def main() -> int:
     _prepare_import()
     try:
         from edge_server.core.lidar import parse_packet  # noqa: F401
+        from edge_server.core.lidar import parse_packet_cspc  # noqa: F401
     except Exception as exc:  # noqa: BLE001
         print(f"无法导入 edge_server.core.lidar: {exc}")
         print("请在 /opt/edge_server 下运行，或设置 PYTHONPATH=/opt/edge_server/src/edge_server")
@@ -152,25 +180,40 @@ def main() -> int:
                 print(f"{port}@{baud}: ERROR {type(exc).__name__}: {exc}")
                 continue
             print(
-                f"{port}@{baud}: bytes={result['bytes']} frames={result['frames']} "
-                f"valid={result['valid']} bad={result['bad']} sample={result['sample']}"
+                f"{port}@{baud}: bytes={result['bytes']} "
+                f"ld19={result['valid']}/{result['frames']} "
+                f"cspc={result['cspc_valid']}/{result['cspc_frames']} "
+                f"bad={result['bad'] + result['cspc_bad']} sample={result['sample']}"
             )
-            if result["valid"] > 0:
+            if result["cspc_valid"] > 0:
                 success = True
-                print(f"  -> 找到有效 LD19/D6 数据：{port} @ {baud}")
+                print(f"  -> 找到有效 COIN-D6/CSPC 数据：{port} @ {baud}")
+            elif result["valid"] > 0:
+                success = True
+                print(f"  -> 找到有效 LD19/LD06 数据：{port} @ {baud}")
             elif result["bytes"] == 0:
-                print("  -> 没有收到任何字节：优先检查供电/共地/雷达 TX→GPIO9/波特率")
-            elif result["frames"] == 0:
-                print("  -> 有字节但没有 0x54 0x2C 帧头：波特率或协议不匹配")
+                print(
+                    "  -> 没有收到任何字节：检查雷达 5V 供电/共地、TX/RX 交叉、"
+                    "USB-TTL 是否识别；COIN-D6 需要发送启动指令 aa 55 f0 0f"
+                )
+            elif result["frames"] == 0 and result["cspc_frames"] == 0:
+                print(
+                    "  -> 有字节但没有 0x54 0x2C 或 0xAA 0x55 帧头："
+                    "波特率或协议不匹配"
+                )
 
     if not success:
         print(
             "\n未解析到有效数据。建议：\n"
-            "1) 确认雷达电机在转、5V/GND 正常、雷达 TX 接 GPIO9(物理 pin21)、共地；\n"
-            "2) 拔掉雷达，短接 GPIO8(pin24) 与 GPIO9(pin21)，执行：\n"
+            "1) COIN-D6：确认 5V 供电（4.5~5.5V，峰值 800mA）、GND 共地、"
+            "USB-TTL TX→雷达 RX、RX→雷达 TX，波特率 230400；\n"
+            "2) COIN-D6 上电默认停止扫描，必须发送启动指令：\n"
+            "   sudo python3 tools/lidar_probe.py --ports /dev/rush_lidar_usb \\\n"
+            "     --bauds 230400 --send \"aa 55 f0 0f\"\n"
+            "3) 若 USB 无数据可试 UART4 备用通道 /dev/rush_lidar；\n"
+            "4) 拔掉雷达，短接 GPIO8(pin24) 与 GPIO9(pin21)，执行：\n"
             "   sudo python3 tools/lidar_probe.py --ports /dev/rush_lidar --bauds 115200 --send 55aa55aa\n"
-            "   若看到 4 字节回环，说明 Pi UART4 正常，问题在雷达/接线；\n"
-            "3) 换波特率（--bauds 230400,921600）或确认是否需要 --send 启动命令。"
+            "   若看到 4 字节回环，说明 Pi UART4 正常，问题在雷达/接线。"
         )
         return 1
     return 0

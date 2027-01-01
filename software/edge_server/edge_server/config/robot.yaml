@@ -13,7 +13,7 @@ edge_server:
   ros__parameters:
     sensor_topics:
       image: "/camera/color/image_raw"  # Astra Pro 彩色（Edge Server 订阅后转 MJPEG）
-      laser: "/scan"                  # LD19/LD06/RPLidar 驱动输出
+      laser: "/scan"                  # COIN-D6/LD19 驱动输出
       audio: "/edge/audio"             # AM510 HFP 录音时发布的 AudioData
       odom: "/odom"                   # edge_server_node（STM32 遥测）或底盘驱动输出
       joint_states: "/joint_states"
@@ -24,25 +24,31 @@ edge_server:
     #   STM32 编码器 -> USART3 -> edge_server_node -> /odom、/base/status
     #   /cmd_vel -> edge_server_node -> UART -> STM32
     # ---------------------------------------------------------------- 2D 激光雷达
-    # D6/LD19（LD06 兼容）47 字节协议；UART4 GPIO8/9，5V 独立供电
+    # 主通道：USB-TTL CH340 -> /dev/rush_lidar_usb（udev 固定名）
+    # 备用通道：UART4 GPIO8/9 -> /dev/rush_lidar；主通道无数据时自动切换
+    # 国科光芯 COIN-D6：CSPC AA55 变长协议，230400 8N1，上电需发启动指令
     lidar:
       enabled: true
-      port: "/dev/rush_lidar"
-      baud: 921600          # 国科光芯 D6 固定 921600；LD19/LD06 改回 230400
-      protocol: "ld19"
+      port: "/dev/rush_lidar_usb"       # USB-TTL 主通道
+      fallback_port: "/dev/rush_lidar"  # UART4 备用通道
+      baud: 230400
+      protocol: "coin_d6"               # coin_d6/cspc 或 ld19/ld06
       topic: "/scan"
       status_topic: "/lidar/status"
       frame_id: "laser_link"
       bins: 360
       angle_min_deg: -180.0
       angle_max_deg: 180.0
-      range_min: 0.02
+      range_min: 0.05
       range_max: 12.0
       min_points: 30
       reconnect_sec: 2.0
       status_rate_hz: 1.0
-      no_data_timeout_sec: 2.0      # 串口打开但无数据 -> state=no_data（诊断用）
-      start_command_hex: ""          # 少数雷达需要启动命令，如 "a5 40"；默认空
+      no_data_timeout_sec: 2.0      # 运行中无有效数据 -> 切换通道
+      fallback_probe_sec: 3.0       # 新通道打开后等待有效数据的探测时长
+      start_command_hex: "aa 55 f0 0f"
+      start_command_retry_sec: 1.0  # 未收到数据前重发启动指令的间隔
+      reverse_angle: true           # COIN-D6 原始角度顺时针，镜像为 ROS 逆时针
       publish_tf: true
       tf_parent: "base_link"
       tf_x: 0.0
