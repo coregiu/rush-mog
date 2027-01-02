@@ -713,7 +713,7 @@ body {
 .arm-base { fill: #0b1a26; stroke: rgba(34, 211, 238, 0.44); stroke-width: 1.2; }
 .arm-seg { stroke: #67e8f9; stroke-width: 3.2; stroke-linecap: round; filter: url(#glow); }
 .arm-joint { fill: #0b1a26; stroke: #67e8f9; stroke-width: 1.2; }
-.arm-claw { stroke: #67e8f9; stroke-width: 1.8; stroke-linecap: round; }
+.arm-claw { fill: none; stroke: #67e8f9; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .speaker-body { fill: #0b1a26; stroke: rgba(34, 211, 238, 0.34); stroke-width: 1; }
 .speaker-wave { fill: none; stroke: rgba(103, 232, 249, 0.55); stroke-width: 1; }
 .speaker-core { fill: var(--cyan); }

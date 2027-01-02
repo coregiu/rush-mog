@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#050914">
   <title>RUSH-MOG · 数字孪生</title>
   <link rel="icon" type="image/x-icon" href="favicon.ico">
-  <link rel="stylesheet" href="dashboard.css?v=202701022030">
+  <link rel="stylesheet" href="dashboard.css?v=202701022215">
 </head>
 <body>
   <div class="ambient ambient-a"></div>
@@ -351,7 +351,10 @@
               <path class="arm-seg" d="M 286 260 L 258 232"/>
               <circle class="arm-joint" cx="258" cy="232" r="6"/>
               <path class="arm-seg arm-seg-thin" d="M 258 232 L 236 206"/>
-              <path class="arm-claw" d="M 236 206 L 222 194 M 236 206 L 246 192"/>
+              <!-- 平行双指 C 形夹爪：底座横梁 + 两指外伸并在末端向内弯折 -->
+              <path class="arm-claw" d="M 225.90 208.00 L 239.64 196.37"/>
+              <path class="arm-claw" d="M 239.64 196.37 L 232.66 188.13 L 229.56 187.87 L 227.43 189.68"/>
+              <path class="arm-claw" d="M 225.90 208.00 L 218.92 199.75 L 219.18 196.65 L 221.32 194.84"/>
               <circle class="arm-joint" cx="236" cy="206" r="4.5"/>
             </g>
 
@@ -480,8 +483,8 @@
               <circle class="hotspot-halo" r="20"/><circle class="hotspot-dot" r="3"/>
               <title>电机驱动+编码器 · JGB37-520 ×4 · L298N · 编码器 PA0~PA7</title>
             </g>
-            <g class="hotspot" data-device="arm" transform="translate(223,194)" tabindex="0">
-              <circle class="hotspot-halo" r="23"/><circle class="hotspot-dot" r="3.5"/>
+            <g class="hotspot" data-device="arm" transform="translate(216,187)" tabindex="0">
+              <circle class="hotspot-halo" r="26"/><circle class="hotspot-dot" r="3.5"/>
               <title>车载机械臂 ·  3D 打印 · ESP32 · 总线舵机 · HTTP 长连接</title>
             </g>
           </g>
@@ -857,7 +860,7 @@
   </main>
 
   <footer class="footer">
-    <span>RUSH-MOG · EDGE DIGITAL TWIN CONSOLE · LAYOUT 202701022200</span>
+    <span>RUSH-MOG · EDGE DIGITAL TWIN CONSOLE · LAYOUT 202701022215</span>
     <span id="footer-status">DISCONNECTED</span>
     <span>API: /api/modules · /api/body · /api/body/stream (SSE) · /api/radar · /api/scenario · /api/speaker · /ros/health</span>
   </footer>
