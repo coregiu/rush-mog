@@ -1,5 +1,7 @@
 # 远程控制中心说明
 远程控制中心是基于ESP32-S3实现的网页版手柄控制，ESP32-S3通过 UART1（GPIO19=TX、GPIO20=RX）连接主控 STM32 的 USART3，将操作指令下发到主控，进而控制小车。
+
+> 车载机械臂使用另一块独立 ESP32 控制器（见 [`../arm_esp32/README.md`](../arm_esp32/README.md)），不在本工程和 STM32 `body_control` 内；机械臂 ESP32 与树莓派 Edge Server 通过 HTTP 长连接通信。
 使用手机或其他移动设备连接ESP32-S3的WIFI，使用网页进行操作。
 
 ## 功能特性

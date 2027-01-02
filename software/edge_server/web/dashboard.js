@@ -24,6 +24,7 @@ const API = {
   edgeParams: '/api/modules/edge/params',
   body: '/api/body',
   bodyStream: '/api/body/stream',
+  arm: '/api/arm',
   eventStream: '/api/stream',
   taskState: '/api/task-state',
   radar: '/api/radar',
@@ -56,6 +57,7 @@ const HARDWARE_MODULES = [
   { id: 'imu', name: '陀螺仪', model: 'ICM-45686', glyph: 'IMU' },
   { id: 'cliff', name: '悬崖传感器', model: 'TCRT5000 ×2', glyph: 'CLF' },
   { id: 'chassis', name: '电机驱动+编码器', model: 'JGB37-520 ×4 · L298N', glyph: 'CHS' },
+  { id: 'arm', name: '车载机械臂', model: '众灵科技 3D 打印 · ESP32 + PCA9685', glyph: 'ARM' },
   { id: 'power', name: '电源及转换板', model: '12V → 5V / 3.3V', glyph: 'PWR' },
   { id: 'mic', name: '麦克风', model: 'NewMine / AM510 · HFP', glyph: 'MIC' },
   { id: 'speaker', name: '音箱', model: 'NewMine / AM510 · A2DP', glyph: 'SPK' },
@@ -68,6 +70,8 @@ const COMMAND_LABELS = {
   'D': '自检', 'E': '加速', 'F': '减速', 'G': '左微调', 'H': '右微调',
   'I': '直行', 'J': '复位', 'K': '下一曲', 'L': '上一曲',
   'M': '音量+', 'N': '音量-', 'O': '停止播放', 'P': '播放',
+  'Q': '机械臂回零', 'R': '机械臂卸力', 'S': '机械臂保持',
+  'T': '夹爪张开', 'U': '夹爪闭合', 'W': '机械臂关节',
 };
 
 const SOURCE_LABELS = {
@@ -89,6 +93,7 @@ const EVENT_KIND_LABELS = {
   error: 'ERR',
   voice: 'VOICE',
   scenario: 'SCEN',
+  arm: 'ARM',
 };
 
 const BODY_MOTORS = [
@@ -147,6 +152,8 @@ const state = {
   bodyTelemetry: null,
   twinRenderAt: 0,
   motion: null,
+  arm: null,
+  armSending: false,
   events: [],
   eventTotal: 0,
   lastEventId: 0,
@@ -973,10 +980,188 @@ function renderBody() {
   renderSpeedSpark(data);
 }
 
+function armPanelStatus(arm) {
+  if (!arm) return { status: 'unknown', label: '等待遥测' };
+  if (arm.enabled === false) return { status: 'disabled', label: '禁用' };
+  const interlock = arm.interlock || {};
+  if (!arm.transport_connected) return { status: 'unknown', label: 'ESP32 未连接' };
+  if (!arm.valid || arm.stale) return { status: 'unknown', label: '遥测超时' };
+  if (!arm.ready) return { status: 'error', label: '未就绪' };
+  if (interlock.arm_block_reason) return { status: 'degraded', label: '已锁定' };
+  if (arm.busy) return { status: 'starting', label: '动作中' };
+  if (arm.relaxed) return { status: 'degraded', label: '已卸力' };
+  if (interlock.drive_blocked) return { status: 'degraded', label: '锁定底盘' };
+  return { status: 'ok', label: '就绪' };
+}
+
+function renderArm() {
+  const panel = $('#arm-panel');
+  if (!panel) return;
+  const arm = state.arm;
+  const info = armPanelStatus(arm);
+  panel.dataset.status = info.status;
+
+  const stateChip = $('#arm-state');
+  if (stateChip) {
+    stateChip.textContent = info.label;
+    stateChip.className = `status-chip status-${info.status}`;
+  }
+  const led = $('#arm-led');
+  if (led) led.className = `led status-${info.status}`;
+
+  const interlock = (arm && arm.interlock) || {};
+  const blockedReason = String(interlock.arm_block_reason || '').trim();
+  const operable = Boolean(arm && arm.enabled !== false && arm.online && !blockedReason);
+
+  const banner = $('#arm-interlock');
+  if (banner) {
+    let text = '等待 ESP32 机械臂 HTTP 长连接与遥测…';
+    let cls = '';
+    if (!arm) {
+      text = '等待 ESP32 机械臂 HTTP 长连接与遥测；请确认 ESP32 已上电联网并连接 /api/arm/stream';
+      cls = 'is-locked';
+    } else if (arm.enabled === false) {
+      text = '机械臂在配置中未启用（arm.enabled=false）';
+      cls = 'is-error';
+    } else if (!arm.transport_connected) {
+      text = 'ESP32 机械臂控制器未连接：等待 ESP32 建立 HTTP 长连接（GET /api/arm/stream）';
+      cls = 'is-locked';
+    } else if (!arm.valid || arm.stale) {
+      text = '等待 ESP32 机械臂 HTTP 长连接与遥测；请确认 ESP32 已上电联网并连接 /api/arm/stream';
+      cls = 'is-locked';
+    } else if (!arm.ready) {
+      text = 'ESP32 机械臂未就绪：检查 ESP32 与 PCA9685 的 I2C 接线/供电及 6V 舵机 BEC';
+      cls = 'is-error';
+    } else if (blockedReason) {
+      text = `🔒 机械臂已锁定：${blockedReason}`;
+      cls = 'is-locked';
+    } else if (arm.relaxed) {
+      text = '机械臂已卸力：底盘行驶已锁定，点击“保持/停止”“回零”或设置关节重新上力';
+      cls = 'is-locked';
+    } else if (arm.busy || interlock.drive_blocked) {
+      text = `机械臂动作中：${interlock.drive_block_reason || '完成后自动解锁底盘'}`;
+      cls = 'is-locked';
+    } else {
+      text = '机械臂就绪 · 与底盘分离操作；小车行驶时自动锁定';
+      cls = 'is-ready';
+    }
+    banner.textContent = text;
+    banner.className = `arm-banner${cls ? ` ${cls}` : ''}`;
+  }
+
+  const angles = (arm && arm.servo_angles) || {};
+  const limits = (arm && arm.joint_limits_deg) || {};
+  for (const slider of $$('[data-joint-slider]')) {
+    const joint = slider.dataset.joint;
+    const bounds = limits[joint];
+    if (Array.isArray(bounds) && bounds.length >= 2) {
+      slider.min = String(bounds[0]);
+      slider.max = String(bounds[1]);
+    }
+    const serverValue = angles[joint] != null ? Math.round(Number(angles[joint])) : null;
+    const focused = document.activeElement === slider;
+    if (serverValue !== null && !focused) {
+      slider.value = String(serverValue);
+    }
+    const valueEl = $(`[data-joint-value="${joint}"]`);
+    if (valueEl) {
+      valueEl.textContent = `${Math.round(Number(slider.value))}°`;
+    }
+    slider.disabled = !operable;
+    const row = slider.closest('.arm-joint');
+    if (row) row.classList.toggle('is-disabled', !operable);
+  }
+  for (const button of $$('#arm-panel [data-arm-action]')) {
+    button.disabled = !operable;
+  }
+
+  const hint = $('#arm-hint');
+  if (hint) {
+    const reject = arm && arm.last_reject ? String(arm.last_reject) : '';
+    hint.textContent = reject
+      ? `最近一次拒绝：${reject}`
+      : '拖动滑块后在松手时下发目标角度；机械臂动作完成后才能行驶，行驶中无法操作机械臂。';
+  }
+}
+
+async function sendArmCommand(command, args = {}) {
+  const payload = await fetchJson(API.scenario, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command, args, source: 'web' }),
+  }, 5000);
+  const results = Array.isArray(payload && payload.results) ? payload.results : [];
+  const failed = results.find((item) => item && item.ok === false);
+  if (failed) {
+    throw new Error(failed.message || (failed.error && failed.error.message) || '机械臂指令被拒绝');
+  }
+  const okResult = results.find((item) => item && item.ok && item.data && item.data.arm);
+  if (okResult) {
+    state.arm = okResult.data.arm;
+    renderArm();
+  }
+  const message = results.find((item) => item && item.message);
+  return message ? message.message : '机械臂指令已下发';
+}
+
+function bindArmEvents() {
+  const joints = $('#arm-joints');
+  if (joints) {
+    joints.addEventListener('input', (event) => {
+      const slider = event.target.closest('[data-joint-slider]');
+      if (!slider) return;
+      const joint = slider.dataset.joint;
+      const valueEl = $(`[data-joint-value="${joint}"]`);
+      if (valueEl) valueEl.textContent = `${Math.round(Number(slider.value))}°`;
+    });
+    joints.addEventListener('change', async (event) => {
+      const slider = event.target.closest('[data-joint-slider]');
+      if (!slider) return;
+      const joint = slider.dataset.joint;
+      const angle = Number(slider.value);
+      if (!Number.isFinite(angle)) return;
+      try {
+        const message = await sendArmCommand('arm.joint', { joint, angle });
+        toast(message, 'ok');
+      } catch (error) {
+        toast(`机械臂指令失败：${error && error.message ? error.message : error}`, 'error');
+      } finally {
+        renderArm();
+      }
+    });
+  }
+  const panel = $('#arm-panel');
+  if (!panel) return;
+  panel.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-arm-action]');
+    if (!button) return;
+    const action = button.dataset.armAction;
+    const map = {
+      home: ['arm.home', {}],
+      'gripper-open': ['arm.gripper', { action: 'open' }],
+      'gripper-close': ['arm.gripper', { action: 'close' }],
+      stop: ['arm.stop', {}],
+      relax: ['arm.relax', {}],
+    };
+    const entry = map[action];
+    if (!entry) return;
+    button.disabled = true;
+    try {
+      const message = await sendArmCommand(entry[0], entry[1]);
+      toast(message, 'ok');
+    } catch (error) {
+      toast(`机械臂指令失败：${error && error.message ? error.message : error}`, 'error');
+    } finally {
+      renderArm();
+    }
+  });
+}
+
 function renderAll() {
   renderOverall();
   renderModules();
   renderBody();
+  renderArm();
   renderTwin();
   renderHardware();
   renderTelemetry();
@@ -1438,6 +1623,48 @@ function hardwareState(id) {
         status: device ? device.status : 'unknown',
         detail: deviceDetail(device, '未接入 · 蓝牙音箱'),
         chips: deviceMetricChips(device),
+      };
+    }
+    case 'arm': {
+      const arm = state.arm;
+      const device = rosDevice('arm');
+      const angles = (arm && arm.servo_angles) || {};
+      const interlock = (arm && arm.interlock) || {};
+      let status = 'unknown';
+      let detail = '等待 ESP32 机械臂长连接/遥测（/api/arm/stream + /api/arm/telemetry）';
+      if (!arm) {
+        if (device) {
+          status = device.status || 'unknown';
+          detail = deviceDetail(device, '等待机械臂遥测');
+        }
+      } else if (arm.enabled === false) {
+        status = 'disabled';
+        detail = '配置中未启用（arm.enabled=false）';
+      } else if (!arm.online) {
+        status = arm.valid && arm.ready === false ? 'error' : (arm.stale ? 'degraded' : 'unknown');
+        detail = arm.valid && arm.ready === false
+          ? 'ESP32 机械臂未就绪：检查 ESP32 与 PCA9685 的 I2C 接线/供电及 6V 舵机 BEC'
+          : (arm.stale ? 'ESP32 机械臂遥测超时' : '等待 ESP32 机械臂 HTTP 长连接与遥测');
+      } else if (interlock.arm_block_reason) {
+        status = 'degraded';
+        detail = `已锁定：${interlock.arm_block_reason}`;
+      } else if (arm.relaxed) {
+        status = 'degraded';
+        detail = '机械臂已卸力：底盘行驶已锁定';
+      } else {
+        status = 'ok';
+        detail = arm.busy
+          ? '机械臂动作中 · 底盘暂时锁定'
+          : '众灵科技 3D 打印机械臂 · ESP32 HTTP 长连接 · 与底盘互锁';
+      }
+      return {
+        status,
+        detail,
+        chips: [
+          `J1 ${angles.j1 != null ? `${angles.j1}°` : '--'}`,
+          `J2 ${angles.j2 != null ? `${angles.j2}°` : '--'}`,
+          `夹爪 ${angles.gripper != null ? `${angles.gripper}°` : '--'}`,
+        ],
       };
     }
     default:
@@ -2602,7 +2829,9 @@ function toast(message, kind = '') {
 function applyBodySnapshot(data, fromStream = false) {
   if (!data) return;
   if (data.motion) state.motion = data.motion;
+  if (data.arm) state.arm = data.arm;
   if (!data.body) {
+    renderArm();
     renderOpsCurrent();
     return;
   }
@@ -2613,8 +2842,16 @@ function applyBodySnapshot(data, fromStream = false) {
   const now = Date.now();
   if (!fromStream || !state.twinRenderAt || now - state.twinRenderAt >= 250) {
     state.twinRenderAt = now;
+    renderArm();
     renderTwin();
     renderOpsCurrent();
+  } else if (data.arm) {
+    // 互锁状态变化需要尽快反映到机械臂面板，不必等下一轮 4Hz。
+    const operable = Boolean(state.arm && state.arm.online && !(state.arm.interlock || {}).arm_block_reason);
+    if (operable !== state.armLastOperable) {
+      state.armLastOperable = operable;
+      renderArm();
+    }
   }
 }
 
@@ -2772,6 +3009,11 @@ function applyEventUpdate(event) {
 function applyDeviceUpdate(payload) {
   if (!payload || typeof payload !== 'object') return;
   let hardwareChanged = false;
+  if (payload.arm) {
+    state.arm = payload.arm;
+    renderArm();
+    hardwareChanged = true;
+  }
   if (payload.speaker) {
     state.speaker = payload.speaker;
     state.speakerError = '';
@@ -3356,6 +3598,7 @@ function bindEvents() {
   bindSpeakerEvents();
   bindMicrophoneEvents();
   bindScenarioEvents();
+  bindArmEvents();
 
   const auto = $('#auto-refresh');
   if (auto) {

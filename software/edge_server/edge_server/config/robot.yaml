@@ -122,6 +122,36 @@ edge_server:
         arc_period_sec: 0.5
       publish_tf: true                # 未运行 EKF 时由 edge_server_node 发布 odom->base_link；EKF 运行时改回 false
 
+    # ---------------------------------------------------------------- 车载机械臂
+    # 众灵科技 3D 打印 6 自由度机械臂由独立 ESP32 控制（不在 STM32 body_control 内）：
+    # ESP32 I2C -> PCA9685 -> 6 路 PWM 舵机（PCA9685 通道 0/3/4/7/8/11 = j1..j5 + gripper）。
+    # ESP32 与树莓派用 HTTP 长连接通信：
+    #   - ESP32 -> Edge：GET /api/arm/stream（NDJSON 长连接，Edge 推送 Q/R/S/T/U/W 命令 + ping）
+    #   - ESP32 -> Edge：POST /api/arm/telemetry（keep-alive 上报 ready/busy/relaxed/angles）
+    # 与底盘互锁在 Edge 判定：小车行驶/车轮未停稳时拒绝 arm.* 动作；机械臂动作中或
+    # 卸力时拒绝新的底盘运动。手动操作走 /api/command 的 arm.joint/pose/home/gripper/
+    # stop/relax；ROS /arm/trajectory 也通过同一套互锁与 HTTP 长连接下发，/arm/joint_states 回传。
+    arm:
+      enabled: true
+      model: "众灵科技 3D 打印机械臂（6 自由度 · ESP32 + PCA9685）"
+      settle_sec: 0.8                 # 机械臂动作后锁定底盘的最短时间
+      telemetry_timeout_sec: 2.0      # ESP32 遥测超时
+      motion_speed_threshold_mm_s: 20.0  # 轮速超过此值视为仍在行驶/滑动
+      stream_heartbeat_sec: 2.0       # /api/arm/stream 无命令时发送 ping 的间隔
+      telemetry_interval_ms: 200      # 下发给 ESP32 的建议遥测周期
+      gripper:
+        open_deg: 120
+        close_deg: 179
+      joints:
+        # servo=PCA9685 逻辑舵机编号 1..6（ESP32 固件映射到通道 0/3/4/7/8/11）
+        # j1..j5 在 ROS /arm/joint_states 中为弧度（0 rad = 舵机 90°）
+        j1: {servo: 1, min_deg: 0, max_deg: 180, init_deg: 90}
+        j2: {servo: 2, min_deg: 20, max_deg: 160, init_deg: 90}
+        j3: {servo: 3, min_deg: 0, max_deg: 180, init_deg: 90}
+        j4: {servo: 4, min_deg: 0, max_deg: 180, init_deg: 90}
+        j5: {servo: 5, min_deg: 0, max_deg: 180, init_deg: 90}
+        gripper: {servo: 6, min_deg: 120, max_deg: 179, init_deg: 179}
+
     # ---------------------------------------------------------------- Edge Server
     # 网页/API 与底盘串口同进程：手机/PC 直接访问树莓派 80 端口，8080 为 MJPEG。
     edge:
@@ -514,7 +544,9 @@ edge_server:
     # ---------------------------------------------------------------- 动作生成
     action_generator:
       # Center 的 arm_cmd 每次下发转成一条 JointTrajectory，到位时间 1s。
-      # 轨迹发布前仍由 SafetyChecker 做关节限位校验。
+      # 轨迹发布前仍由 SafetyChecker 做关节限位校验；action_generator 在底盘
+      # 同帧运动时不发布 /arm/trajectory（机械臂与小车分离），edge_server_node
+      # 在通过 ESP32 HTTP 长连接下发前还会做一次停止/轮速互锁。
       arm_trajectory_sec: 1.0
 
     # ---------------------------------------------------------------- 安全
@@ -533,14 +565,15 @@ edge_server:
       require_localization_for_nav: true
       localization_timeout_sec: 2.0
       localization_grace_sec: 1.5
-      # 5 关节 + 1 夹爪，与 Center action.joint_names 顺序一致。
-      # gripper 限位按实际夹爪协议修改（0=闭合，1=张开 的占位）。
+      # 5 关节 + 1 夹爪，与 Center action.joint_names / arm.joints 对齐。
+      # j1..j5 为弧度（0 rad = 舵机 90°；±1.5708 rad 对应 0°/180°）；
+      # j2 按机械限位 20°~160° 收窄；gripper 0=闭合、1=张开。
       joint_limits:
-        j1: [-3.14, 3.14]
-        j2: [-1.57, 2.09]
-        j3: [-1.57, 2.09]
-        j4: [-3.14, 3.14]
-        j5: [-3.14, 3.14]
+        j1: [-1.5708, 1.5708]
+        j2: [-1.2217, 1.2217]
+        j3: [-1.5708, 1.5708]
+        j4: [-1.5708, 1.5708]
+        j5: [-1.5708, 1.5708]
         gripper: [0.0, 1.0]
 
     velocity_mux:
@@ -683,7 +716,7 @@ edge_server:
           expected_rate_hz: 10.0
           timeout_sec: 2.0
           required: false
-          description: "arm feedback not implemented yet (5 joints + gripper)"
+          description: "众灵科技 3D 打印 6 自由度机械臂（ESP32 + PCA9685，HTTP 遥测 -> /arm/joint_states）"
         base:
           type: base
           topic: "/base/status"

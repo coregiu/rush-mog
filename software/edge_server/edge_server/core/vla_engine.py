@@ -76,7 +76,7 @@ class ActionIntentDTO:
     waypoint: str = ""
     # --- 可观测性：center | rule ---
     source: str = "rule"
-    # --- 机械臂（Center hybrid/joint 的 arm_cmd），与底盘同一帧执行 ---
+    # --- 机械臂（Center hybrid/joint 的 arm_cmd）；机载只在底盘停稳时执行 ---
     arm_joint_names: List[str] = field(default_factory=list)
     arm_positions: List[float] = field(default_factory=list)
 
@@ -423,8 +423,8 @@ class VLAEngine:
             value = abs(vy)
 
         # 纯机械臂帧（底盘速度为 0）把 target 标成 arm；hybrid 帧 target 仍是
-        # base，但 arm_* 一起下发，action_generator 会同时发布 /cmd_vel_raw
-        # 和 /arm/trajectory。
+        # base，action_generator 在底盘同帧运动时只发 /cmd_vel_raw、抑制
+        # /arm/trajectory，等底盘停稳后的下一帧再执行机械臂（与小车分开）。
         target = "arm" if arm_positions and intent == "stop" else "base"
         return ActionIntentDTO(
             task_id=task_id,

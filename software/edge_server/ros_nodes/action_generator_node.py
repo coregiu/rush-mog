@@ -55,6 +55,13 @@ class ActionGeneratorNode(Node):
             self.on_joint_state,
             qos_profile_sensor_data,
         )
+        # 机械臂关节回读单独订阅：/joint_states 是轮式关节，不能混用为机械臂保持轨迹。
+        self.create_subscription(
+            JointState,
+            "/arm/joint_states",
+            self.on_arm_joint_state,
+            qos_profile_sensor_data,
+        )
         laser_topic = str(
             self.cfg.get("sensor_topics", {}).get("laser", "/scan")
         )
@@ -73,6 +80,7 @@ class ActionGeneratorNode(Node):
             SafetyState, "/center/safety_state", self.on_safety, 10
         )
         self.latest_joint = {}
+        self.latest_arm_joint = {}
         self.latest_scan = None
         self.emergency_stop = False
         self.data_ok = True
@@ -87,6 +95,9 @@ class ActionGeneratorNode(Node):
     # ------------------------------------------------------------- callbacks
     def on_joint_state(self, msg: JointState):
         self.latest_joint = dict(zip(msg.name, msg.position))
+
+    def on_arm_joint_state(self, msg: JointState):
+        self.latest_arm_joint = dict(zip(msg.name, msg.position))
 
     def on_scan(self, msg: LaserScan):
         self.latest_scan = msg
@@ -131,7 +142,7 @@ class ActionGeneratorNode(Node):
         self.pub_cmd_vel.publish(Twist())
         self.last_twist = Twist()
         self.last_cmd_time = time.monotonic()
-        traj = self.planner.make_hold_traj(self.latest_joint)
+        traj = self.planner.make_hold_traj(self.latest_arm_joint)
         if traj is not None:
             self.pub_arm_traj.publish(traj)
 
@@ -197,17 +208,26 @@ class ActionGeneratorNode(Node):
         self.last_cmd_time = now
 
         if intent.target == "arm" or len(intent.arm_positions) > 0:
-            traj = self.planner.intent_to_arm_traj(intent, self.latest_joint)
-            if traj is not None:
-                arm_ok, arm_reason = self.safety.check_arm_traj(
-                    traj, self.latest_joint
+            if base_moving:
+                # 机械臂操作与小车行驶分离：同一帧/机械臂动作期间底盘在动时
+                # 不发布机械臂轨迹；等底盘停稳后的下一帧再执行。
+                self._warn_throttled(
+                    "arm trajectory suppressed: base is moving"
                 )
-                if arm_ok:
-                    self.pub_arm_traj.publish(traj)
-                else:
-                    self._warn_throttled(
-                        f"arm trajectory rejected by safety: {arm_reason}"
+            else:
+                traj = self.planner.intent_to_arm_traj(
+                    intent, self.latest_arm_joint
+                )
+                if traj is not None:
+                    arm_ok, arm_reason = self.safety.check_arm_traj(
+                        traj, self.latest_arm_joint
                     )
+                    if arm_ok:
+                        self.pub_arm_traj.publish(traj)
+                    else:
+                        self._warn_throttled(
+                            f"arm trajectory rejected by safety: {arm_reason}"
+                        )
 
         self.get_logger().debug(
             f"intent={intent.intent} -> linear.x={twist.linear.x:.2f}, "

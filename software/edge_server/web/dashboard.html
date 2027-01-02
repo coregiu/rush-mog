@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#050914">
   <title>RUSH-MOG · 数字孪生</title>
   <link rel="icon" type="image/x-icon" href="favicon.ico">
-  <link rel="stylesheet" href="dashboard.css?v=202612200150">
+  <link rel="stylesheet" href="dashboard.css?v=202701022030">
 </head>
 <body>
   <div class="ambient ambient-a"></div>
@@ -469,6 +469,10 @@
               <circle class="hotspot-halo" r="20"/><circle class="hotspot-dot" r="3"/>
               <title>电机驱动+编码器 · JGB37-520 ×4 · L298N · 编码器 PA0~PA7</title>
             </g>
+            <g class="hotspot" data-device="arm" transform="translate(266,232)" tabindex="0">
+              <circle class="hotspot-halo" r="17"/><circle class="hotspot-dot" r="3"/>
+              <title>车载机械臂 · 众灵科技 3D 打印 · ESP32 + PCA9685 · HTTP 长连接</title>
+            </g>
           </g>
 
           <!-- module mini labels under twin -->
@@ -752,6 +756,62 @@
       </div>
     </section>
 
+    <section class="panel arm-panel" id="arm-panel" data-status="unknown">
+      <div class="panel-head">
+        <div>
+          <h2>车载机械臂 · 众灵科技 3D 打印机械臂</h2>
+          <p class="arm-subtitle">独立 ESP32 控制 · HTTP 长连接 · 6 自由度 PCA9685 · 与小车底盘互锁：行驶中/车轮未停稳时机械臂锁定，机械臂动作中/卸力时禁止行驶</p>
+        </div>
+        <div class="panel-meta">
+          <span class="status-chip status-unknown" id="arm-state">等待遥测</span>
+          <span class="led" id="arm-led"></span>
+        </div>
+      </div>
+      <div class="arm-layout">
+        <div class="arm-banner" id="arm-interlock">等待 ESP32 机械臂 HTTP 长连接与遥测…</div>
+        <div class="arm-joints" id="arm-joints">
+          <label class="arm-joint" data-joint="j1">
+            <span class="arm-joint-name">j1 · 底座旋转</span>
+            <input type="range" min="0" max="180" step="1" value="90" data-joint-slider="j1" aria-label="j1 底座旋转角度">
+            <span class="arm-joint-value" data-joint-value="j1">90°</span>
+          </label>
+          <label class="arm-joint" data-joint="j2">
+            <span class="arm-joint-name">j2 · 大臂</span>
+            <input type="range" min="20" max="160" step="1" value="90" data-joint-slider="j2" aria-label="j2 大臂角度">
+            <span class="arm-joint-value" data-joint-value="j2">90°</span>
+          </label>
+          <label class="arm-joint" data-joint="j3">
+            <span class="arm-joint-name">j3 · 小臂</span>
+            <input type="range" min="0" max="180" step="1" value="90" data-joint-slider="j3" aria-label="j3 小臂角度">
+            <span class="arm-joint-value" data-joint-value="j3">90°</span>
+          </label>
+          <label class="arm-joint" data-joint="j4">
+            <span class="arm-joint-name">j4 · 腕部俯仰</span>
+            <input type="range" min="0" max="180" step="1" value="90" data-joint-slider="j4" aria-label="j4 腕部俯仰角度">
+            <span class="arm-joint-value" data-joint-value="j4">90°</span>
+          </label>
+          <label class="arm-joint" data-joint="j5">
+            <span class="arm-joint-name">j5 · 腕部旋转</span>
+            <input type="range" min="0" max="180" step="1" value="90" data-joint-slider="j5" aria-label="j5 腕部旋转角度">
+            <span class="arm-joint-value" data-joint-value="j5">90°</span>
+          </label>
+          <label class="arm-joint" data-joint="gripper">
+            <span class="arm-joint-name">夹爪（120° 张开 / 179° 闭合）</span>
+            <input type="range" min="120" max="179" step="1" value="179" data-joint-slider="gripper" aria-label="夹爪角度">
+            <span class="arm-joint-value" data-joint-value="gripper">179°</span>
+          </label>
+        </div>
+        <div class="arm-actions">
+          <button class="btn btn-primary" type="button" data-arm-action="home">回零</button>
+          <button class="btn" type="button" data-arm-action="gripper-open">夹爪张开</button>
+          <button class="btn" type="button" data-arm-action="gripper-close">夹爪闭合</button>
+          <button class="btn btn-ghost" type="button" data-arm-action="stop">保持/停止</button>
+          <button class="btn btn-ghost" type="button" data-arm-action="relax">卸力</button>
+          <span class="arm-hint" id="arm-hint">ESP32 与树莓派通过 HTTP 长连接通信；拖动滑块松手下发目标角度，机械臂动作完成后才能行驶。</span>
+        </div>
+      </div>
+    </section>
+
     <aside class="panel modules-panel">
       <div class="panel-head">
         <div>
@@ -767,7 +827,7 @@
         <div>
           <h2>硬件模块状态</h2>
         </div>
-        <span class="muted" id="device-count">0 / 10 正常</span>
+        <span class="muted" id="device-count">0 / 11 正常</span>
       </div>
       <div id="device-grid" class="device-grid"></div>
     </section>
@@ -815,6 +875,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="dashboard.js?v=202612271205"></script>
+  <script src="dashboard.js?v=202701022030"></script>
 </body>
 </html>

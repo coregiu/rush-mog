@@ -192,6 +192,7 @@ _BUTTON_KEYS = (
 )
 _STICK_DIRECTIONS = ("up", "down", "left", "right", "uple", "uprt", "dnle", "dnrt", "stop")
 _MISSION_TYPES = ("map", "explore", "navigate", "return_home", "search")
+_ARM_JOINTS = ("j1", "j2", "j3", "j4", "j5", "gripper")
 
 _SPECS: Tuple[CommandSpec, ...] = (
     # ------------------------------------------------------------ 一层：底盘
@@ -299,24 +300,47 @@ _SPECS: Tuple[CommandSpec, ...] = (
         target=TARGET_REMOTE,
         requires=("mapping.control",),
     ),
-    _atomic("arm.home", "机械臂回零（当前未接入）", target=TARGET_REMOTE,
-            requires=("arm.home",), available=False, note="机械臂未接入，命令会返回 unavailable"),
+    # ------------------------------------------------------------ 一层：机械臂（与底盘分离）
+    _atomic("arm.home", "机械臂回零（所有舵机回初始位）", examples=("机械臂回零",)),
+    _atomic(
+        "arm.joint",
+        "设置单个机械臂关节角度（舵机度 0~180）",
+        {
+            "joint": _enum_arg(_ARM_JOINTS, "j1", "关节/夹爪"),
+            "angle": _float_arg(90.0, 0.0, 180.0, "目标舵机角度（度）"),
+        },
+    ),
+    _atomic(
+        "arm.pose",
+        "同时设置多个机械臂关节角度（度）；未传关节保持当前位置",
+        {
+            name: _float_arg(None, 0.0, 180.0, f"{name} 目标舵机角度（度）")
+            for name in _ARM_JOINTS
+        },
+    ),
+    _atomic(
+        "arm.gripper",
+        "夹爪张开/闭合",
+        {"action": _enum_arg(("open", "close"), "open", "open=张开，close=闭合")},
+        examples=("夹爪张开", "夹爪闭合"),
+    ),
+    _atomic("arm.stop", "机械臂保持当前位置（停止当前动作）", examples=("机械臂停止",)),
+    _atomic("arm.relax", "机械臂卸力（关闭舵机 PWM，卸力期间禁止底盘行驶）"),
+    _atomic("arm.status", "机械臂状态（遥测/角度/互锁）"),
     _atomic(
         "arm.pick",
-        "机械臂抓取（当前未接入）",
+        "机械臂抓取（自动抓取轨迹尚未接入）",
         {"target_label": _str_arg("", "目标类别，可选", max_length=64)},
         target=TARGET_REMOTE, requires=("arm.pick",), available=False,
-        note="机械臂未接入，命令会返回 unavailable",
+        note="自动抓取/放置 Action 尚未接入；手动机械臂控制请用 arm.home/joint/pose/gripper",
     ),
     _atomic(
         "arm.place",
-        "机械臂放下/递出（当前未接入）",
+        "机械臂放下/递出（自动放置轨迹尚未接入）",
         {"target_label": _str_arg("", "目标类别，可选", max_length=64)},
         target=TARGET_REMOTE, requires=("arm.place",), available=False,
-        note="机械臂未接入，命令会返回 unavailable",
+        note="自动抓取/放置 Action 尚未接入；手动机械臂控制请用 arm.home/joint/pose/gripper",
     ),
-    _atomic("arm.stop", "机械臂停止（当前未接入）", target=TARGET_REMOTE,
-            requires=("arm.stop",), available=False, note="机械臂未接入，命令会返回 unavailable"),
     _atomic(
         "speech.say",
         "TTS 播报",
@@ -660,6 +684,14 @@ def stop_commands() -> list:
     ]
 _FASTER_RE = _compile(r"(加速|快一点|快些|\bfaster\b)")
 _SLOWER_RE = _compile(r"(减速|慢一点|慢些|\bslower\b)")
+_ARM_HOME_RE = _compile(r"(机械臂.{0,6}(回零|归位|复位|收起|回家)|(回零|归位).{0,6}机械臂|^arm\s*home$)")
+_ARM_RELAX_RE = _compile(r"(机械臂.{0,6}(卸力|松开|释放|放松)|(卸力|松开|释放|放松).{0,6}机械臂|^arm\s*relax$)")
+_ARM_STOP_RE = _compile(r"(机械臂.{0,6}(停止|停下|停|保持)|停止机械臂|^arm\s*stop$)")
+_GRIPPER_OPEN_RE = _compile(r"((夹爪|机械手|爪子).{0,6}(张开|打开|松开|松)|(张开|打开).{0,4}(夹爪|机械手|爪子))")
+_GRIPPER_CLOSE_RE = _compile(r"((夹爪|机械手|爪子).{0,6}(闭合|关闭|夹紧|夹住|抓)|(闭合|关闭|夹紧).{0,4}(夹爪|机械手|爪子))")
+_ARM_JOINT_RE = _compile(
+    r"机械臂\s*(?:关节\s*)?(j[1-5]|夹爪|gripper)\s*(?:到|设为|转到|调到)?\s*(\d{1,3})\s*度?"
+)
 _BUTTON_WORDS = {
     "三角": "triangle",
     "方块": "square",
@@ -722,6 +754,48 @@ class CommandParser:
                 [{"command": "move.button", "args": {"key": _BUTTON_WORDS[normalized], "event": "press"}}],
                 raw,
                 "button",
+                source,
+                batch_id,
+            )
+
+        # 3b) 机械臂口令：与底盘运动分离，命中后只生成 arm.* 命令。
+        if _ARM_HOME_RE.search(raw):
+            return self._batch(
+                [{"command": "arm.home", "args": {}}], raw, "arm.home", source, batch_id
+            )
+        if _ARM_RELAX_RE.search(raw):
+            return self._batch(
+                [{"command": "arm.relax", "args": {}}], raw, "arm.relax", source, batch_id
+            )
+        if _ARM_STOP_RE.search(raw):
+            return self._batch(
+                [{"command": "arm.stop", "args": {}}], raw, "arm.stop", source, batch_id
+            )
+        if _GRIPPER_OPEN_RE.search(raw):
+            return self._batch(
+                [{"command": "arm.gripper", "args": {"action": "open"}}],
+                raw,
+                "arm.gripper",
+                source,
+                batch_id,
+            )
+        if _GRIPPER_CLOSE_RE.search(raw):
+            return self._batch(
+                [{"command": "arm.gripper", "args": {"action": "close"}}],
+                raw,
+                "arm.gripper",
+                source,
+                batch_id,
+            )
+        arm_joint_match = _ARM_JOINT_RE.search(raw)
+        if arm_joint_match:
+            joint_token = arm_joint_match.group(1).lower()
+            joint = joint_token if joint_token.startswith("j") else "gripper"
+            angle = max(0, min(180, int(arm_joint_match.group(2))))
+            return self._batch(
+                [{"command": "arm.joint", "args": {"joint": joint, "angle": angle}}],
+                raw,
+                "arm.joint",
                 source,
                 batch_id,
             )

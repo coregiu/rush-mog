@@ -188,12 +188,12 @@ Phone / PC browser
 │ Web / MJPEG / UART    │   /v1/infer · handshake │ SmolVLA + action map  │
 │ ROS 2 / SLAM / Nav2   │                         │ /v1/health · /v1/model│
 └──────────┬────────────┘                         └───────────────────────┘
-           │ UART
-           ▼
-┌───────────────────────┐
-│ STM32 + L298N + base  │
-│ motors / encoders/arm │
-└───────────────────────┘
+           │ UART                      HTTP long connection (cmd stream + telemetry)
+           ▼                           ▼
+┌───────────────────────┐      ┌───────────────────────────┐
+│ STM32 + L298N + base  │      │ Dedicated ESP32 + PCA9685 │
+│ motors / encoders     │      │ Zhongling 3D-printed arm  │
+└───────────────────────┘      └───────────────────────────┘
 ```
 
 - **Terminal** talks only to the Edge Server, never directly to the Center;
@@ -213,7 +213,7 @@ Phone / PC browser
 | Chassis | 4× JGB37-520 + 125 mm mecanum wheels + L298N | 4WD omnidirectional motion |
 | Perception | Astra Pro RGB-D, D6/LD19 2D LiDAR, ICM-45686 | Images, depth, scans, attitude |
 | Interaction | Phone browser, NewMine / HONOR AM510 Bluetooth speaker/mic | Controller, video, TTS, recording |
-| Arm | PCA9685 + multi-joint arm | Grasping/manipulation extension |
+| Arm | Zhongling 3D-printed 6-DOF arm + dedicated ESP32 + PCA9685 (6 PWM servos) | Manual joint/gripper control, HTTP long connection, VLA trajectory bridge, two-way interlock with the chassis |
 | Power | 12 V / 5 V / 3.3 V power and conversion board | Vehicle power |
 
 <p align="center">
@@ -356,10 +356,16 @@ also be tried as a low-cost, fun alternative. See
 - Phone PS2 web controller, MJPEG video, and digital twin dashboard;
 - STM32 serial bridge, encoder telemetry, odometry, velocity arbitration,
   E-stop/watchdog;
+- Vehicle-mounted arm (Zhongling 3D-printed 6-DOF arm, dedicated ESP32 + PCA9685
+  controller outside STM32 body_control): HTTP long connection with the Raspberry Pi
+  (`GET /api/arm/stream` command stream + `POST /api/arm/telemetry`), independent
+  joint/gripper control, `/arm/trajectory` bridge, `/arm/joint_states` telemetry,
+  dashboard arm panel, and two-way interlock with the chassis (no arm operation
+  while driving; no driving while the arm is moving/relaxed);
 - ROS 2 mapping, localization, Nav2/direct navigation, object detection, and
   target search;
 - Scenario orchestration (composable find/follow/fetch with explicit degraded
-  behaviour when the arm is absent);
+  behaviour when autonomous arm pick/place is absent);
 - Bluetooth speaker/mic, TTS announcements, and health monitoring;
 - SmolVLA Center Server, auto handshake/discovery, CPU/stub and GPU deployment;
 - Windows scheduled task, Linux Docker/Compose, and offline images.
@@ -369,7 +375,7 @@ also be tried as a low-cost, fun alternative. See
 - Fine-tuning SmolVLA on this vehicle so the action space truly matches the base;
 - Tuning the follow behaviour on the real robot (person detection stability,
   replanning feel, lost-person recovery);
-- Arm IK, grasp-and-hand-over trajectories, and the end-to-end “bring me the water” scenario;
+- Autonomous arm pick/place IK, grasp-and-hand-over trajectories, and the end-to-end “bring me the water” scenario (manual arm control and interlock are done);
 - Multi-robot/multi-session isolation and an asynchronous inference queue;
 - Stress tests for Wi-Fi jitter, camera dropouts, and GPU throttling.
 

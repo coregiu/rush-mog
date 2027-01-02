@@ -22,7 +22,7 @@ Edge Server 需要用一个接口回答三个问题：
 - **HTTP 优先**：Web/控制面不在 ROS 图内，用 HTTP/JSON 最直接；
 - **ROS 原生同时保留**：ROS 节点可用 `/center/health` 话题和 `/center/healthcheck` 服务；
 - **设备注册表驱动**：新增设备只改 YAML，不改代码；
-- **诚实报告未知**：没有反馈通道的设备（当前是机械臂）报 `unknown`；音箱有反馈，`online=false` 报 `degraded`，不伪造 `ok`；
+- **诚实报告未知**：设备无反馈/遥测超时（例如 ESP32 机械臂未连接/遥测超时或 PCA9685 未就绪）报 `unknown`/`degraded`；音箱有反馈，`online=false` 报 `degraded`，不伪造 `ok`；
 - **健康检查不能拖垮系统**：HTTP 线程只读预计算快照，端口占用/客户端断开不影响 ROS 节点。
 
 ---
@@ -595,9 +595,11 @@ string metrics_json
 - `online=false` 或 `status=error/degraded` 判设备非法（可选 → `degraded`）；
 - 未启用 `edge.power.enabled=false` 时不发布，健康检查保持 `unknown`。
 
-#### 机械臂 `/arm/joint_states`（待接入）
+#### 机械臂 `/arm/joint_states`（已实现）
 
-建议机械臂驱动/回读节点发布 `sensor_msgs/msg/JointState`，`name` 至少包含配置里的 `joint_names`：
+`edge_server_node` 从 ESP32 `POST /api/arm/telemetry` 遥测解析后，以 10Hz 发布 `sensor_msgs/msg/JointState`，
+`name` 包含配置里的 `joint_names`（`["j1","j2","j3","j4","j5","gripper"]`），位置换算为
+`j1..j5=弧度（0 rad→舵机 90°）`、`gripper=0(合)~1(开)`：
 
 ```yaml
 arm:
@@ -607,7 +609,7 @@ arm:
 ```
 
 - 缺少任一关节：`degraded`（可选设备）；
-- 无发布者：`unknown`；
+- ESP32 长连接未接入、遥测未收到、`ready=false`（PCA9685 未就绪）或超时：停止发布，健康检查显示 `unknown`/超时；
 - 若驱动只发布 `/joint_states`，可把配置 topic 改为 `/joint_states`，但要注意轮子关节也会混入，`joint_names` 校验能区分。
 
 #### 底盘 `/base/status`（已实现）

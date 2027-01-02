@@ -235,7 +235,7 @@ ros2 launch edge_server sim.launch.py config_file:=/path/to/sim.yaml
 | `/odom`、`/robot/odometry` | `nav_msgs/Odometry` | 订阅 |
 | `/imu/data` | `sensor_msgs/Imu` | 订阅 |
 | `/joint_states` | `sensor_msgs/JointState` | 订阅 |
-| `/arm/joint_states` | `sensor_msgs/JointState` | 订阅（健康检查，待接入） |
+| `/arm/joint_states` | `sensor_msgs/JointState` | 订阅/发布（`edge_server_node` 由 ESP32 HTTP 遥测发布，健康检查/VLA 使用） |
 | `/body/say` | `std_msgs/String` | 订阅（文本 -> TTS -> 蓝牙音箱） |
 | `/body/audio_status` | `std_msgs/String` | 发布（音箱状态 JSON，1 Hz；健康检查 speaker） |
 | `/body/mic_status` | `std_msgs/String` | 发布（麦克风状态 JSON，1 Hz；健康检查 microphone） |
@@ -267,7 +267,7 @@ ros2 launch edge_server sim.launch.py config_file:=/path/to/sim.yaml
 | `/cmd_vel_raw` | `geometry_msgs/Twist` | 发布（VLA） |
 | `/nav/cmd_vel` | `geometry_msgs/Twist` | 发布（导航） |
 | `/safety/cmd_vel_override` | `geometry_msgs/Twist` | 发布（安全） |
-| `/arm/trajectory` | `trajectory_msgs/JointTrajectory` | 发布 |
+| `/arm/trajectory` | `trajectory_msgs/JointTrajectory` | 发布/订阅（`action_generator_node` 发布；`edge_server_node` 订阅并按底盘互锁经 HTTP 长连接下发 ESP32） |
 | `/task/request` | `custom_msgs/TaskRequest` | 发布/订阅 |
 | `/center/mission_request` | `custom_msgs/TaskRequest` | 订阅 |
 
@@ -354,7 +354,9 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 - 设备参数（频率/超时/必需）与 health monitor 参数可在 dashboard 的 ROS 参数抽屉直接修改。
 - 设备清单在 `health.devices` 配置：camera/lidar/imu/microphone/speaker/arm/base/battery/power/odom。
 - 音箱由 `edge_server_node` 发布 `/body/audio_status`，`online=false` 时显示 `degraded`；
-  机械臂 `/arm/joint_states` 无反馈时显示 `unknown`，不伪造 `ok`；接入后无需改代码。
+  机械臂由 `edge_server_node` 根据 ESP32 `POST /api/arm/telemetry` 遥测发布 `/arm/joint_states`
+  （ESP32 在线、ready 且遥测新鲜时才发布，否则保持 `unknown`/超时，不伪造 `ok`）；
+  `GET /api/arm` 与 `/api/body` 的 `arm` 字段提供明细。
 - 整体状态：`ok` / `starting` / `degraded` / `error` / `disabled`；
   `ready=true` 表示可接新任务（`ok`/`degraded` 且未急停）。
 
@@ -367,7 +369,10 @@ ros2 service call /center/healthcheck custom_msgs/srv/HealthCheck \
 | `GET /`、`GET /dashboard.html` | 手柄页 / 数字孪生页面及静态资源 |
 | `POST /cmd` | 手柄底层控制：`button:` / `stick:` / `raw:` |
 | `GET /status` | Pi 运行状态、串口/ROS/相机/运动状态（含当前指令 `motion`） |
-| `GET /api/body` | STM32 编码器遥测快照 + 当前指令/来源/持续时长（轮询/兜底） |
+| `GET /api/body` | STM32 编码器遥测快照 + 当前指令/来源/持续时长 + 机械臂 `arm` 快照（轮询/兜底） |
+| `GET /api/arm` | 车载机械臂状态：ESP32 遥测、角度/ROS 关节换算、底盘互锁原因 |
+| `GET /api/arm/stream` | **ESP32 机械臂 HTTP 长连接命令流**（`application/x-ndjson`，hello/cmd/ping） |
+| `POST /api/arm/telemetry` | ESP32 机械臂遥测上报（JSON；HTTP keep-alive） |
 | `GET /api/body/stream` | SSE 实时推送 `/api/body` 同构数据（约 20Hz，`text/event-stream`）；dashboard 优先使用，失败自动回退 250ms 轮询 |
 | `GET /api/radar` | dashboard 雷达地图：降采样 `/map` + `/scan` + `/center/pose` 快照 |
 | `GET /api/events?limit=N` | 最近 N 条运行事件（命令、串口连接、急停、租约超时） |
@@ -774,7 +779,7 @@ ros2 topic pub --once /edge/voice_command std_msgs/msg/String \
 | `enabled` | 全部三类 | 启用 `find_object/follow_person/fetch_object` |
 | `follow.*` | 见 `robot.yaml` | 跟随 standoff/丢失/重规划参数 |
 | `fetch.*` | 见 `robot.yaml` | 取物 standoff/投放点/机械臂 skill |
-| `skills.arm.pick/place.enabled` | `false` | 机械臂接入后打开 |
+| `skills.arm.pick/place.enabled` | `false` | 自动抓取/放置 Action 接入后打开（手动机械臂已可用） |
 | `max_duration_sec` | `300` | 单次找物上限 |
 | `standoff_distance` | `0.6` | 目标前停距 |
 | `announce_start` / `announce_milestones` | `true` | 开始/确认/接近播报 |
@@ -891,7 +896,8 @@ metadata `names`，其次 `model/labels.txt`。模型许可证（COCO 权重 AGP
 ROS `/edge/command`）都先变成 `CommandRequest`，再交给 `CommandRouter`：
 
 - **一层 atomic**：`move.*`（底盘）、`vision.*`（物体识别）、`camera.*`（图像监控）、
-  `nav.*`、`map.control`、`arm.*`（未接入）、`speech.say`、`system.status`；
+  `nav.*`、`map.control`、`arm.home/joint/pose/gripper/stop/relax/status`（机械臂独立控制，本地执行）、
+  `arm.pick/place`（自动抓取/放置轨迹未接入，仍为 unavailable）、`speech.say`、`system.status`；
 - **二层 scenario**：`scenario.find/fetch/follow/mission/cancel/status/text`；
 - 语音/自然语言只是输入适配器：`core/command.py::CommandParser` 把文本解析成
   command，解析不出具体命令时退化为 `scenario.text`。
@@ -911,8 +917,41 @@ curl -s "http://$EDGE_SERVER_IP/api/command?limit=10" | python3 -m json.tool
 curl -s http://$EDGE_SERVER_IP/api/command/<request_id> | python3 -m json.tool
 ```
 
-本地命令同步返回；`nav.*`/`map.*`/`arm.*`/`scenario.*` 转发给场景节点，
-`scenario_online=false` 时明确失败（`scenario.cancel`/`nav.cancel` 幂等跳过）。
+本地命令同步返回；`nav.*`/`map.*`/`scenario.*` 转发给场景节点，`scenario_online=false` 时明确失败
+（`scenario.cancel`/`nav.cancel` 幂等跳过）。机械臂手动命令（`arm.home/joint/pose/gripper/stop/relax/status`）
+在 `edge_server_node` 本地执行；`arm.pick/place` 仍转发场景节点且未接入。
+
+**机械臂独立控制与互锁（众灵科技 3D 打印机械臂 · 独立 ESP32 控制）**：
+
+```bash
+# 状态（遥测、角度、互锁原因）
+curl -s http://$EDGE_SERVER_IP/api/arm | python3 -m json.tool
+# 回零 / 单关节 / 姿态 / 夹爪 / 保持 / 卸力
+curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application/json' \
+  -d '{"command":"arm.home","source":"api"}'
+curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application/json' \
+  -d '{"command":"arm.joint","args":{"joint":"j1","angle":60},"source":"api"}'
+curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application/json' \
+  -d '{"command":"arm.pose","args":{"j1":90,"j2":90,"gripper":120},"source":"api"}'
+curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application/json' \
+  -d '{"command":"arm.gripper","args":{"action":"open"},"source":"api"}'
+# 自然语言同样支持：机械臂回零 / 夹爪张开 / 机械臂 j1 到 90 度 / 松开机械臂
+```
+
+- 机械臂由独立 **ESP32** 控制（固件见 [`../arm_esp32/README.md`](../arm_esp32/README.md)），
+  不在 STM32 `body_control` 内；ESP32 与 Edge 用 **HTTP 长连接**通信：
+  - ESP32 主动 `GET /api/arm/stream` 建立 NDJSON 长连接，Edge 推送已通过互锁的
+    `Q/R/S/T/U/W` 命令 + 心跳 `ping`；
+  - ESP32 通过 HTTP keep-alive `POST /api/arm/telemetry` 上报 `ready/busy/relaxed/rejected/angles`；
+  - Edge 不向串口/STM32 发任何机械臂命令；
+- 机械臂命令与底盘运动命令完全分开；**小车行驶/轮速未停稳时，`arm.*` 返回 `arm_interlock` 拒绝**；
+  机械臂动作 settle 窗口（默认 0.8s）或卸力时，**底盘运动命令同样被拒绝**（`move.stop` 始终放行）；
+  长连接断开/遥测超时/PCA9685 未就绪时机械臂命令返回 `arm_unavailable`，不伪造成功；
+- 机械臂角度单位为舵机度（j1~j5 默认 0~180，j2 限位 20~160；夹爪 120° 张开 / 179° 闭合），
+  配置在 `robot.yaml` 的 `arm` 段；dashboard 的「车载机械臂」面板提供滑块/回零/夹爪/保持/卸力操作，
+  小车行驶时面板自动锁定；
+- ROS `/arm/trajectory` 由 `edge_server_node` 接收，按 `j1..j5=弧度（0 rad→90°）`、`gripper=0(合)~1(开)`
+  换算成舵机度，经同一套互锁与 HTTP 长连接下发；`/arm/joint_states` 回传同关节空间位置。
 
 **stop 是全局停止**：`停/停止/全部停止/stop`、实车 **select 键**（`/cmd` 的
 `button:select:down` / `button:select:press`）都下发
@@ -1048,8 +1087,13 @@ curl -s http://<pi>/api/scenario | python3 -m json.tool   # state=searching/foun
 - `action_generator.arm_trajectory_sec`：Center `arm_cmd` → `/arm/trajectory` 的到位时间
 - Center `action.mode=hybrid` 时，`arm_cmd` 经 `ActionIntent.arm_*` 下发；
   升级后必须重建 `custom_msgs`（消息新增了 `arm_joint_names`/`arm_positions`）
-- `/arm/trajectory` 由 `action_generator_node` 发布；真正的舵机执行/IK 仍取决于
-  `arm_node` 与 STM32 固件接入（当前固件的 arm executor 仍是桩）
+- `arm.*`：`enabled` / `model` / `settle_sec` / `telemetry_timeout_sec` /
+  `motion_speed_threshold_mm_s` / `stream_heartbeat_sec` / `telemetry_interval_ms` /
+  `gripper.open_deg|close_deg` / `joints.<name>.servo|min_deg|max_deg|init_deg`
+- `/arm/trajectory` 由 `action_generator_node` 发布，`edge_server_node` 订阅并经
+  `GET /api/arm/stream` HTTP 长连接转发独立 ESP32；`action_generator_node` 在底盘同帧运动时
+  不发布机械臂轨迹，`edge_server_node` 再做一次停止/轮速互锁；自动抓取/放置 IK
+  （`arm.pick/place`）仍未接入
 - `task_manager.execution_hold_sec`
 - `health.publish_rate` / `startup_grace_sec` / `strict_unknown`
 - `health.http.host` / `port` / `api_key`
@@ -1203,7 +1247,11 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
 7. **动态目标**：搜索假设目标基本静止；移动目标需预测/重规划。
 8. **颜色检测仅演示**：真实场景建议 YOLO/YOLO-World；深度相机已接入 Astra Pro，可在 Pi 4B 上以 640×480@10Hz 运行。
    拖鞋等 COCO 外类别需要 `perception.detector=yolo_world` + 权重，或自定义 YOLO 输出 `slipper`。
-9. **健康反馈缺口**：机械臂 `/arm/joint_states` 尚未发布，健康接口显示 `unknown`；
+9. **机械臂**：手动关节控制、`/arm/trajectory` 桥接、`/arm/joint_states` 遥测与底盘互锁已接入；
+   机械臂由独立 ESP32 控制（不在 STM32 `body_control` 内），通过 HTTP 长连接 `GET /api/arm/stream`
+   与 `POST /api/arm/telemetry` 通信；ESP32 未连接、PCA9685 未就绪或遥测超时时会明确报错并拒绝命令。
+   自动抓取/放置 IK 与轨迹（`arm.pick/place`）尚未实现，取物场景仍诚实降级；首次使用需按机械臂
+   实机校准限位/零点（`software/arm_esp32/include/config.h` 与 `robot.yaml` 的 `arm.joints`）。
    音箱/麦克风已接入 `/body/audio_status`、`/body/mic_status`，蓝牙未连接时显示
    `degraded`，连接并支持 HFP 后恢复 `ok`。
 10. **手柄页是文字指令**：页面不再调用 Web Speech / `getUserMedia`，没有 HTTPS 也能用；

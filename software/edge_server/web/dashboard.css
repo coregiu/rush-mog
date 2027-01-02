@@ -604,6 +604,47 @@ body {
 .body-flag.is-fault { color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); background: var(--err-soft); }
 .body-flag.is-on { color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); background: var(--warn-soft); }
 
+/* ================= vehicle arm ================= */
+.arm-panel { grid-column: 1 / -1; min-width: 0; }
+.arm-panel .panel-head { align-items: center; }
+.arm-subtitle { margin: 4px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.arm-layout { display: grid; gap: 10px; padding: 14px 16px 16px; }
+.arm-banner {
+  padding: 9px 12px; border-radius: 10px;
+  border: 1px solid rgba(125, 211, 252, 0.14);
+  background: rgba(8, 19, 33, 0.6);
+  color: var(--muted); font-size: 11px; line-height: 1.5;
+}
+.arm-banner.is-ready { border-color: rgba(34, 197, 94, 0.3); background: var(--ok-soft); color: #86efac; }
+.arm-banner.is-locked { border-color: rgba(245, 158, 11, 0.34); background: var(--warn-soft); color: #fcd34d; }
+.arm-banner.is-error { border-color: rgba(239, 68, 68, 0.36); background: var(--err-soft); color: #fca5a5; }
+.arm-joints { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
+.arm-joint {
+  display: grid; grid-template-columns: 120px minmax(0, 1fr) 48px;
+  align-items: center; gap: 9px;
+  padding: 7px 10px; border-radius: 10px;
+  border: 1px solid rgba(125, 211, 252, 0.1);
+  background: rgba(8, 19, 33, 0.55);
+}
+.arm-joint.is-disabled { opacity: 0.45; }
+.arm-joint-name { color: #cfe6f5; font-size: 11px; line-height: 1.35; }
+.arm-joint input[type="range"] { width: 100%; min-width: 0; accent-color: var(--cyan); }
+.arm-joint input[type="range"]:disabled { cursor: not-allowed; }
+.arm-joint-value {
+  color: var(--cyan); font-family: var(--mono); font-size: 11px;
+  text-align: right; white-space: nowrap;
+}
+.arm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.arm-actions .btn { min-height: 34px; padding: 0 12px; }
+.arm-hint { color: var(--dim); font-size: 10px; line-height: 1.5; }
+.arm-panel[data-status="error"] .arm-hint { color: #fca5a5; }
+.arm-panel[data-status="degraded"] .arm-hint { color: #fcd34d; }
+@media (max-width: 760px) {
+  .arm-layout { padding: 10px; }
+  .arm-joints { grid-template-columns: 1fr; }
+  .arm-joint { grid-template-columns: 96px minmax(0, 1fr) 42px; }
+}
+
 .spark-row {
   display: grid;
   grid-template-columns: 150px minmax(0, 1fr) 210px;
@@ -1228,7 +1269,7 @@ body {
 @media (max-width: 1120px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
   .twin-panel, .monitor-panel, .body-panel, .speaker-panel,
-  .modules-panel, .devices-panel, .log-panel {
+  .arm-panel, .modules-panel, .devices-panel, .log-panel {
     grid-column: auto; grid-row: auto; order: 0;
   }
   .monitor-grid { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }

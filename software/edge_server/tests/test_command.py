@@ -142,6 +142,41 @@ def test_parse_payload_rejects_unknown_and_empty():
 
 
 # ------------------------------------------------------------------ parser
+def test_arm_commands_are_local_and_parse_text():
+    for name in (
+        "arm.home",
+        "arm.joint",
+        "arm.pose",
+        "arm.gripper",
+        "arm.stop",
+        "arm.relax",
+        "arm.status",
+    ):
+        assert CATALOG[name].target == "local"
+        assert CATALOG[name].available is True
+    # 自动抓取/放置仍未接入，保持诚实降级
+    assert CATALOG["arm.pick"].available is False
+    assert CATALOG["arm.place"].available is False
+
+    parser = make_parser()
+    assert parser.parse_text("机械臂回零").requests[0].command == "arm.home"
+    assert parser.parse_text("夹爪张开").requests[0].args == {"action": "open"}
+    assert parser.parse_text("夹爪闭合").requests[0].args == {"action": "close"}
+    assert parser.parse_text("机械臂停止").requests[0].command == "arm.stop"
+    assert parser.parse_text("松开机械臂").requests[0].command == "arm.relax"
+    batch = parser.parse_text("机械臂 j1 到 90 度")
+    assert batch.requests[0].command == "arm.joint"
+    assert batch.requests[0].args == {"joint": "j1", "angle": 90}
+    batch = parser.parse_text("机械臂夹爪 120")
+    assert batch.requests[0].args == {"joint": "gripper", "angle": 120}
+
+    # arm.pose 只保留调用方传入的关节，未传关节不覆盖
+    assert coerce_args(CATALOG["arm.pose"], {"j1": 90, "gripper": 120}) == {
+        "j1": 90.0,
+        "gripper": 120.0,
+    }
+
+
 def test_parser_motion_and_stop():
     parser = make_parser()
     batch = parser.parse_text("前进")

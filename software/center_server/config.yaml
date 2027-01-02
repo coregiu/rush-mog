@@ -65,7 +65,8 @@ model:
 action:
   # raw：只返回模型动作；base_twist：前 3 维映射为 [vx, vy, wz]；
   # hybrid：前 3 维速度 + 其余机械臂；joint：全部按机械臂关节。
-  # hybrid 是“小车移动 + 机械臂操作”的默认模式。
+  # hybrid 返回同一帧的底盘速度 + 机械臂关节；机载 Edge 遵守“机械臂与小车分开”
+  # 安全约束：底盘在动时丢弃机械臂轨迹，停稳后才执行（STM32 固件也会二次互锁）。
   # 目标动作空间（9 维）：[vx, vy, wz, j1, j2, j3, j4, j5, gripper]
   # 通用 lerobot/smolvla_base 只有 6 维，hybrid 下只能映射 j1..j3；
   # j4/j5/gripper 需要 9 维微调 checkpoint 才会出现。

@@ -60,6 +60,11 @@ _BODY_STREAM_INTERVAL_SEC = 0.1
 _BODY_STREAM_RETRY_MS = 1000
 _BODY_STREAM_WRITE_TIMEOUT_SEC = 10.0
 
+# ESP32 机械臂 HTTP 长连接（NDJSON 命令流）与遥测 POST。
+_ARM_STREAM_WRITE_TIMEOUT_SEC = 5.0
+_ARM_STREAM_POLL_SEC = 1.0
+_ARM_TELEMETRY_MAX_BYTES = 4096
+
 # 统一业务/事件流：SSE 心跳 + 重连补发 + 慢客户端有界队列。
 _EVENT_STREAM_RETRY_MS = 2000
 _EVENT_STREAM_HEARTBEAT_SEC = 15.0
@@ -330,7 +335,44 @@ class EdgeHttpApp:
         motion = getattr(self.runtime, "motion_snapshot", None)
         if motion is not None:
             payload["motion"] = motion()
+        arm = getattr(self.runtime, "arm_snapshot", None)
+        if arm is not None:
+            try:
+                payload["arm"] = arm()
+            except Exception:  # noqa: BLE001 - 机械臂状态失败不影响底盘遥测
+                pass
         return payload
+
+    def arm_payload(self) -> dict:
+        """``GET /api/arm``：机械臂遥测、角度与底盘互锁状态。"""
+        handler = getattr(self.runtime, "arm_snapshot", None)
+        if handler is None:
+            raise RuntimeError("机械臂接口未启用")
+        return {"ok": True, "arm": handler()}
+
+    def arm_telemetry(self, payload: Mapping[str, Any]) -> dict:
+        """``POST /api/arm/telemetry``：ESP32 机械臂状态上报。"""
+        handler = getattr(self.runtime, "arm_on_telemetry", None)
+        if handler is None:
+            raise RuntimeError("机械臂遥测接口未启用")
+        return handler(payload)
+
+    def arm_stream_open(self, remote_ip: str = "") -> Tuple[Any, Dict[str, Any]]:
+        handler = getattr(self.runtime, "arm_stream_open", None)
+        if handler is None:
+            raise RuntimeError("机械臂长连接接口未启用")
+        return handler(remote_ip)
+
+    def arm_stream_poll(self, token: Any, timeout: float = 1.0) -> Optional[list]:
+        handler = getattr(self.runtime, "arm_stream_poll", None)
+        if handler is None:
+            return None
+        return handler(token, timeout)
+
+    def arm_stream_close(self, token: Any) -> None:
+        handler = getattr(self.runtime, "arm_stream_close", None)
+        if handler is not None:
+            handler(token)
 
     # ------------------------------------------------------------- registry
     def report_module(self, fields: Mapping[str, Any], remote_ip: str) -> dict:
@@ -713,6 +755,7 @@ class EdgeHttpApp:
         if "device" in kinds:
             device: Dict[str, Any] = {}
             for key, method_name in (
+                ("arm", "arm_snapshot"),
                 ("speaker", "speaker_status"),
                 ("microphone", "microphone_status"),
                 ("power", "power_status"),
@@ -984,6 +1027,48 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             self._send_text(status, message)
             return
 
+        if path == "/api/arm/telemetry":
+            body = self._read_body(_ARM_TELEMETRY_MAX_BYTES)
+            if body is None:
+                return
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+            except (UnicodeDecodeError, ValueError):
+                self._send_json(
+                    400,
+                    app.error_payload("invalid_body", "JSON 解析失败"),
+                )
+                return
+            if not isinstance(payload, dict):
+                self._send_json(
+                    400,
+                    app.error_payload("invalid_body", "机械臂遥测必须是 JSON 对象"),
+                )
+                return
+            try:
+                result = app.arm_telemetry(payload)
+            except ValueError as exc:
+                self._send_json(
+                    400,
+                    app.error_payload("invalid_arm_telemetry", str(exc)),
+                )
+                return
+            except RuntimeError as exc:
+                self._send_json(
+                    503,
+                    app.error_payload("arm_unavailable", str(exc)),
+                )
+                return
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.exception("arm telemetry failed")
+                self._send_json(
+                    500,
+                    app.error_payload("arm_failed", f"机械臂遥测处理失败: {exc}"),
+                )
+                return
+            self._send_json(200, result)
+            return
+
         if path.startswith("/api/speaker"):
             action = path[len("/api/speaker") :].strip("/")
             if action not in {"connect", "model", "prepare", "say", "play", "volume", "stop"}:
@@ -1186,6 +1271,31 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/body":
             self._send_json(200, app.body_payload(), head_only=head_only)
+            return
+
+        if path == "/api/arm":
+            try:
+                payload = app.arm_payload()
+            except RuntimeError as exc:
+                self._send_json(
+                    503,
+                    app.error_payload("arm_unavailable", str(exc)),
+                    head_only=head_only,
+                )
+                return
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.exception("arm status failed")
+                self._send_json(
+                    500,
+                    app.error_payload("arm_failed", f"机械臂状态不可用: {exc}"),
+                    head_only=head_only,
+                )
+                return
+            self._send_json(200, payload, head_only=head_only)
+            return
+
+        if path == "/api/arm/stream":
+            self._stream_arm_commands(head_only=head_only)
             return
 
         if path == "/api/body/stream":
@@ -1800,6 +1910,75 @@ class _EdgeRequestHandler(BaseHTTPRequestHandler):
             return
         except Exception:  # noqa: BLE001
             LOGGER.exception("yolo stream failed")
+
+    def _stream_arm_commands(self, *, head_only: bool) -> None:
+        """ESP32 机械臂命令 HTTP 长连接：逐行 NDJSON（hello/command/ping）。"""
+        app = self._app()
+        runtime = app.runtime
+        if not all(
+            callable(getattr(runtime, name, None))
+            for name in ("arm_stream_open", "arm_stream_poll", "arm_stream_close")
+        ):
+            self._send_json(
+                503,
+                app.error_payload("arm_unavailable", "机械臂长连接接口未启用"),
+                head_only=head_only,
+            )
+            return
+        remote_ip = self.client_address[0] if self.client_address else ""
+        try:
+            token, hello = app.arm_stream_open(remote_ip)
+        except RuntimeError as exc:
+            self._send_json(
+                503,
+                app.error_payload("arm_unavailable", str(exc)),
+                head_only=head_only,
+            )
+            return
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("arm stream open failed")
+            self._send_json(
+                500,
+                app.error_payload("arm_failed", f"机械臂长连接建立失败: {exc}"),
+                head_only=head_only,
+            )
+            return
+        # 流式响应无 Content-Length，由连接关闭界定。
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        if head_only:
+            app.arm_stream_close(token)
+            return
+        try:
+            self.connection.settimeout(_ARM_STREAM_WRITE_TIMEOUT_SEC)
+            self.wfile.write(
+                (json.dumps(hello, ensure_ascii=False) + "\n").encode("utf-8")
+            )
+            self.wfile.flush()
+            stop_event = getattr(self.server, "stop_event", None)
+            while stop_event is None or not stop_event.is_set():
+                lines = app.arm_stream_poll(token, _ARM_STREAM_POLL_SEC)
+                if lines is None:
+                    break
+                for line in lines:
+                    self.wfile.write((str(line) + "\n").encode("utf-8"))
+                if lines:
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            pass
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("arm command stream failed")
+        finally:
+            try:
+                app.arm_stream_close(token)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _stream_body(self, *, head_only: bool) -> None:
         """SSE 推送 STM32 遥测；前端 EventSource 直接按帧刷新底盘面板。"""

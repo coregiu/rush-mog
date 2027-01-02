@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import math
 import os
@@ -28,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import rclpy
 from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped, Twist
@@ -45,7 +46,12 @@ from rclpy.qos import (
 from sensor_msgs.msg import Image, JointState, LaserScan
 from std_msgs.msg import String
 from tf2_ros import TransformBroadcaster
+from trajectory_msgs.msg import JointTrajectory
 
+from edge_server.core.arm_control import (
+    ArmController,
+    ArmProtocol,
+)
 from edge_server.core.body_drive import BodyDriveConfig, twist_to_body_command
 from edge_server.core.event_hub import EdgeEventHub
 from edge_server.core.command import (
@@ -247,6 +253,7 @@ class EdgeServerNode(Node):
         speaker_cfg = dict(edge_cfg.get("speaker") or {})
         mic_cfg = dict(speaker_cfg.get("microphone") or {})
         power_cfg = dict(edge_cfg.get("power") or {})
+        arm_cfg = dict(self.cfg.get("arm") or {})
 
         self.started_monotonic = time.monotonic()
         self.hostname = socket.gethostname()
@@ -259,6 +266,23 @@ class EdgeServerNode(Node):
         self._health_lock = threading.Lock()
         self._jpeg_lock = threading.Lock()
         self._params_lock = threading.Lock()
+        # 机械臂/底盘互斥锁：串行化“检查互锁 + 入队 ESP32 命令”，RLock 允许
+        # 命令处理过程中再次读取机械臂快照。
+        self._arm_lock = threading.RLock()
+        self.arm = ArmController(arm_cfg)
+        self._arm_targets: Dict[str, int] = {}
+        self._arm_warn_at = 0.0
+        # ESP32 机械臂 HTTP 长连接：命令流队列 + 单活动连接 token。
+        self._arm_stream_cond = threading.Condition(threading.RLock())
+        self._arm_stream_client: Any = None
+        self._arm_stream_queue: deque = deque()
+        self._arm_stream_seq = 0
+        self._arm_stream_last_send = 0.0
+        self._arm_stream_connected_at = 0.0
+        self._arm_stream_heartbeat_sec = max(
+            0.5, float(arm_cfg.get("stream_heartbeat_sec", 2.0))
+        )
+        self._arm_last_ready: Optional[bool] = None
         # 回调组隔离：控制/安全/命令/各设备定时器互不排队。未显式指定时
         # 所有订阅和 timer 都落在节点默认的 MutuallyExclusiveCallbackGroup，
         # 一次 vcgencmd/pactl 阻塞就会拖住 /cmd_vel 等安全路径。
@@ -532,10 +556,18 @@ class EdgeServerNode(Node):
         self.pub_joint = self.create_publisher(JointState, "/joint_states", 20)
         self.pub_status = self.create_publisher(String, "/base/status", 10)
         self.pub_cliff = self.create_publisher(String, "/body/cliff_status", 10)
+        self.pub_arm_joint = self.create_publisher(JointState, "/arm/joint_states", 10)
         self.create_subscription(
             Twist,
             "/cmd_vel",
             self.on_cmd_vel,
+            10,
+            callback_group=self._control_group,
+        )
+        self.create_subscription(
+            JointTrajectory,
+            "/arm/trajectory",
+            self.on_arm_trajectory,
             10,
             callback_group=self._control_group,
         )
@@ -705,6 +737,12 @@ class EdgeServerNode(Node):
         self._status_timer = self.create_timer(
             1.0,
             self.on_status_timer,
+            callback_group=self._status_group,
+            clock=self._steady_clock,
+        )
+        self._arm_timer = self.create_timer(
+            0.1,
+            self.on_arm_timer,
             callback_group=self._status_group,
             clock=self._steady_clock,
         )
@@ -1120,6 +1158,16 @@ class EdgeServerNode(Node):
             handlers[name] = self._command_vision
         for name in ("camera.stream.status", "camera.snapshot"):
             handlers[name] = self._command_camera
+        for name in (
+            "arm.home",
+            "arm.joint",
+            "arm.pose",
+            "arm.gripper",
+            "arm.stop",
+            "arm.relax",
+            "arm.status",
+        ):
+            handlers[name] = self._command_arm
         handlers["speech.say"] = self._command_speech
         handlers["system.status"] = self._command_system
         handlers["nav.status"] = self._command_nav_status
@@ -1142,7 +1190,16 @@ class EdgeServerNode(Node):
         "backward_right": "8",
     }
 
+    def _arm_guard(self):
+        """机械臂/底盘命令串行化；测试里用 object.__new__ 构造的极简节点无锁时跳过。"""
+        lock = getattr(self, "_arm_lock", None)
+        return lock if lock is not None else contextlib.nullcontext()
+
     def _command_move(self, request: CommandRequest) -> Mapping[str, Any]:
+        with self._arm_guard():
+            return self._command_move_locked(request)
+
+    def _command_move_locked(self, request: CommandRequest) -> Mapping[str, Any]:
         if self._estop:
             raise CommandError("estop", "急停中，不能执行运动命令")
         now = time.monotonic()
@@ -1150,6 +1207,16 @@ class EdgeServerNode(Node):
         args = request.args
         duration = int(args.get("duration_ms") or 0)
         source = request.source if request.source in {"web", "voice", "api"} else "api"
+
+        # 机械臂与底盘分离：机械臂动作未结束/已卸力期间禁止新的运动命令；
+        # 停车命令始终放行。互锁检查与下发在同一把 _arm_lock 内完成。
+        if command != "move.stop":
+            reason = self._arm_drive_block_reason_locked(now)
+            if reason:
+                arm = getattr(self, "arm", None)
+                if arm is not None:
+                    arm.note_reject(reason)
+                raise CommandError("arm_interlock", reason)
 
         if command == "move.stop":
             self._cancel_auto_stop()
@@ -1244,6 +1311,322 @@ class EdgeServerNode(Node):
         return self._send_and_report(
             cmd, request, duration_ms=duration, message=f"已下发 {command}"
         )
+
+    # ----------------------------------------------------------- arm handler
+    def _arm_motion_context(self):
+        """采集机械臂互锁所需的底盘状态（越靠近调用时刻越准确）。"""
+        now = time.monotonic()
+        with self._state_lock:
+            telemetry = self.telemetry
+            telemetry_mono = self._telemetry_mono
+            estop = bool(self._estop)
+        fresh = bool(
+            telemetry.valid
+            and telemetry_mono > 0.0
+            and (now - telemetry_mono) <= 2.0
+        )
+        wheel_mm_s = list(telemetry.wheel_mm_s) if fresh else []
+        motion = self.motion.snapshot(now)
+        motion_active = bool(
+            motion.get("active")
+            and str(motion.get("command") or "") not in ("", "0")
+        )
+        return now, motion_active, wheel_mm_s, estop
+
+    def _arm_block_reason_locked(self, now: float) -> str:
+        arm = getattr(self, "arm", None)
+        if arm is None:
+            return "机械臂未配置"
+        _, motion_active, wheel_mm_s, estop = self._arm_motion_context()
+        return arm.arm_block_reason(
+            now,
+            motion_active=motion_active,
+            wheel_mm_s=wheel_mm_s,
+            estop=estop,
+            transport_connected=self.arm_stream_connected(),
+        )
+
+    def _arm_drive_block_reason_locked(self, now: float) -> str:
+        arm = getattr(self, "arm", None)
+        if arm is None:
+            return ""
+        return arm.drive_block_reason(now)
+
+    def _arm_warn(self, message: str) -> None:
+        now = time.monotonic()
+        if (now - getattr(self, "_arm_warn_at", 0.0)) < 1.0:
+            return
+        self._arm_warn_at = now
+        self.get_logger().warn(message)
+
+    def arm_snapshot(self) -> dict:
+        """机械臂状态快照（``GET /api/arm``、``/api/body``、dashboard 共用）。"""
+        arm = getattr(self, "arm", None)
+        if arm is None:
+            return {"enabled": False, "online": False, "interlock": {}}
+        with self._arm_guard():
+            now, motion_active, wheel_mm_s, estop = self._arm_motion_context()
+            return arm.snapshot(
+                now,
+                motion_active=motion_active,
+                wheel_mm_s=wheel_mm_s,
+                estop=estop,
+                transport_connected=self.arm_stream_connected(),
+            )
+
+    # --------------------------------------------------- ESP32 HTTP long link
+    def arm_stream_connected(self) -> bool:
+        cond = getattr(self, "_arm_stream_cond", None)
+        if cond is None:
+            return False
+        with cond:
+            return self._arm_stream_client is not None
+
+    def arm_stream_open(self, remote_ip: str = "") -> Tuple[Any, Dict[str, Any]]:
+        """登记 ESP32 的 HTTP 长连接，返回 (连接 token, hello 消息)。"""
+        cond = getattr(self, "_arm_stream_cond", None)
+        if cond is None:
+            raise RuntimeError("机械臂长连接未初始化")
+        token = object()
+        now = time.monotonic()
+        with self._arm_guard():
+            with cond:
+                replaced = self._arm_stream_client is not None
+                self._arm_stream_client = token
+                self._arm_stream_queue.clear()
+                self._arm_stream_last_send = now
+                self._arm_stream_connected_at = now
+                self._arm_targets.clear()
+                cond.notify_all()
+        arm = getattr(self, "arm", None)
+        cfg = arm.cfg if arm is not None else None
+        hello = {
+            "type": "hello",
+            "protocol": 1,
+            "controller": "esp32",
+            "model": cfg.model if cfg is not None else "",
+            "heartbeat_ms": int(self._arm_stream_heartbeat_sec * 1000),
+            "telemetry_interval_ms": int(cfg.telemetry_interval_ms) if cfg is not None else 200,
+            "joint_names": list(cfg.joint_names) if cfg is not None else [],
+            "limits_deg": cfg.joint_limits_deg() if cfg is not None else {},
+            "ts_ms": int(time.time() * 1000),
+        }
+        source = f" {remote_ip}" if remote_ip else ""
+        self._record_event(
+            "arm",
+            f"ESP32 机械臂 HTTP 长连接已接入{source}",
+            source="arm",
+            status="ok",
+        )
+        if replaced:
+            self._arm_warn("ESP32 arm stream replaced by a new connection")
+        return token, hello
+
+    def arm_stream_poll(
+        self, token: Any, timeout: float = 1.0
+    ) -> Optional[List[str]]:
+        """取待发命令/心跳；返回 None 表示该连接已被替换/关闭。"""
+        cond = getattr(self, "_arm_stream_cond", None)
+        if cond is None:
+            return None
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with cond:
+            while True:
+                if self._arm_stream_client is not token:
+                    return None
+                if self._arm_stream_queue:
+                    lines = list(self._arm_stream_queue)
+                    self._arm_stream_queue.clear()
+                    self._arm_stream_last_send = time.monotonic()
+                    return lines
+                now = time.monotonic()
+                since_send = now - float(self._arm_stream_last_send or 0.0)
+                if since_send >= self._arm_stream_heartbeat_sec:
+                    self._arm_stream_last_send = now
+                    return [
+                        json.dumps(
+                            {"type": "ping", "ts_ms": int(time.time() * 1000)},
+                            ensure_ascii=False,
+                        )
+                    ]
+                remaining = deadline - now
+                if remaining <= 0.0:
+                    return []
+                wait_for = min(
+                    remaining,
+                    max(0.05, self._arm_stream_heartbeat_sec - since_send),
+                    0.5,
+                )
+                cond.wait(timeout=wait_for)
+
+    def arm_stream_close(self, token: Any) -> None:
+        cond = getattr(self, "_arm_stream_cond", None)
+        if cond is None:
+            return
+        closed = False
+        with cond:
+            if self._arm_stream_client is token:
+                self._arm_stream_client = None
+                self._arm_stream_queue.clear()
+                self._arm_stream_last_send = 0.0
+                closed = True
+                cond.notify_all()
+        if closed:
+            self._record_event(
+                "arm",
+                "ESP32 机械臂 HTTP 长连接已断开",
+                source="arm",
+                status="warn",
+            )
+
+    def _arm_stream_enqueue(self, frames: Sequence[str]) -> bool:
+        cond = getattr(self, "_arm_stream_cond", None)
+        if cond is None:
+            return False
+        messages: List[str] = []
+        with cond:
+            if self._arm_stream_client is None:
+                return False
+            for frame in frames:
+                self._arm_stream_seq += 1
+                messages.append(
+                    json.dumps(
+                        {
+                            "type": "cmd",
+                            "seq": self._arm_stream_seq,
+                            "cmd": str(frame),
+                            "ts_ms": int(time.time() * 1000),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            self._arm_stream_queue.extend(messages)
+            cond.notify_all()
+        return True
+
+    def arm_on_telemetry(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        """ESP32 ``POST /api/arm/telemetry``：更新机械臂状态。"""
+        arm = getattr(self, "arm", None)
+        if arm is None:
+            raise RuntimeError("机械臂未配置")
+        now = time.monotonic()
+        telemetry = arm.update_from_payload(payload, now=now)
+        if telemetry is None:
+            raise ValueError("invalid arm telemetry payload")
+        if telemetry.ready != getattr(self, "_arm_last_ready", None):
+            self._arm_last_ready = telemetry.ready
+            if telemetry.ready:
+                self._record_event(
+                    "arm", "ESP32 机械臂 PCA9685 就绪", source="arm", status="ok"
+                )
+            else:
+                self._record_event(
+                    "arm", "ESP32 机械臂 PCA9685 未就绪", source="arm", status="warn"
+                )
+        return {
+            "ok": True,
+            "ts_ms": int(time.time() * 1000),
+            "heartbeat_ms": int(self._arm_stream_heartbeat_sec * 1000),
+        }
+
+    def _command_arm(self, request: CommandRequest) -> Mapping[str, Any]:
+        command = request.command
+        args = request.args
+        arm = getattr(self, "arm", None)
+        if arm is None:
+            raise CommandError("unavailable", "机械臂未配置")
+        if command == "arm.status":
+            return {"message": "机械臂状态", "data": self.arm_snapshot()}
+        if not arm.cfg.enabled:
+            raise CommandError("unavailable", "机械臂未启用（arm.enabled=false）")
+        now = time.monotonic()
+        with self._arm_guard():
+            if self._estop:
+                raise CommandError("estop", "急停中，不能操作机械臂")
+            reason = self._arm_block_reason_locked(now)
+            if reason:
+                arm.note_reject(reason)
+                code = (
+                    "arm_interlock"
+                    if ("行驶" in reason or "车轮" in reason)
+                    else "arm_unavailable"
+                )
+                raise CommandError(code, reason)
+
+            frames: List[str] = []
+            targets: Dict[str, int] = {}
+            if command == "arm.home":
+                frames = [ArmProtocol.HOME]
+                label = "机械臂回零"
+                for name in arm.cfg.joint_names:
+                    joint = arm.cfg.joints[name]
+                    targets[name] = arm.cfg.clamp_angle(name, joint.init_deg)
+            elif command == "arm.joint":
+                joint = str(args.get("joint") or "")
+                if joint not in arm.cfg.joints:
+                    raise CommandError("invalid_args", f"未知关节: {joint}")
+                raw_angle = args.get("angle")
+                angle_value = 90.0 if raw_angle is None else float(raw_angle)
+                frame, angle = arm.encode_joint(joint, angle_value)
+                frames = [frame]
+                targets = {joint: angle}
+                label = f"机械臂 {joint} 目标 {angle}°"
+            elif command == "arm.pose":
+                parts: List[str] = []
+                for name in arm.cfg.joint_names:
+                    if name not in args or args[name] is None:
+                        continue
+                    frame, angle = arm.encode_joint(name, float(args[name]))
+                    frames.append(frame)
+                    targets[name] = angle
+                    parts.append(f"{name}={angle}°")
+                if not frames:
+                    raise CommandError("invalid_args", "arm.pose 至少需要指定一个关节角度")
+                label = "机械臂姿态更新 " + " ".join(parts)
+            elif command == "arm.gripper":
+                action = str(args.get("action") or "open").strip().lower()
+                if action not in {"open", "close"}:
+                    raise CommandError("invalid_args", "action 只能是 open 或 close")
+                frame, angle = arm.encode_gripper(action)
+                frames = [frame]
+                targets = {"gripper": angle}
+                label = f"夹爪{'张开' if action == 'open' else '闭合'}（{angle}°）"
+            elif command == "arm.stop":
+                frames = [ArmProtocol.HOLD]
+                label = "机械臂保持当前位置"
+            elif command == "arm.relax":
+                frames = [ArmProtocol.RELAX]
+                label = "机械臂卸力"
+            else:
+                raise CommandError("unknown_command", f"未知机械臂命令: {command}")
+
+            if not self._arm_stream_enqueue(frames):
+                raise CommandError(
+                    "arm_unavailable",
+                    "ESP32 机械臂控制器未连接（HTTP 长连接未建立）",
+                )
+            arm.note_command(frames[-1], now)
+            if command == "arm.relax":
+                self._arm_targets.clear()
+            elif targets:
+                self._arm_targets.update(targets)
+            self._record_event(
+                "arm",
+                f"{label} · 已下发",
+                command=frames[0],
+                source=request.source,
+                status="ok",
+            )
+            return {
+                "message": f"{label} · 已下发",
+                "data": {
+                    "arm_commands": list(frames),
+                    "arm_command": frames[0] if len(frames) == 1 else list(frames),
+                    "joint_targets": dict(targets),
+                    "serial": True,
+                    "arm": self.arm_snapshot(),
+                },
+            }
 
     def _send_and_report(
         self,
@@ -1519,6 +1902,8 @@ class EdgeServerNode(Node):
         speaker_ok = bool(getattr(self.speaker, "enabled", False))
         camera_ok = bool(self.camera_enabled)
         online = self._command_online()
+        arm_cfg = getattr(getattr(self, "arm", None), "cfg", None)
+        arm_ok = bool(arm_cfg is not None and arm_cfg.enabled)
         overrides: Dict[str, bool] = {}
         for name in (
             "vision.detect.start",
@@ -1532,6 +1917,16 @@ class EdgeServerNode(Node):
             overrides[name] = camera_ok
         overrides["nav.status"] = self._nav_status is not None
         overrides["scenario.status"] = True
+        for name in (
+            "arm.home",
+            "arm.joint",
+            "arm.pose",
+            "arm.gripper",
+            "arm.stop",
+            "arm.relax",
+        ):
+            overrides[name] = arm_ok
+        overrides["arm.status"] = True
         for spec in CATALOG.values():
             if spec.target == "remote":
                 overrides[spec.command] = bool(spec.available and online)
@@ -1794,6 +2189,10 @@ class EdgeServerNode(Node):
 
     # ------------------------------------------------------------- ROS callbacks
     def on_cmd_vel(self, msg: Twist) -> None:
+        with self._arm_guard():
+            self._on_cmd_vel_locked(msg)
+
+    def _on_cmd_vel_locked(self, msg: Twist) -> None:
         now = time.monotonic()
         with self._state_lock:
             estop = self._estop
@@ -1806,6 +2205,10 @@ class EdgeServerNode(Node):
             self.drive_cfg,
             now=now,
         )
+        # 机械臂动作中/卸力时不允许底盘运动；停车命令仍放行。
+        if command != "0" and self._arm_drive_block_reason_locked(now):
+            self._arm_warn("base /cmd_vel ignored: arm busy or relaxed")
+            return
         if command == "0" and (
             self._ros_command_at <= 0.0
             or (now - self._ros_command_at) > self.cmd_watchdog
@@ -1827,6 +2230,81 @@ class EdgeServerNode(Node):
             self._record_command_event(
                 command, "ros", delivered=bool(self._serial_connected)
             )
+
+    def on_arm_trajectory(self, msg: JointTrajectory) -> None:
+        """ROS/Center 关节轨迹 -> ESP32 机械臂帧；行驶中或未停稳直接丢弃。"""
+        arm = getattr(self, "arm", None)
+        if arm is None or not arm.cfg.enabled:
+            return
+        names = [str(name) for name in (msg.joint_names or [])]
+        points = list(msg.points or [])
+        if not names or not points:
+            return
+        positions = list(points[0].positions)
+        if len(positions) != len(names):
+            self._arm_warn("arm trajectory ignored: joint/position length mismatch")
+            return
+        now = time.monotonic()
+        with self._arm_guard():
+            if self._estop:
+                arm.note_reject("急停中，禁止操作机械臂")
+                return
+            reason = self._arm_block_reason_locked(now)
+            if reason:
+                arm.note_reject(reason)
+                self._arm_warn(f"arm trajectory ignored: {reason}")
+                return
+            telemetry = arm.telemetry()
+            relaxed = bool(arm.telemetry_fresh(now) and telemetry.relaxed)
+            frames: List[str] = []
+            targets: Dict[str, int] = {}
+            for name, raw in zip(names, positions):
+                if name not in arm.cfg.joints:
+                    continue
+                try:
+                    value = float(raw)
+                except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(value):
+                    continue
+                frame, angle = arm.encode_joint_from_joint_value(name, value)
+                if (
+                    not relaxed
+                    and self._arm_targets.get(name) == angle
+                ):
+                    continue
+                frames.append(frame)
+                targets[name] = angle
+            if not frames:
+                return
+            if not self._arm_stream_enqueue(frames):
+                self._arm_warn("arm trajectory dropped: ESP32 stream not connected")
+                return
+            arm.note_command(frames[-1], now)
+            self._arm_targets.update(targets)
+
+    def on_arm_timer(self) -> None:
+        """把 STM32 的 $A 机械臂遥测转成 /arm/joint_states（健康检查/上层状态）。"""
+        arm = getattr(self, "arm", None)
+        if arm is None or not arm.cfg.enabled:
+            return
+        now = time.monotonic()
+        if not self.arm_stream_connected() or not arm.is_online(now):
+            return
+        telemetry = arm.telemetry()
+        message = JointState()
+        message.header.stamp = self.get_clock().now().to_msg()
+        names = list(arm.cfg.joint_names)
+        message.name = names
+        positions: List[float] = []
+        for name in names:
+            joint = arm.cfg.joints[name]
+            index = max(0, min(len(telemetry.angles) - 1, joint.servo - 1))
+            positions.append(
+                float(arm.cfg.angle_to_joint_value(name, telemetry.angles[index]))
+            )
+        message.position = positions
+        self.pub_arm_joint.publish(message)
 
     def on_safety(self, msg: SafetyState) -> None:
         with self._state_lock:
@@ -2243,6 +2721,7 @@ class EdgeServerNode(Node):
             "mic_available": bool(microphone["available"]),
             "mic_recording": bool(microphone["recording"]),
             "mic_source": str(microphone["source"]),
+            "arm": self.arm_snapshot(),
             "power": power,
             "power_status": str(power["status"]),
             "power_ok": bool(power["healthy"]),
@@ -2355,6 +2834,8 @@ class EdgeServerNode(Node):
         power = self.power.status()
         body = self.body()
         cliff = body.get("cliff") or {}
+        arm = self.arm_snapshot()
+        interlock = arm.get("interlock") or {}
         return {
             "motion_keepalive_ms": int(motion["keepalive_ms"]),
             "stream_fps": self.stream_fps,
@@ -2400,6 +2881,14 @@ class EdgeServerNode(Node):
             "cliff_right": bool(cliff.get("right", False)),
             "cliff_mask": int(cliff.get("mask", 0)),
             "cliff_state": str(cliff.get("state", "unknown")),
+            "arm_enabled": bool(arm.get("enabled", False)),
+            "arm_online": bool(arm.get("online", False)),
+            "arm_transport_connected": bool(arm.get("transport_connected", False)),
+            "arm_ready": bool(arm.get("ready", False)),
+            "arm_busy": bool(arm.get("busy", False)),
+            "arm_relaxed": bool(arm.get("relaxed", False)),
+            "arm_drive_blocked": bool(interlock.get("drive_blocked", False)),
+            "arm_model": str(arm.get("model", "")),
             "hostname": self.hostname,
             "ip": self.ip_address,
             "platform": self.platform_name,
@@ -2433,7 +2922,8 @@ class EdgeServerNode(Node):
             f"base={'on' if params['motion_active'] else 'idle'}, "
             f"speaker={'on' if params['speaker_connected'] else params['speaker_state']}, "
             f"power={params['power_status']}, "
-            f"cliff={params['cliff_state']}"
+            f"cliff={params['cliff_state']}, "
+            f"arm={'on' if params['arm_online'] else ('link' if params['arm_transport_connected'] else 'off')}"
         )
         return {
             "id": "edge",
@@ -2536,6 +3026,24 @@ class EdgeServerNode(Node):
                    "string", "安全", False, "", "", "", ""),
             _param("cliff_mask", "悬崖掩码", values["cliff_mask"],
                    "int", "安全", False, "", "", "", ""),
+            _param("arm_enabled", "机械臂启用", _bool_literal(values["arm_enabled"]),
+                   "bool", "机械臂", False, "", "", "", ""),
+            _param("arm_online", "机械臂在线", _bool_literal(values["arm_online"]),
+                   "bool", "机械臂", False, "", "", "", ""),
+            _param("arm_transport_connected", "ESP32 长连接",
+                   _bool_literal(values["arm_transport_connected"]),
+                   "bool", "机械臂", False, "", "", "", ""),
+            _param("arm_ready", "机械臂就绪", _bool_literal(values["arm_ready"]),
+                   "bool", "机械臂", False, "", "", "", ""),
+            _param("arm_busy", "机械臂动作中", _bool_literal(values["arm_busy"]),
+                   "bool", "机械臂", False, "", "", "", ""),
+            _param("arm_relaxed", "机械臂卸力", _bool_literal(values["arm_relaxed"]),
+                   "bool", "机械臂", False, "", "", "", ""),
+            _param("arm_drive_blocked", "机械臂锁定底盘",
+                   _bool_literal(values["arm_drive_blocked"]),
+                   "bool", "机械臂", False, "", "", "", ""),
+            _param("arm_model", "机械臂型号", json.dumps(values["arm_model"]),
+                   "string", "机械臂", False, "", "", "", ""),
         ]
         return {
             "ok": True,

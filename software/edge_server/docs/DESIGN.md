@@ -147,9 +147,8 @@ STM32 串口、`/cmd_vel` 到地盘、遥测到 `/odom`、音箱/TTS、麦克风
 
 - `person` 只是 `instruction.object_labels` 的一个检测 label；
 - 没有“持续跟踪人”的组合能力，只有 `target_detector_node` 的 `TargetList`；
-- 机械臂只有 `/arm/trajectory` 发布点，没有 `/arm/joint_states` 发布者、
-  没有 pick/place Action、没有夹爪反馈；
-- `health.devices.arm` 明确报 `unknown`。
+- 机械臂手动控制与 `/arm/trajectory` 桥接已接入（独立 ESP32 控制，不在 STM32 内；`edge_server_node`
+  按底盘互锁经 HTTP 长连接下发 ESP32，并由 ESP32 遥测发布 `/arm/joint_states`）；自动 pick/place Action 与抓取 IK 仍缺；
 
 v4 把这些缺口变成能力目录里的**显式 unavailable**，场景启动前检查并降级，
 而不是在场景里写一条永远不成功的抓取链路。
@@ -340,8 +339,8 @@ endpoint 解析优先级：`scenario.*` 显式配置 > `skills.<id>.endpoint` > 
 | 缺口 | 现状 | 接入时需要的契约 | 场景侧变化 |
 |---|---|---|---|
 | 人的持续跟踪 | 只有 `TargetList`，无稳定 track 状态 | `perception.targets` 提供稳定 track_id/位置；`follow_target` Action 或场景继续用 navigate 复规划 | 跟随场景可切换到 `follow_target` 组合能力 |
-| 机械臂抓取 | 只有 `/arm/trajectory` 发布点 | `arm.pick` Action：Goal(label, pose, approach_pose)，Result(ok, info)，Feedback(state) | 打开 `skills.arm.pick.enabled`；注册 handler |
-| 机械臂放置 | 无 | `arm.place` Action：Goal(label, delivery_pose) / Result | 打开 `skills.arm.place.enabled`；注册 handler |
+| 机械臂抓取 | 手动关节/夹爪控制、`/arm/trajectory` 桥接与 `/arm/joint_states` 遥测已接入；无 pick Action/IK | `arm.pick` Action：Goal(label, pose, approach_pose)，Result(ok, info)，Feedback(state) | 打开 `skills.arm.pick.enabled`；注册 handler |
+| 机械臂放置 | 手动控制已接入；无 place Action/IK | `arm.place` Action：Goal(label, delivery_pose) / Result | 打开 `skills.arm.place.enabled`；注册 handler |
 | 递物给移动中的人 | 无 owner pose 跟踪 | `delivery_pose` 可动态更新（人当前位置 + standoff） | 取物场景 delivery pose 由跟随能力提供 |
 
 > **原则：** 能力没接上时，场景的 `required_skills` 检查或降级路径必须让用户听到
@@ -890,7 +889,8 @@ task_manager 发取消请求）。`/cmd` 的 `button:select:down` / `button:sele
 
 当前限制：
 
-- `arm.*` 尚未接入机械臂，目录中 `available=false`，命令返回 `unavailable`；
+- `arm.home/joint/pose/gripper/stop/relax/status` 已在 `edge_server_node` 本地接入（需独立 ESP32 的 HTTP 长连接与
+  遥测就绪，且受底盘行驶互锁约束）；`arm.pick/place` 自动抓取/放置仍未接入，目录中 `available=false`；
 - `nav.goto` / `map.control` 的完成状态目前靠 `/center/nav_status` 与场景状态
   观察，`GET /api/command/{id}` 只保证“已转发/已受理”；
 - `/cmd` 的高频按键/摇杆仍逐条变成 command，额外开销只有一次 dict 查表。
@@ -2178,11 +2178,11 @@ python3 tests/scenario_chain_check.py
 8. **目标检测模型**：颜色检测只适合演示；YOLO 需模型/算力；可接 Orin Nano。
 9. **地图保存回退**：slam_toolbox 不可用时 PGM/YAML 精度取决于当前 `/map`。
 10. **未做硬件在环**：`fake_slam_robot` 验证了软件链路，真实串口/IMU/激光需实车联调。
-11. **健康反馈缺口**：机械臂 `/arm/joint_states` 尚未发布，健康接口报 `unknown`；音箱已发布 `/body/audio_status`，接入新设备仍无需改 `health_monitor_node`。
+11. **健康反馈**：机械臂 `/arm/joint_states` 已由 `edge_server_node` 根据 ESP32 HTTP 遥测发布（未就绪/超时仍如实报 `unknown`/`degraded`）；音箱已发布 `/body/audio_status`，接入新设备仍无需改 `health_monitor_node`。
 12. **健康 HTTP 无 TLS/限流**：默认仅回环；跨机需 `api_key` + 防火墙/反向代理。
 13. **跟随依赖人员检测与 map 投影**：需要 YOLO/YOLO-World 稳定输出 `person`，且定位/相机能给出 map 系位置；否则会频繁 LOST。
 14. **跟随控制暂在 L3**：参数（standoff、lost_timeout、重规划距离）需实车调；策略稳定后应下沉为 L2b `follow_target` Action。
-15. **机械臂未接入**：`arm.pick/place` 只有契约和降级路径，真实抓取/递物未验证。
+15. **机械臂自动抓取/放置未接入**：手动机械臂（众灵科技 3D 打印 6 自由度，独立 ESP32 + PCA9685，HTTP 长连接）与 `/arm/trajectory` 桥接、`/arm/joint_states` 遥测、底盘互锁已接入；`arm.pick/place` 仍只有契约和降级路径，真实抓取/递物 IK 未验证。
 16. **场景单活动/无队列**：同一时刻只执行一个场景；并行/排队/多机器人隔离未实现。
 17. **VLA 尚未路由到场景**：当前 VLA 主要输出单步动作；把高层意图交给 `IntentRouter` 仍属 Phase 3。
 
@@ -2190,7 +2190,7 @@ python3 tests/scenario_chain_check.py
 
 1. 实车验证找物 + 建图闭环，确认 `search.object` 的探索/接近参数；
 2. 跟随实车调参：人员检测、standoff/lost_timeout/replan，记录跟丢恢复率；
-3. 机械臂：`arm_node` + `/arm/joint_states` + `arm.pick/place` Action，打开 `skills.arm.*`；
+3. 机械臂：自动抓取/放置 `arm.pick/place` Action + IK 轨迹（手动控制与 `/arm/joint_states`、`/arm/trajectory` 桥接已落地），打开 `skills.arm.*`；
 4. VLA 高层意图接入 `IntentRouter`（find/follow/fetch/navigate），不直接写 `/cmd_vel`；
 5. STM32 固件（4 路编码器/PWM/PID/二进制协议）、实车 TF/标定、Nav2 调参；
 6. 多地图/动态目标/远程 HMI；场景调度器（优先级/队列）。

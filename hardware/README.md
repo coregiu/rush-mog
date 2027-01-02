@@ -120,7 +120,7 @@
 | 电机驱动 | **L298N 四驱板**（当前；目标升级四路独立驱动） | 已有 | 28 |
 | 电源及转换 | 12V 3600mAh + 12V→5V 3A / 3.3V 1A + LM2596 | 已有 | 50 |
 | 音箱/麦克风 | **NewMine**（默认）或 **HONOR AM510**，二选一，蓝牙连接 | 可选 | 50–99 |
-| 机械臂 | PCA9685 + 多关节机械臂 | 已有/扩展 | — |
+| 机械臂 | 众灵科技 3D 打印 6 自由度机械臂 + 独立 ESP32 控制器 + PCA9685（6 路 PWM 舵机） | 已有 | — |
 
 > 整车 BOM 约 ¥1500 量级；从现有车到“可稳定 SLAM”的增量 P0 约
 > **¥200–400**（电源、电平、急停、支架），换四路驱动另加 **¥40–120**。
@@ -231,12 +231,13 @@ ros2 run edge_server imu_node --ros-args \
 
 <img src="modules/stm32f103c8t6.jpg" width="500" alt="STM32F103C8T6">
 
-STM32F103C8T6 作为实时控制单元：
+STM32F103C8T6 作为底盘的实时控制单元（**只负责小车，不控制机械臂**）：
 
 - 接收网页/ROS/语音下发的 ASCII 命令，驱动 L298N；
 - 采集四路编码器并回传 `$B` 遥测；
-- 驱动 PCA9685 机械臂；
-- 处理悬崖传感器并执行停车/后退保护。
+- 处理悬崖传感器并执行停车/后退保护；
+- 机械臂由独立 ESP32 + PCA9685 控制，ESP32 与树莓派通过 HTTP 长连接通信；
+  行驶/停稳状态由 Edge Server 根据 STM32 轮速遥测与 ESP32 机械臂遥测统一互锁。
 
 IO 分配（以 `software/body_control` 固件为准）：
 
@@ -454,13 +455,37 @@ $B,<seq>,<uptime>,<fl>,<fr>,<rl>,<rr>,<dist>,<cliff_mask>\n
 
 <img src="modules/speaker.jpg" width="500" alt="蓝牙音箱">
 
-### 3.11 机械臂
+### 3.11 车载机械臂（众灵科技 3D 打印 6 自由度机械臂）
 
-- 由 PCA9685 驱动多关节舵机，接口 `/arm/trajectory`；
-- 由 STM32 侧执行，`arm_cmd` 可来自 VLA/Center；
-- 机械臂会遮挡激光扫描面，建图/导航时应收拢或调整安装位置；
-- 抓取/放置的 IK、轨迹规划仍在完善，见
-  [`software/README.md`](../software/README.md) 与
+<img src="modules/robotic-arm.jpg" width="500" alt="众灵科技 3D 打印机械臂">
+
+- **机械臂**：众灵科技 3D 打印 6 自由度机械臂，6 个 180° PWM 舵机（j1~j5 关节 + 1 夹爪）；
+- **独立控制器**：**ESP32**（ESP32-S3 DevKitC 或经典 ESP32 DevKit）负责舵机控制，
+  不接入 STM32 `body_control`；ESP32 与树莓派 Edge Server 使用 **HTTP 长连接**通信：
+  - 命令长连接：ESP32 主动 `GET /api/arm/stream`（NDJSON 长连接，Edge 推送 `Q/R/S/T/U/W` + ping）；
+  - 遥测：ESP32 通过 HTTP keep-alive `POST /api/arm/telemetry` 上报
+    `ready/busy/relaxed/rejected/angles`；
+  - 固件工程：`software/arm_esp32/`（PlatformIO）；
+- **驱动板**：PCA9685 16 路 12 位 PWM 舵机驱动（I2C 7 位地址 0x40），由 ESP32 通过 I2C 控制；
+  ESP32-S3 默认 `SDA=GPIO8 / SCL=GPIO9`，经典 ESP32 默认 `SDA=GPIO21 / SCL=GPIO22`
+  （可在 `software/arm_esp32/include/config.h` 修改）；
+- **舵机通道**：PCA9685 通道 0/3/4/7/8/11 依次对应舵机 1~6（j1、j2、j3、j4、j5、夹爪）；
+- **供电**：ESP32 由 5V/3.3V 供电（与 Pi/STM32 共地）；PCA9685 逻辑可由 3.3V/5V 供电，
+  舵机电源 V+ 建议 **6V/5A 独立 BEC**，大电流地与树莓派单点共地，避免舵机启动拉低 Pi 5V；
+- **默认限位/回零**（`software/arm_esp32/include/config.h` 与 Edge `robot.yaml` 的 `arm.joints` 保持一致）：
+  j1 0~180°/90°、j2 20~160°/90°、j3 0~180°/90°、j4 0~180°/90°、j5 0~180°/90°、
+  夹爪 120° 张开 / 179° 闭合；首次上电前先空载校准，确保不顶结构件；
+- **独立操作与互锁（在 Edge Server 判定）**：
+  - 机械臂 `arm.*` 命令/帧与底盘运动命令分属不同控制域，互不混用；
+  - **小车行驶或车轮未停稳时拒绝机械臂动作**；**机械臂动作中（settle 窗口）或卸力时拒绝新的底盘运动**；
+  - `/api/arm/stream` 长连接断开会立即失效机械臂操作，ESP32 自动重连；遥测超时/PCA9685 未就绪时
+    Edge 明确报未就绪，不伪造成功；
+  - 状态通过 `/api/arm`、`/api/body` 的 `arm` 字段、dashboard 机械臂面板呈现，
+    并发布 `/arm/joint_states`；
+- **接口**：`/arm/trajectory`（ROS/Center 关节轨迹 -> Edge 换算为舵机度并经 HTTP 长连接下发）、
+  `/arm/joint_states`（遥测回读）、`/api/command` 的 `arm.home/joint/pose/gripper/stop/relax/status`；
+- 机械臂会遮挡激光扫描面，建图/导航时应收拢或调整安装位置；自动抓取/放置 IK 与轨迹规划
+  仍在完善，见 [`software/README.md`](../software/README.md) 与
   [`software/center_server/README.md`](../software/center_server/README.md)。
 
 ---
@@ -477,7 +502,8 @@ $B,<seq>,<uptime>,<fl>,<fr>,<rl>,<rr>,<dist>,<cliff_mask>\n
  ├─ 5V/5A UBEC → 树莓派 4B（单独一路，线径 ≥20AWG）
  │              ├→ D6 激光（5V，启动电流可达 1A 以上）
  │              └→ Astra Pro（经 Pi USB 时注意总电流）
- ├─ 6V/5A BEC → PCA9685 + MG996 舵机（独立，避免与 Pi 共地噪声）
+ ├─ 6V/5A BEC → PCA9685 V+ + 6 路舵机（独立，避免大电流拉低 Pi/ESP32 供电）
+ ├─ 5V/1A → ESP32 机械臂控制器（与 Pi/STM32 共地）
  └─ 3.3V 1A → STM32 / ICM-45686 / 编码器上拉（低噪声）
 ```
 

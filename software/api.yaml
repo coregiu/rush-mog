@@ -929,6 +929,108 @@ paths:
                         maxItems: 4
                       distance_mm: {type: integer}
 
+  /api/arm:
+    get:
+      tags: [Edge Server]
+      summary: 车载机械臂状态与互锁快照
+      description: |
+        众灵科技 3D 打印 6 自由度机械臂由独立 ESP32 + PCA9685 控制，不在 STM32
+        `body_control` 内。ESP32 通过 HTTP 长连接 `GET /api/arm/stream` 接收命令、
+        通过 `POST /api/arm/telemetry` 上报状态。本接口返回最新遥测、角度/ROS 关节换算
+        及与底盘的互锁判定。手动控制走 `POST /api/command` 的 `arm.home / arm.joint /
+        arm.pose / arm.gripper / arm.stop / arm.relax / arm.status`。
+      operationId: edgeArm
+      responses:
+        '200':
+          description: 机械臂状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  arm:
+                    $ref: '#/components/schemas/ArmSnapshot'
+        '503':
+          description: 机械臂接口不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+
+  /api/arm/stream:
+    get:
+      tags: [Edge Server]
+      summary: ESP32 机械臂 HTTP 长连接命令流（NDJSON）
+      description: |
+        ESP32 主动建立的长连接（`application/x-ndjson`，无 Content-Length，
+        由连接关闭界定）。Edge 先发送 `hello`，之后实时推送已通过底盘互锁的
+        机械臂命令 `{"type":"cmd","seq":1,"cmd":"W1,90"}`，无命令时按
+        `arm.stream_heartbeat_sec` 发送 `{"type":"ping"}`。同一时刻只保留一个
+        活动 ESP32 连接；断开后清空待发命令队列并拒绝新的机械臂操作。
+      operationId: edgeArmStream
+      responses:
+        '200':
+          description: NDJSON 长连接
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+                example: |
+                  {"type":"hello","protocol":1,"controller":"esp32","heartbeat_ms":2000}
+                  {"type":"cmd","seq":1,"cmd":"W1,90","ts_ms":1770000000000}
+                  {"type":"ping","ts_ms":1770000002000}
+        '503':
+          description: 机械臂长连接接口未启用
+
+  /api/arm/telemetry:
+    post:
+      tags: [Edge Server]
+      summary: ESP32 机械臂遥测上报
+      description: |
+        ESP32 通过 HTTP keep-alive 定期上报机械臂状态 JSON；Edge 校验后更新
+        `ArmController`，用于 `/api/arm`、dashboard、`/arm/joint_states` 与底盘互锁。
+      operationId: edgeArmTelemetry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ready, angles]
+              properties:
+                seq: {type: integer}
+                uptime_ms: {type: integer}
+                ready: {type: boolean, description: PCA9685 已就绪}
+                busy: {type: boolean}
+                relaxed: {type: boolean}
+                rejected: {type: integer}
+                angles:
+                  type: array
+                  items: {type: integer, minimum: 0, maximum: 180}
+                  minItems: 6
+                  maxItems: 6
+                firmware: {type: string}
+      responses:
+        '200':
+          description: 已接收
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  ts_ms: {type: integer}
+                  heartbeat_ms: {type: integer}
+        '400':
+          description: 遥测格式/字段非法
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CenterErrorResponse'
+        '503':
+          description: 机械臂遥测接口未启用
+
   /api/body/stream:
     get:
       tags: [Edge Server]
@@ -4409,6 +4511,47 @@ components:
         request_id:
           type: string
 
+    ArmSnapshot:
+      type: object
+      description: 车载机械臂状态与底盘互锁快照（ESP32 HTTP 长连接 + PCA9685）。
+      properties:
+        enabled: {type: boolean}
+        model: {type: string}
+        controller: {type: string, example: esp32}
+        transport: {type: string, example: http_stream}
+        transport_connected: {type: boolean}
+        online: {type: boolean}
+        ready: {type: boolean}
+        valid: {type: boolean}
+        stale: {type: boolean}
+        age_ms: {type: integer}
+        busy: {type: boolean}
+        relaxed: {type: boolean}
+        rejected: {type: integer}
+        firmware: {type: string}
+        joint_names:
+          type: array
+          items: {type: string}
+        servo_angles:
+          type: object
+          additionalProperties: {type: integer}
+        joint_positions:
+          type: object
+          additionalProperties: {type: number}
+        interlock:
+          type: object
+          properties:
+            motion_active: {type: boolean}
+            wheel_speed_mm_s: {type: number}
+            wheels_moving: {type: boolean}
+            estop: {type: boolean}
+            transport_connected: {type: boolean}
+            arm_operable: {type: boolean}
+            arm_block_reason: {type: string}
+            drive_blocked: {type: boolean}
+            drive_block_reason: {type: string}
+        last_command: {type: string}
+        last_reject: {type: string}
     BodyControlUartCommand:
       type: string
       description: |

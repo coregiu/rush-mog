@@ -15,8 +15,9 @@
 | 网页手柄/API、MJPEG、dashboard | 真实电机 PWM/电流/电压 |
 | Edge ↔ STM32 ASCII 命令/`$B` 遥测 | 轮胎打滑、负载、坡度、碰撞动力学 |
 | `/cmd_vel` 量化、速度仲裁、里程计 | 真实激光/相机噪声与标定 |
+| 机械臂协议纯逻辑（`test_arm_*.py`） | 独立 ESP32 硬件、真实舵机 PWM/机械限位与抓取 IK |
 | SLAM、地图/前沿、直接导航 | Nav2 全栈（本机未安装；可后装） |
-| 找物/跟随/取物场景、急停/降级 | 机械臂抓取（硬件未接入） |
+| 找物/跟随/取物场景、急停/降级 | 取物抓取链路（`arm.pick/place` 自动 IK 未接入） |
 | 健康检查、日志、HTTP 契约 | 蓝牙音箱/麦克风（仿真关闭） |
 
 > 结论：**应用逻辑和协议链路可以完整调**；动力学和传感器精度必须回真车。
@@ -29,7 +30,7 @@
 | 陀螺仪 | 正常 | `/imu/data` 带姿态/角速度/重力分量 |
 | 麦克风、音箱、电源转换板 | 禁用 | 仿真不接 BlueZ 与 `vcgencmd`，`sim.yaml` 显式关闭 |
 | 板载计算机 | 跟随 ROS 健康 | 任一必需设备 `error` 时整机显示故障 |
-| 机械臂 | 未知 | 硬件未接入，健康检查如实报 `unknown` |
+| 机械臂 | 未知/降级 | 仿真不接独立 ESP32；`GET /api/arm` 显示 ESP32 未连接/未就绪，符合预期 |
 
 > **禁用 ≠ 故障**。只有红色“故障”才代表链路/数据问题；先看
 > `/ros/health` 的 `reason` 和对应设备的 `detail`。健康检查复用了真实
@@ -467,7 +468,7 @@ Renode 可以加载 `main_control.elf` 模拟 STM32F103 + USART3，把 PTY 接�
 | 没有 `/map` | `start_slam` 是否为 true；`tf2_echo odom base_link`；`/scan` 频率 |
 | 找物一直 `searching` | 目标是否在 FOV/未被墙遮挡；看 `/center/target_detections`；`slipper` 在左侧矮墙后，需要探索 |
 | 跟随一直 `searching` | 人是否在镜头 FOV 内；仿真可开 `sim.person_omni: true`；或把 `sim.person_motion` 关掉固定在正前方 |
-| 取物立刻 `failed: arm.pick unavailable` | 正常降级；机械臂未接入 |
+| 取物立刻 `failed: arm.pick unavailable` | 正常降级；手动机械臂已接入，但自动抓取/放置 `arm.pick/place` IK 尚未接入 |
 | 健康 `degraded` | 仿真关闭了 speaker/mic/power，看具体可选设备；不是底盘故障 |
 | `ros2 node list` 为空但 HTTP 正常 | WSL/容器 DDS 发现；设 `ROS_DOMAIN_ID/ROS_LOCALHOST_ONLY`，或忽略 |
 | `/home/eagle/.ros` 只读 | 设 `ROS_HOME`/`ROS_LOG_DIR` 到可写目录 |
