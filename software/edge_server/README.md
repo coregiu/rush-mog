@@ -1099,7 +1099,14 @@ curl -s http://<pi>/api/scenario | python3 -m json.tool   # state=searching/foun
 - `health.http.host` / `port` / `api_key`
 - `base.port` / `baud` / `body_command.*`
 - `lidar.enabled` / `port` / `baud` / `topic` / `frame_id` / `bins` / `no_data_timeout_sec` / `start_command_hex` /
-  `range_min` / `range_max` / `publish_tf` / `tf_*`
+  `range_min` / `range_max` / `reverse_angle` / `angle_offset_deg` / `publish_tf` / `tf_*`
+
+> 激光雷达角度标定：COIN-D6 原始角度顺时针，`reverse_angle: true` 先镜像为 ROS 逆时针；
+> `angle_offset_deg` 是镜像后叠加的安装朝向补偿（`scan_angle = angle_offset_deg - raw_angle`，
+> 0° 为车头、逆时针为正）。COIN-D6 的原始 0° 指向**单个安装耳**（与 4pin 接线口相反）；
+> 当前实车接线口在**车右侧** → 单个安装耳/0° 指向车左侧（逆时针 +90°），因此
+> `angle_offset_deg = 90.0`（例如 raw 90°=车头 → ROS 0°）。`tf_yaw_deg` 保持 0 即可，
+> 不要把同一安装角同时写进 `angle_offset_deg` 和 `tf_yaw_deg`，否则会重复旋转。
 - `edge.web.port` / `stream_port` / `edge.camera.fps` / `edge.motion.keepalive_ms`
 - `edge.speaker.*`：`enabled` / `model` / `models.*` / `auto_connect` /
   `volume` / `audio_dir` / `tts.*`（见 §5.6）

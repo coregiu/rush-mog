@@ -272,16 +272,19 @@ IO 分配（以 `software/body_control` 固件为准）：
 
 | 项 | 要求 |
 |---|---|
-| 接口 | TTL UART，接 Pi UART4 GPIO8/9 |
+| 接口 | TTL UART，接 Pi USB-TTL（主）/UART4 GPIO8/9（备） |
 | 电平 | 3.3V TTL；5V TTL 模块必须加电平转换 |
-| 波特率 | D6 常用 **921600**；LD19/LD06 常用 230400，以说明书为准 |
+| 波特率 | COIN-D6 **230400**（CSPC AA55 协议）；LD19/LD06 常用 230400，以说明书为准 |
 | 供电 | 5V 独立一路；启动电流可达 1A 以上，**不要从 Pi 5V 排针取电** |
 | 数据 | 360°，≥10Hz，建图建议量程 ≥12m |
 
 驱动与验收：
 
-- `edge_server/ros_nodes/lidar_node.py` 支持 LD19/LD06/D6 47 字节协议
-  （`0x54 0x2C`、CRC-8 0x4D），发布 `/scan`，frame_id `laser_link`；
+- `edge_server/ros_nodes/lidar_node.py` 支持 COIN-D6/CSPC（`AA 55` 变长帧、230400、启动命令
+  `AA 55 F0 0F`）与 LD19/LD06 47 字节协议（`0x54 0x2C`、CRC-8 0x4D），发布 `/scan`，frame_id `laser_link`；
+- COIN-D6 安装朝向：原始 0° 指向**单个安装耳**（与 4pin 接线口相反），原始角度顺时针；
+  当前接线口在车右侧 → 单个安装耳/0° 朝车左侧 → `reverse_angle: true` + `angle_offset_deg: 90.0`
+  （`scan = 90 - raw`，raw 90°=车头 → ROS 0°）；安装方向变化时按此公式改 `robot.yaml`；
 - 可选发布 `base_link → laser_link` 静态 TF（`lidar.publish_tf`）；
 - 断线自动重连，`/lidar/status` 1Hz 输出包数/CRC/扫描状态；
 - 实车由 `rush-mog-lidar.service` 启动 `lidar.launch.py`；配置在

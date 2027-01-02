@@ -198,6 +198,48 @@ def test_accumulator_reverse_angle_for_clockwise_coin_d6():
     assert math.isclose(scan.ranges[270], 2.0, rel_tol=1e-6)
 
 
+def test_d6_connector_right_maps_to_90_degree_offset():
+    """D6 的 0° 指向单个安装耳（与接线口相反）。
+
+    接线口在车右侧 => 单个安装耳/0° 指向车左侧（逆时针 +90°）。
+    reverse_angle=True 后 scan = angle_offset - raw，因此 offset=90°：
+      raw=90°（车头方向）-> ROS 0°（bin 180）
+      raw=180°（车右侧）-> ROS -90°（bin 90）
+    """
+    def packet(angle: float, distance: float) -> LidarPacket:
+        return LidarPacket(
+            speed_dps=3600,
+            start_angle_deg=angle,
+            end_angle_deg=angle,
+            timestamp_ms=0,
+            points=[
+                LidarPoint(
+                    angle_deg=angle,
+                    distance_m=distance,
+                    confidence=200,
+                )
+            ],
+        )
+
+    acc = ScanAccumulator(
+        bins=360,
+        min_points=1,
+        reverse_angle=True,
+        angle_offset_deg=90.0,
+    )
+    acc.add_packet(packet(0.0, 3.0))
+    acc.add_packet(packet(90.0, 1.0))
+    acc.add_packet(packet(180.0, 2.0))
+    acc.add_packet(packet(270.0, 4.0))
+    # 270° -> 5° 角度回绕，触发上一圈 finalize。
+    scan = acc.add_packet(packet(5.0, 5.0))
+    assert scan is not None
+    assert math.isclose(scan.ranges[180], 1.0, rel_tol=1e-6)  # raw 90° -> 车头 0°
+    assert math.isclose(scan.ranges[90], 2.0, rel_tol=1e-6)   # raw 180° -> 车右侧 -90°
+    assert math.isclose(scan.ranges[270], 3.0, rel_tol=1e-6)  # raw 0° -> 车左侧 +90°
+    assert math.isclose(scan.ranges[0], 4.0, rel_tol=1e-6)    # raw 270° -> 车尾 180°
+
+
 def test_accumulator_angle_offset_aligns_mount_yaw():
     packet = LidarPacket(
         speed_dps=3600,

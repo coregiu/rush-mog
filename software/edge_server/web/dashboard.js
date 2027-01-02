@@ -1985,7 +1985,8 @@ function drawRadarScan(ctx, scan, mapMode, pose, view) {
       px = view.ox + (wx - view.minX) * view.scale;
       py = view.oy + (view.maxY - wy) * view.scale;
     } else {
-      px = view.cx + Math.sin(angle) * range * view.scale;
+      // ROS 极坐标：0=车头（画布上方），+angle=逆时针/左侧（画布左侧）。
+      px = view.cx - Math.sin(angle) * range * view.scale;
       py = view.cy - Math.cos(angle) * range * view.scale;
     }
     ctx.moveTo(px, py);
