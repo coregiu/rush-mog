@@ -21,7 +21,7 @@ def telemetry_payload(seq=1, ready=True, busy=False, relaxed=False,
         "relaxed": relaxed,
         "angles": list(angles),
         "rejected": 0,
-        "firmware": "arm_esp32-1.0.0",
+        "firmware": "arm_esp32-1.1.0-bus",
     }
     payload.update(extra)
     return payload
@@ -41,7 +41,7 @@ def test_parse_arm_telemetry_valid_and_invalid():
     assert telemetry.busy is True
     assert telemetry.relaxed is False
     assert telemetry.angles == (10, 20, 30, 40, 50, 60)
-    assert telemetry.firmware == "arm_esp32-1.0.0"
+    assert telemetry.firmware == "arm_esp32-1.1.0-bus"
 
     # 也接受 JSON 字符串/字节
     import json
@@ -128,7 +128,7 @@ def test_controller_blocks_arm_while_base_moving_or_wheels_spinning():
     assert "遥测" in controller.arm_block_reason(
         now + 5.0, transport_connected=True
     )
-    # PCA9685 未就绪
+    # 总线舵机未就绪
     controller.on_telemetry(
         parse_arm_telemetry(telemetry_payload(ready=False), now=now + 6.0),
         now=now + 6.0,

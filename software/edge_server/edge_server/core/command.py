@@ -325,7 +325,7 @@ _SPECS: Tuple[CommandSpec, ...] = (
         examples=("夹爪张开", "夹爪闭合"),
     ),
     _atomic("arm.stop", "机械臂保持当前位置（停止当前动作）", examples=("机械臂停止",)),
-    _atomic("arm.relax", "机械臂卸力（关闭舵机 PWM，卸力期间禁止底盘行驶）"),
+    _atomic("arm.relax", "机械臂卸力（释放总线舵机扭力，卸力期间禁止底盘行驶）"),
     _atomic("arm.status", "机械臂状态（遥测/角度/互锁）"),
     _atomic(
         "arm.pick",

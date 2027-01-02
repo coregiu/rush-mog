@@ -921,7 +921,7 @@ curl -s http://$EDGE_SERVER_IP/api/command/<request_id> | python3 -m json.tool
 （`scenario.cancel`/`nav.cancel` 幂等跳过）。机械臂手动命令（`arm.home/joint/pose/gripper/stop/relax/status`）
 在 `edge_server_node` 本地执行；`arm.pick/place` 仍转发场景节点且未接入。
 
-**机械臂独立控制与互锁（众灵科技 3D 打印机械臂 · 独立 ESP32 控制）**：
+**机械臂独立控制与互锁（ 3D 打印机械臂 · 独立 ESP32 控制）**：
 
 ```bash
 # 状态（遥测、角度、互锁原因）
@@ -938,7 +938,7 @@ curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application
 # 自然语言同样支持：机械臂回零 / 夹爪张开 / 机械臂 j1 到 90 度 / 松开机械臂
 ```
 
-- 机械臂由独立 **ESP32** 控制（固件见 [`../arm_esp32/README.md`](../arm_esp32/README.md)），
+- 机械臂由独立 **ESP32** 通过 UART 控制 ASCII 总线舵机（固件见 [`../arm_esp32/README.md`](../arm_esp32/README.md)），
   不在 STM32 `body_control` 内；ESP32 与 Edge 用 **HTTP 长连接**通信：
   - ESP32 主动 `GET /api/arm/stream` 建立 NDJSON 长连接，Edge 推送已通过互锁的
     `Q/R/S/T/U/W` 命令 + 心跳 `ping`；
@@ -946,7 +946,7 @@ curl -s -X POST http://$EDGE_SERVER_IP/api/command -H 'Content-Type: application
   - Edge 不向串口/STM32 发任何机械臂命令；
 - 机械臂命令与底盘运动命令完全分开；**小车行驶/轮速未停稳时，`arm.*` 返回 `arm_interlock` 拒绝**；
   机械臂动作 settle 窗口（默认 0.8s）或卸力时，**底盘运动命令同样被拒绝**（`move.stop` 始终放行）；
-  长连接断开/遥测超时/PCA9685 未就绪时机械臂命令返回 `arm_unavailable`，不伪造成功；
+  长连接断开/遥测超时/总线舵机未就绪时机械臂命令返回 `arm_unavailable`，不伪造成功；
 - 机械臂角度单位为舵机度（j1~j5 默认 0~180，j2 限位 20~160；夹爪 120° 张开 / 179° 闭合），
   配置在 `robot.yaml` 的 `arm` 段；dashboard 的「车载机械臂」面板提供滑块/回零/夹爪/保持/卸力操作，
   小车行驶时面板自动锁定；
@@ -1256,7 +1256,7 @@ ros2 service call /center/emergency_stop custom_msgs/srv/EmergencyStop "{trigger
    拖鞋等 COCO 外类别需要 `perception.detector=yolo_world` + 权重，或自定义 YOLO 输出 `slipper`。
 9. **机械臂**：手动关节控制、`/arm/trajectory` 桥接、`/arm/joint_states` 遥测与底盘互锁已接入；
    机械臂由独立 ESP32 控制（不在 STM32 `body_control` 内），通过 HTTP 长连接 `GET /api/arm/stream`
-   与 `POST /api/arm/telemetry` 通信；ESP32 未连接、PCA9685 未就绪或遥测超时时会明确报错并拒绝命令。
+   与 `POST /api/arm/telemetry` 通信；ESP32 未连接、总线舵机未响应/未就绪或遥测超时时会明确报错并拒绝命令。
    自动抓取/放置 IK 与轨迹（`arm.pick/place`）尚未实现，取物场景仍诚实降级；首次使用需按机械臂
    实机校准限位/零点（`software/arm_esp32/include/config.h` 与 `robot.yaml` 的 `arm.joints`）。
    音箱/麦克风已接入 `/body/audio_status`、`/body/mic_status`，蓝牙未连接时显示

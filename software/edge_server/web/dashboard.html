@@ -127,11 +127,11 @@
           <ellipse cx="380" cy="372" rx="236" ry="142" fill="url(#floorGlow)"/>
 
           <!-- connection links -->
-          <path class="data-link" data-link="edge" d="M 250 132 C 286 158, 306 180, 330 206"/>
+          <path class="data-link" data-link="edge" d="M 280 132 C 300 160, 316 184, 330 206"/>
           <path class="data-link" data-link="center" d="M 568 120 C 548 146, 528 182, 512 226"/>
 
           <!-- module nodes: EDGE + ROS 2 share one Raspberry Pi node -->
-          <g class="module-node" data-module="edge" transform="translate(40,36)">
+          <g class="module-node" data-module="edge" transform="translate(70,36)">
             <rect class="node-shell" width="300" height="96" rx="16"/>
             <circle class="node-dot" cx="24" cy="26" r="6"/>
             <text class="node-kicker" x="40" y="31">EDGE + ROS 2</text>
@@ -166,6 +166,17 @@
             <path class="hw-link" data-hw="chassis" d="M 630 479 H 700"/>
             <path class="hw-link hw-link-main" d="M 160 330 H 184"/>
             <path class="hw-link hw-link-main" d="M 616 330 H 630"/>
+            <path class="hw-link" data-hw="arm" d="M 60 84 H 70"/>
+          </g>
+
+          <!-- 机械臂标签：独立 ESP32 控制器，紧邻 EDGE + ROS 2 左侧 -->
+          <g class="hw-node" data-hw="arm" transform="translate(-90,55)">
+            <rect class="hw-shell" width="150" height="58" rx="10"/>
+            <circle class="hw-dot" cx="14" cy="16" r="4"/>
+            <text class="hw-name" x="26" y="20">车载机械臂</text>
+            <text class="hw-sub" x="14" y="37">ESP32 · 总线舵机</text>
+            <text class="hw-state" x="14" y="51">未知</text>
+            <title>车载机械臂 ·  3D 打印 · ESP32 · 总线舵机 · HTTP 长连接</title>
           </g>
 
           <g class="hw-node" data-hw="pi" transform="translate(-90,170)">
@@ -334,8 +345,8 @@
             </g>
             <text class="hw-tag" x="380" y="150" text-anchor="middle">D6 LiDAR</text>
 
-            <!-- arm -->
-            <g class="component arm">
+            <!-- arm（整体等比例放大 1.6 倍，底座位置不变） -->
+            <g class="component arm" transform="translate(286 260) scale(1.6) translate(-286 -260)">
               <circle class="arm-base" cx="286" cy="260" r="13"/>
               <path class="arm-seg" d="M 286 260 L 258 232"/>
               <circle class="arm-joint" cx="258" cy="232" r="6"/>
@@ -469,9 +480,9 @@
               <circle class="hotspot-halo" r="20"/><circle class="hotspot-dot" r="3"/>
               <title>电机驱动+编码器 · JGB37-520 ×4 · L298N · 编码器 PA0~PA7</title>
             </g>
-            <g class="hotspot" data-device="arm" transform="translate(266,232)" tabindex="0">
-              <circle class="hotspot-halo" r="17"/><circle class="hotspot-dot" r="3"/>
-              <title>车载机械臂 · 众灵科技 3D 打印 · ESP32 + PCA9685 · HTTP 长连接</title>
+            <g class="hotspot" data-device="arm" transform="translate(223,194)" tabindex="0">
+              <circle class="hotspot-halo" r="23"/><circle class="hotspot-dot" r="3.5"/>
+              <title>车载机械臂 ·  3D 打印 · ESP32 · 总线舵机 · HTTP 长连接</title>
             </g>
           </g>
 
@@ -759,8 +770,8 @@
     <section class="panel arm-panel" id="arm-panel" data-status="unknown">
       <div class="panel-head">
         <div>
-          <h2>车载机械臂 · 众灵科技 3D 打印机械臂</h2>
-          <p class="arm-subtitle">独立 ESP32 控制 · HTTP 长连接 · 6 自由度 PCA9685 · 与小车底盘互锁：行驶中/车轮未停稳时机械臂锁定，机械臂动作中/卸力时禁止行驶</p>
+          <h2>车载机械臂 ·  3D 打印机械臂</h2>
+          <p class="arm-subtitle">独立 ESP32 控制 · 总线舵机（ASCII 115200） · HTTP 长连接 · 6 自由度 · 与小车底盘互锁：行驶中/车轮未停稳时机械臂锁定，机械臂动作中/卸力时禁止行驶</p>
         </div>
         <div class="panel-meta">
           <span class="status-chip status-unknown" id="arm-state">等待遥测</span>
@@ -846,7 +857,7 @@
   </main>
 
   <footer class="footer">
-    <span>RUSH-MOG · EDGE DIGITAL TWIN CONSOLE · LAYOUT 20261129a</span>
+    <span>RUSH-MOG · EDGE DIGITAL TWIN CONSOLE · LAYOUT 202701022200</span>
     <span id="footer-status">DISCONNECTED</span>
     <span>API: /api/modules · /api/body · /api/body/stream (SSE) · /api/radar · /api/scenario · /api/speaker · /ros/health</span>
   </footer>
@@ -875,6 +886,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="dashboard.js?v=202701022045"></script>
+  <script src="dashboard.js?v=202701022200"></script>
 </body>
 </html>

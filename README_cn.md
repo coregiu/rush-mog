@@ -169,8 +169,8 @@ Center Server 是一个独立的 SmolVLA HTTP 推理服务：
            │ UART                         HTTP 长连接（命令流/遥测）
            ▼                              ▼
 ┌───────────────────────┐      ┌───────────────────────────┐
-│ STM32 + L298N + 底盘   │      │ 独立 ESP32 + PCA9685 机械臂 │
-│ 电机 / 编码器 / 悬崖    │      │ 众灵科技 3D 打印 6 自由度   │
+│ STM32 + L298N + 底盘   │      │ 独立 ESP32 + 总线舵机机械臂 │
+│ 电机 / 编码器 / 悬崖    │      │  3D 打印 6 自由度   │
 └───────────────────────┘      └───────────────────────────┘
 ```
 
@@ -190,7 +190,7 @@ Center Server 是一个独立的 SmolVLA HTTP 推理服务：
 | 底盘 | 4× JGB37-520 + 125mm 麦克纳姆轮 + L298N | 四驱全向运动 |
 | 感知 | Astra Pro RGB-D、D6/LD19 2D 激光、ICM-45686 | 图像、深度、扫描、姿态 |
 | 交互 | 手机浏览器、NewMine / HONOR AM510 蓝牙音箱/麦克风 | 手柄、图传、语音播报与录音 |
-| 机械臂 | 众灵科技 3D 打印 6 自由度机械臂 + 独立 ESP32 控制器 + PCA9685（6 路 PWM 舵机） | 手动关节/夹爪控制、HTTP 长连接、VLA 轨迹桥接、与底盘双向互锁 |
+| 机械臂 |  3D 打印 6 自由度机械臂 + 独立 ESP32 +  ASCII 总线舵机（6 路，UART 经转接板） | 手动关节/夹爪控制、HTTP 长连接、VLA 轨迹桥接、与底盘双向互锁 |
 | 电源 | 12V / 5V / 3.3V 电源及转换板 | 整车供电 |
 
 <p align="center">
@@ -272,7 +272,7 @@ edge_server/slam_toolbox，详见
 | 目录 | 内容 |
 |---|---|
 | [`software/body_control`](software/body_control) | STM32 固件：电机、编码器、悬崖、串口协议（不含机械臂） |
-| [`software/arm_esp32`](software/arm_esp32) | 独立 ESP32 机械臂控制器：PCA9685 + 6 舵机，HTTP 长连接 |
+| [`software/arm_esp32`](software/arm_esp32) | 独立 ESP32 机械臂控制器：UART  ASCII 总线舵机 + 6 舵机，HTTP 长连接 |
 | [`software/edge_server`](software/edge_server) | 树莓派 Edge Server + ROS 2：网页、图传、SLAM/导航/搜索 |
 | [`software/edge_server_esp32`](software/edge_server_esp32) | ESP32的Edge Server：网页、图传、SLAM/导航/搜索 |
 | [`software/center_server`](software/center_server) | SmolVLA HTTP 推理中心 |
@@ -305,7 +305,7 @@ edge_server/slam_toolbox，详见
 
 - 手机 PS2 网页手柄、MJPEG 图传、数字孪生 dashboard；
 - STM32 串口桥、编码器遥测、里程计、速度仲裁、急停/看门狗；
-- 车载机械臂（众灵科技 3D 打印机械臂，独立 ESP32 + PCA9685 控制）：与树莓派 HTTP 长连接通信、独立关节/夹爪控制、`/arm/trajectory` 桥接、`/arm/joint_states` 遥测、dashboard 机械臂面板，以及与底盘的双向互锁（小车行驶时禁止操作机械臂，机械臂动作/卸力时禁止行驶）；
+- 车载机械臂（ 3D 打印机械臂，独立 ESP32 +  ASCII 总线舵机控制）：与树莓派 HTTP 长连接通信、独立关节/夹爪控制、`/arm/trajectory` 桥接、`/arm/joint_states` 遥测、dashboard 机械臂面板，以及与底盘的双向互锁（小车行驶时禁止操作机械臂，机械臂动作/卸力时禁止行驶）；
 - ROS 2 建图、定位、Nav2/直航、目标检测与目标搜索；
 - 场景编排框架（找物/跟随/取物可组合，自动抓取/放置未接入时显式降级）；
 - 蓝牙音箱/麦克风、TTS 播报、健康监控；

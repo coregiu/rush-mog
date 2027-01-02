@@ -1,5 +1,5 @@
 /*
- * RUSH-MOG 独立机械臂控制器（ESP32 + PCA9685 + 众灵科技 3D 打印 6 自由度机械臂）
+ * RUSH-MOG 独立机械臂控制器（ESP32 +  6 路 ASCII 总线舵机 + 3D 打印 6 自由度机械臂）
  *
  * 与树莓派 Edge Server 的通信（HTTP 长连接）：
  *   1) 命令流：ESP32 主动 GET /api/arm/stream
@@ -9,7 +9,7 @@
  *      命令帧：Q 回零 / R 卸力 / S 保持 / T 夹爪张开 / U 夹爪闭合 / W<j>,<angle>
  *   2) 遥测：ESP32 通过 keep-alive POST /api/arm/telemetry 上报状态 JSON
  *      {"seq":...,"uptime_ms":...,"ready":true,"busy":false,"relaxed":false,
- *       "rejected":0,"angles":[90,90,90,90,90,179],"firmware":"arm_esp32-1.0.0"}
+ *       "rejected":0,"angles":[90,90,90,90,90,179],"firmware":"arm_esp32-1.1.0-bus"}
  *
  * 不在 STM32 body_control 内；底盘/机械臂互锁与行驶中禁止臂控由树莓派 Edge
  * 根据 STM32 轮速遥测和本机遥测状态统一判定。
@@ -17,20 +17,20 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
-#include <Wire.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "arm_controller.h"
+#include "bus_servo.h"
 #include "config.h"
-#include "pca9685.h"
 
 namespace {
 
-Pca9685 gPca(ARM_PCA9685_ADDR, ARM_I2C_SDA, ARM_I2C_SCL);
-ArmController gArm(gPca);
+HardwareSerial gBusSerial(ARM_BUS_UART_PORT);
+BusServoBus gBus(gBusSerial, ARM_BUS_UART_TX, ARM_BUS_UART_RX, ARM_BUS_BAUD);
+ArmController gArm(gBus);
 
 WiFiClient gCommandClient;
 WiFiClient gTelemetryClient;
@@ -357,6 +357,9 @@ void setup() {
   Serial.println();
   Serial.println("RUSH-MOG arm ESP32 controller");
   Serial.printf("firmware=%s protocol=%d\n", ARM_FIRMWARE_VERSION, ARM_PROTOCOL_VERSION);
+  Serial.printf("bus servo: UART%d TX=GPIO%d RX=GPIO%d baud=%d ids=%d..%d\n",
+                ARM_BUS_UART_PORT, ARM_BUS_UART_TX, ARM_BUS_UART_RX, ARM_BUS_BAUD,
+                ARM_SERVO_ID_J1, ARM_SERVO_ID_GRIPPER);
 
   gArm.begin();
 

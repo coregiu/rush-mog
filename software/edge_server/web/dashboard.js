@@ -57,7 +57,7 @@ const HARDWARE_MODULES = [
   { id: 'imu', name: '陀螺仪', model: 'ICM-45686', glyph: 'IMU' },
   { id: 'cliff', name: '悬崖传感器', model: 'TCRT5000 ×2', glyph: 'CLF' },
   { id: 'chassis', name: '电机驱动+编码器', model: 'JGB37-520 ×4 · L298N', glyph: 'CHS' },
-  { id: 'arm', name: '车载机械臂', model: '众灵科技 3D 打印 · ESP32 + PCA9685', glyph: 'ARM' },
+  { id: 'arm', name: '车载机械臂', model: ' 3D 打印 · ESP32 总线舵机', short: 'ESP32 · 总线舵机', glyph: 'ARM' },
   { id: 'power', name: '电源及转换板', model: '12V → 5V / 3.3V', glyph: 'PWR' },
   { id: 'mic', name: '麦克风', model: 'NewMine / AM510 · HFP', glyph: 'MIC' },
   { id: 'speaker', name: '音箱', model: 'NewMine / AM510 · A2DP', glyph: 'SPK' },
@@ -1030,7 +1030,7 @@ function renderArm() {
       text = '等待 ESP32 机械臂 HTTP 长连接与遥测；请确认 ESP32 已上电联网并连接 /api/arm/stream';
       cls = 'is-locked';
     } else if (!arm.ready) {
-      text = 'ESP32 机械臂未就绪：检查 ESP32 与 PCA9685 的 I2C 接线/供电及 6V 舵机 BEC';
+      text = 'ESP32 机械臂未就绪：检查 ESP32 与总线舵机的 UART/供电及总线转接板（ZL-IS2）';
       cls = 'is-error';
     } else if (blockedReason) {
       text = `🔒 机械臂已锁定：${blockedReason}`;
@@ -1643,7 +1643,7 @@ function hardwareState(id) {
       } else if (!arm.online) {
         status = arm.valid && arm.ready === false ? 'error' : (arm.stale ? 'degraded' : 'unknown');
         detail = arm.valid && arm.ready === false
-          ? 'ESP32 机械臂未就绪：检查 ESP32 与 PCA9685 的 I2C 接线/供电及 6V 舵机 BEC'
+          ? 'ESP32 机械臂未就绪：检查 ESP32 与总线舵机的 UART/供电及总线转接板（ZL-IS2）'
           : (arm.stale ? 'ESP32 机械臂遥测超时' : '等待 ESP32 机械臂 HTTP 长连接与遥测');
       } else if (interlock.arm_block_reason) {
         status = 'degraded';
@@ -1655,7 +1655,7 @@ function hardwareState(id) {
         status = 'ok';
         detail = arm.busy
           ? '机械臂动作中 · 底盘暂时锁定'
-          : '众灵科技 3D 打印机械臂 · ESP32 HTTP 长连接 · 与底盘互锁';
+          : ' 3D 打印机械臂 · ESP32 总线舵机 · HTTP 长连接 · 与底盘互锁';
       }
       return {
         status,
@@ -1719,7 +1719,7 @@ function renderTwin() {
     const name = node.querySelector('.hw-name');
     if (name) name.textContent = info.name;
     const sub = node.querySelector('.hw-sub');
-    if (sub) sub.textContent = info.model;
+    if (sub) sub.textContent = info.short || info.model;
     const title = node.querySelector('title');
     if (title) {
       title.textContent = `${info.name} · ${statusLabel(info.status)} · ${info.detail}`;

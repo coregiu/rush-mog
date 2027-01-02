@@ -2182,7 +2182,7 @@ python3 tests/scenario_chain_check.py
 12. **健康 HTTP 无 TLS/限流**：默认仅回环；跨机需 `api_key` + 防火墙/反向代理。
 13. **跟随依赖人员检测与 map 投影**：需要 YOLO/YOLO-World 稳定输出 `person`，且定位/相机能给出 map 系位置；否则会频繁 LOST。
 14. **跟随控制暂在 L3**：参数（standoff、lost_timeout、重规划距离）需实车调；策略稳定后应下沉为 L2b `follow_target` Action。
-15. **机械臂自动抓取/放置未接入**：手动机械臂（众灵科技 3D 打印 6 自由度，独立 ESP32 + PCA9685，HTTP 长连接）与 `/arm/trajectory` 桥接、`/arm/joint_states` 遥测、底盘互锁已接入；`arm.pick/place` 仍只有契约和降级路径，真实抓取/递物 IK 未验证。
+15. **机械臂自动抓取/放置未接入**：手动机械臂（ 3D 打印 6 自由度，独立 ESP32 +  ASCII 总线舵机，HTTP 长连接）与 `/arm/trajectory` 桥接、`/arm/joint_states` 遥测、底盘互锁已接入；`arm.pick/place` 仍只有契约和降级路径，真实抓取/递物 IK 未验证。
 16. **场景单活动/无队列**：同一时刻只执行一个场景；并行/排队/多机器人隔离未实现。
 17. **VLA 尚未路由到场景**：当前 VLA 主要输出单步动作；把高层意图交给 `IntentRouter` 仍属 Phase 3。
 

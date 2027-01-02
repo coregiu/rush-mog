@@ -1517,11 +1517,11 @@ class EdgeServerNode(Node):
             self._arm_last_ready = telemetry.ready
             if telemetry.ready:
                 self._record_event(
-                    "arm", "ESP32 机械臂 PCA9685 就绪", source="arm", status="ok"
+                    "arm", "ESP32 机械臂总线舵机就绪", source="arm", status="ok"
                 )
             else:
                 self._record_event(
-                    "arm", "ESP32 机械臂 PCA9685 未就绪", source="arm", status="warn"
+                    "arm", "ESP32 机械臂总线舵机未就绪", source="arm", status="warn"
                 )
         return {
             "ok": True,

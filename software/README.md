@@ -119,7 +119,7 @@ sudoedit /etc/rush-mog-center/rush-mog.env    # EDGE_SERVER_IP / CENTER_SERVER_I
 | 模块 | 目录 | 职责 | 文档 |
 |---|---|---|---|
 | **Body Control** | [`body_control/`](body_control) | STM32 固件：电机 PWM、编码器、悬崖、ASCII 协议/遥测（不含机械臂） | [`body_control/README.md`](body_control/README.md) |
-| **Arm ESP32** | [`arm_esp32/`](arm_esp32) | 独立 ESP32 机械臂控制器：PCA9685 + 6 舵机，HTTP 长连接（`/api/arm/stream` + `/api/arm/telemetry`） | [`arm_esp32/README.md`](arm_esp32/README.md) |
+| **Arm ESP32** | [`arm_esp32/`](arm_esp32) | 独立 ESP32 机械臂控制器：UART  ASCII 总线舵机 + 6 舵机，HTTP 长连接（`/api/arm/stream` + `/api/arm/telemetry`） | [`arm_esp32/README.md`](arm_esp32/README.md) |
 | **Edge Server** | [`edge_server/`](edge_server) | 树莓派网页/API/MJPEG/串口桥 + ROS 2 SLAM/导航/搜索/健康 | [`edge_server/README.md`](edge_server/README.md) |
 | **Center Server** | [`center_server/`](center_server) | SmolVLA HTTP 推理、动作映射、Edge 握手/自动发现 | [`center_server/README.md`](center_server/README.md) |
 | **ROS 消息** | [`custom_msgs/`](custom_msgs) | 自定义 msg/srv/action 定义 | [`custom_msgs/package.xml`](custom_msgs/package.xml) |
@@ -129,7 +129,7 @@ sudoedit /etc/rush-mog-center/rush-mog.env    # EDGE_SERVER_IP / CENTER_SERVER_I
 
 ### 3.1 Body Control
 
-- STM32F103C8T6 + FreeRTOS，驱动四路 JGB37-520 电机（L298N）；机械臂由独立 ESP32 + PCA9685 控制；
+- STM32F103C8T6 + FreeRTOS，驱动四路 JGB37-520 电机（L298N）；机械臂由独立 ESP32 通过 UART 控制总线舵机；
 - 采集 PA0~PA7 四路编码器，50ms 周期通过 USART3 上报 `$B` 遥测；
 - 接收 Edge 下发的 ASCII 方向/速度/动作命令；
 - 悬崖触发时停车并只允许后退；
@@ -447,7 +447,7 @@ RosSkillExecutor
 | 场景 | 状态机/入口 | 核心逻辑 |
 |---|---|---|
 | **跟着我 `follow_person`** | [`follow_person.py`](edge_server/edge_server/core/scenarios/follow_person.py)；状态 `idle/searching/following/lost/failed/canceled` | 先用 `search.object` 找到 `person`；持续接收 `/center/target_detections` 更新目标 `map` 坐标与 `track_id`；按 `standoff_distance=1.2m` 计算接近点并持续发 `NavigateTo`（`stop_distance=0.8m` 停止，`lost_timeout=3s` 进入 lost/重新搜索，`replan_interval=1s`、`nav_max_age=8s`、`max_duration=1800s`）；支持播报找到/跟丢/恢复/取消 |
-| **取物 `fetch_object`** | [`fetch_object.py`](edge_server/edge_server/core/scenarios/fetch_object.py)；状态 `idle/searching/at_object/picking/returning/placing/succeeded/failed/canceled` | 阶段：`search.object` 找物 → 到目标前 `arm.pick` → 导航回 `home_pose`/`delivery_pose` → `arm.place` → 成功播报。`arm.pick/arm.place` 为可选 skill；车载众灵科技 3D 打印机械臂已支持手动关节控制、`/arm/trajectory` 桥接与底盘互锁，但自动抓取/放置 IK 轨迹尚未实现，缺失时明确失败并播报，不会伪造抓取成功 |
+| **取物 `fetch_object`** | [`fetch_object.py`](edge_server/edge_server/core/scenarios/fetch_object.py)；状态 `idle/searching/at_object/picking/returning/placing/succeeded/failed/canceled` | 阶段：`search.object` 找物 → 到目标前 `arm.pick` → 导航回 `home_pose`/`delivery_pose` → `arm.place` → 成功播报。`arm.pick/arm.place` 为可选 skill；车载 3D 打印机械臂已支持手动关节控制、`/arm/trajectory` 桥接与底盘互锁，但自动抓取/放置 IK 轨迹尚未实现，缺失时明确失败并播报，不会伪造抓取成功 |
 | **长任务 `scenario.mission`** | [`task_manager_node.py`](edge_server/ros_nodes/task_manager_node.py)、`/center/mission_request`（[`TaskRequest.msg`](custom_msgs/msg/TaskRequest.msg)） | 支持 `map / explore / search / navigate / return_home`；建图由 `/center/map_control` 控制，探索/搜索/导航复用 L2 Action；当前 `autonomy.launch.py` 中 `start_task_manager` 默认 `false`，按部署需要开启 |
 
 ### 4.10 关键参数配置索引
@@ -462,7 +462,7 @@ RosSkillExecutor
 | `localization.*` | `pose_rate/status_rate/odom_timeout_sec/imu_timeout_sec/amcl_timeout_sec/min_quality` | 位姿来源选择与导航门控 |
 | `navigation.*` | `backend/tolerance_xy/yaw/timeout/stuck_timeout/progress_min_m/blocked_timeout/scan_timeout_sec/direct.*` | Nav2/直航选择、目标容差、避障/停滞阈值、速度限幅 |
 | `safety.*` | `obstacle_stop_distance/obstacle_clear_distance/laser_*_fov_deg/localization_timeout_sec/battery_low_percent/joint_limits` | 急停/避障/定位/电量保护；机械臂关节限位 |
-| `arm.*` | `enabled/model/settle_sec/telemetry_timeout_sec/motion_speed_threshold_mm_s/stream_heartbeat_sec/telemetry_interval_ms/gripper.*/joints.*` | 车载机械臂（众灵科技 3D 打印 6 舵机，独立 ESP32 HTTP 长连接）映射、限位与底盘互锁 |
+| `arm.*` | `enabled/model/settle_sec/telemetry_timeout_sec/motion_speed_threshold_mm_s/stream_heartbeat_sec/telemetry_interval_ms/gripper.*/joints.*` | 车载机械臂（ 3D 打印 6 舵机，独立 ESP32 HTTP 长连接）映射、限位与底盘互锁 |
 | `velocity_mux.*` | `publish_rate/priorities/timeouts/default_timeout/max_linear/max_angular` | 多源速度仲裁 |
 | `perception.*` | `detector/model_path/detect_fps/publish_rate/min_confidence/gate_on_search/prefer_depth/prefer_lidar/lidar_window_deg/camera.*/targets.*` | 识别后端、测距来源优先级与类别先验 |
 | `search.*` | `rate_hz/confirm_hits/confirm_time_sec/standoff_distance/map_wait_timeout_sec/frontier_*/blacklist_*/replan_delay_sec/default_max_duration_sec/default_target_coverage` | 搜索状态机与探索策略 |
@@ -498,7 +498,7 @@ RUSH-MOG 支持三种控制入口：
 
 - 网页手动控制优先于 ROS 导航，直到松开/停止；
 - 急停、悬崖、串口超时、`/cmd_vel` 超时都会让底盘回零；
-- **机械臂操作与小车行驶分离**：机械臂由独立 ESP32 + PCA9685 控制（不在 STM32 `body_control` 内），
+- **机械臂操作与小车行驶分离**：机械臂由独立 ESP32 +  ASCII 总线舵机控制（不在 STM32 `body_control` 内），
   ESP32 与树莓派通过 HTTP 长连接通信（`GET /api/arm/stream` 命令流 + `POST /api/arm/telemetry` 遥测）；
   机械臂命令（`arm.home/joint/pose/gripper/stop/relax/status`，帧 `Q/R/S/T/U/W`）独立于底盘运动命令；
   小车行驶/车轮未停稳时 Edge 拒绝机械臂动作；机械臂动作 settle 窗口或卸力期间，底盘运动命令被拒绝。

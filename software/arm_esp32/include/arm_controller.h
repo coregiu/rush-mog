@@ -4,23 +4,23 @@
 #include <Arduino.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/portmacro.h>
-#include "pca9685.h"
+#include "bus_servo.h"
 
 struct ArmStatus {
   bool ready;
   bool busy;
   bool relaxed;
-  uint8_t angles[6];  // j1..j5 + gripper（舵机度）
+  uint8_t angles[6];  // j1..j5 + gripper（逻辑角度，度）
   uint32_t rejected;
 };
 
 class ArmController {
  public:
-  explicit ArmController(Pca9685 &pca);
+  explicit ArmController(BusServoBus &bus);
 
-  /* 上电初始化目标角，并尝试探测/配置 PCA9685。 */
+  /* 上电初始化目标角，探测总线舵机并进入定位模式。 */
   void begin();
-  /* 命令任务周期调用：PCA9685 掉线/未接时自动重试。 */
+  /* 命令任务周期调用：未就绪/掉线时自动重试。 */
   void poll();
   /* 执行一帧机械臂命令：Q/R/S/T/U/W<j>,<angle>；成功返回 true。 */
   bool execute(const String &command);
@@ -29,19 +29,29 @@ class ArmController {
 
  private:
   bool ensureReady();
-  bool writeAll();
+  bool writeAll(uint16_t timeMs);
+  bool writeTargets(const uint8_t *targets, uint16_t timeMs);
   bool moveJoint(uint8_t index, int angleDeg);
-  void markBusy(uint8_t maxDelta);
+  bool stopAll();
+  bool relaxAll();
+  bool torqueOnAll();
+  void refreshPositions();
+  void markBusyMs(uint32_t ms);
   static bool busyNow();
+  static uint16_t moveTimeForDelta(uint8_t delta);
   static uint8_t clampAngle(uint8_t index, int angle);
+  static uint16_t angleToPulse(uint8_t index, uint8_t angle);
+  static uint8_t pulseToAngle(uint8_t index, uint16_t pulse);
 
-  Pca9685 &pca_;
+  BusServoBus &bus_;
   mutable portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
   bool ready_;
   bool relaxed_;
   uint8_t angles_[6];
   uint32_t rejected_;
   uint32_t lastProbeMs_;
+  uint32_t lastHealthMs_;
+  uint8_t healthIndex_;
 };
 
 #endif /* ARM_CONTROLLER_H */

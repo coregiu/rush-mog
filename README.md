@@ -191,8 +191,8 @@ Phone / PC browser
            │ UART                      HTTP long connection (cmd stream + telemetry)
            ▼                           ▼
 ┌───────────────────────┐      ┌───────────────────────────┐
-│ STM32 + L298N + base  │      │ Dedicated ESP32 + PCA9685 │
-│ motors / encoders     │      │ Zhongling 3D-printed arm  │
+│ STM32 + L298N + base  │      │ Dedicated ESP32 + servos  │
+│ motors / encoders     │      │ Zhongling 3D arm (bus)    │
 └───────────────────────┘      └───────────────────────────┘
 ```
 
@@ -213,7 +213,7 @@ Phone / PC browser
 | Chassis | 4× JGB37-520 + 125 mm mecanum wheels + L298N | 4WD omnidirectional motion |
 | Perception | Astra Pro RGB-D, D6/LD19 2D LiDAR, ICM-45686 | Images, depth, scans, attitude |
 | Interaction | Phone browser, NewMine / HONOR AM510 Bluetooth speaker/mic | Controller, video, TTS, recording |
-| Arm | Zhongling 3D-printed 6-DOF arm + dedicated ESP32 + PCA9685 (6 PWM servos) | Manual joint/gripper control, HTTP long connection, VLA trajectory bridge, two-way interlock with the chassis |
+| Arm | Zhongling 3D-printed 6-DOF arm + dedicated ESP32 + Zhongling ASCII bus servos (6 servos, UART) | Manual joint/gripper control, HTTP long connection, VLA trajectory bridge, two-way interlock with the chassis |
 | Power | 12 V / 5 V / 3.3 V power and conversion board | Vehicle power |
 
 <p align="center">
@@ -356,8 +356,8 @@ also be tried as a low-cost, fun alternative. See
 - Phone PS2 web controller, MJPEG video, and digital twin dashboard;
 - STM32 serial bridge, encoder telemetry, odometry, velocity arbitration,
   E-stop/watchdog;
-- Vehicle-mounted arm (Zhongling 3D-printed 6-DOF arm, dedicated ESP32 + PCA9685
-  controller outside STM32 body_control): HTTP long connection with the Raspberry Pi
+- Vehicle-mounted arm (Zhongling 3D-printed 6-DOF arm, dedicated ESP32 + Zhongling
+  ASCII bus servos outside STM32 body_control): HTTP long connection with the Raspberry Pi
   (`GET /api/arm/stream` command stream + `POST /api/arm/telemetry`), independent
   joint/gripper control, `/arm/trajectory` bridge, `/arm/joint_states` telemetry,
   dashboard arm panel, and two-way interlock with the chassis (no arm operation

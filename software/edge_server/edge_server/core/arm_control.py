@@ -1,12 +1,12 @@
-"""车载机械臂（众灵科技 3D 打印 6 自由度机械臂）纯逻辑层。
+"""车载机械臂（ 3D 打印 6 自由度机械臂）纯逻辑层。
 
 硬件拓扑：
 
     树莓派 Edge Server  ◄── HTTP 长连接（命令流 + 遥测 POST）──►  独立 ESP32
-                                                                    │ I2C
-                                                                PCA9685
-                                                                    │ 6 路 PWM
-                                                             j1..j5 + 夹爪舵机
+                                                                    │ UART 115200
+                                                               ASCII 总线舵机
+                                                                    │ 6 个关节
+                                                              j1..j5 + 夹爪舵机
 
 机械臂由独立 ESP32 控制，不在 STM32 body_control 内；ESP32 与树莓派之间使用
 HTTP 长连接通信（ESP32 主动连接 Edge Server）：
@@ -37,8 +37,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 ARM_JOINT_NAMES: Tuple[str, ...] = ("j1", "j2", "j3", "j4", "j5", "gripper")
-ARM_SERVO_CHANNELS: Tuple[int, ...] = (0, 3, 4, 7, 8, 11)
-ARM_MODEL = "众灵科技 3D 打印机械臂（6 自由度 · ESP32 + PCA9685）"
+ARM_SERVO_IDS: Tuple[int, ...] = (0, 1, 2, 3, 4, 5)
+ARM_MODEL = " 3D 打印机械臂（6 自由度 · ESP32 总线舵机）"
 
 # 与 software/arm_esp32/include/config.h 默认值保持一致。
 _DEFAULT_JOINTS: Dict[str, Dict[str, Any]] = {
@@ -458,7 +458,7 @@ class ArmController:
             if not self._fresh_locked(moment):
                 return "等待 ESP32 机械臂遥测（POST /api/arm/telemetry）"
             if not self._telemetry.ready:
-                return "ESP32 机械臂未就绪（PCA9685 未检测到或舵机驱动初始化失败）"
+                return "ESP32 机械臂未就绪（总线舵机未响应或舵机总线初始化失败）"
             if motion_active:
                 return "小车行驶中，禁止操作机械臂"
         speeds = [abs(float(value)) for value in (wheel_mm_s or ()) if value is not None]
@@ -524,7 +524,7 @@ class ArmController:
             "transport": "http_stream",
             "transport_connected": bool(transport_connected),
             "joint_names": list(self.cfg.joint_names),
-            "servo_channels": list(ARM_SERVO_CHANNELS),
+            "servo_ids": list(ARM_SERVO_IDS),
             "joint_limits_deg": self.cfg.joint_limits_deg(),
             "joint_center_deg": {name: self.cfg.joints[name].center_deg for name in self.cfg.joint_names},
             "valid": bool(tele_valid and fresh),
@@ -566,7 +566,7 @@ class ArmController:
 __all__ = [
     "ARM_JOINT_NAMES",
     "ARM_MODEL",
-    "ARM_SERVO_CHANNELS",
+    "ARM_SERVO_IDS",
     "ArmConfig",
     "ArmController",
     "ArmJointConfig",
